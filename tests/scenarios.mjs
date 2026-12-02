@@ -59,6 +59,8 @@ const ok = (x) => ({ ok: true, results: [{ command: 'sh scripts/typecheck.sh', c
 const SOK = { ok: true, commit: 's1', rejected: [] }
 const MOK = { ok: true, merged: true, check_ok: true, commit: 'm1' }
 const NOTHING = { major: false, entries: [], issues: [] }
+// The replanner keeps these reviews asked by the worker (0.23.0)
+const KEEP = (...ds) => ({ ...NOTHING, reviews: ds.map(d => ({ deviation: d, review: d })) })
 const DEVIATION = [{ type: 'deviation', description: 'isSuperAdmin optional in UpdateUserSchema' }]
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
 let last = null
@@ -515,18 +517,35 @@ await test('U1: evaluator passes with an unreadable file → "review" entry, no 
   assert.ok(byLabel(calls, 'T00 · worker')[0].opts.schema.properties.deviations.items.properties.type.enum.includes('review'), 'worker: review type in the schema')
   drained('U1', q)
 })
-await test('U2: "review" deviation that cites a .env → neither a sensitive deviation, nor an issue, nor a stop', async () => {
+await test('U2: "review" deviation that cites a .env, kept by the replanner → neither a sensitive deviation, nor an issue, nor a stop', async () => {
   const REV = [{ type: 'review', description: 'add MR_REVIEW_MODEL_MAX_ATTEMPTS to agents/mr_review/.env.example (file forbidden to the agents)' }]
-  const { res, calls, q } = await scenario('U2', { 'plan-reader': [plan(T00, T01)], ...t00(REV), 'T00 · progress': [SOK], ...t01() }, { mode: 'deviation' })
-  assert.equal(res.status, 'finished'); assert.equal(idx(calls, 'T00 · replanning'), -1)
+  const { res, calls, q } = await scenario('U2', { 'plan-reader': [plan(T00, T01)], ...t00(REV), 'T00 · replanning': [KEEP(REV[0].description)], 'T00 · progress': [SOK], ...t01() }, { mode: 'deviation' })
+  const rp = byLabel(calls, 'T00 · replanning')[0].prompt
+  assert.equal(res.status, 'finished'); assert.ok(rp.includes('Reviews asked by the worker, to sort: ["add MR_REVIEW_MODEL_MAX_ATTEMPTS') && rp.includes('Deviations reported: []') && !rp.includes('Sensitive deviations'), 'replan: the review to sort, not a deviation')
   assert.equal(res.reviews.length, 1); assert.ok(byLabel(calls, 'T00 · progress')[0].prompt.includes('MR_REVIEW_MODEL_MAX_ATTEMPTS'))
   drained('U2', q)
 })
-await test('U3: ordinary deviation + review → the replanner only sees the ordinary deviation, without a sensitive deviation', async () => {
+await test('U2b (0.23.0): reviews asked by the worker that the replanner does not keep → entries of HANDOFF.md, no review; without its answer they stay reviews', async () => {
+  const NOTE = 'No forbidden file touched; docs/glossary.md got one more section', REAL = 'MAJOR: the README says 202 where the code answers 200'
+  const REV = [{ type: 'review', description: NOTE }, { type: 'review', description: REAL }, { type: 'review', description: '.env.example: add MR_MAX' }]
+  const PT = { title: 'README wrong on 202', context: '', options: [{ id: 'A', description: 'fix it', recommended: true }, { id: 'B', description: 'leave' }] }
+  const RP = { major: true, entries: [{ type: 'deviation', severity: 'minor', description: NOTE }, { type: 'deviation', severity: 'major', description: REAL }], issues: [PT], reviews: [{ deviation: '.env.example: add MR_MAX', review: '.env.example: add MR_MAX' }] }
+  const { res, calls, q } = await scenario('U2b', { 'plan-reader': [plan(T00)], ...t00(REV), 'T00 · replanning': [RP], 'T00 · progress': [SOK] }, { mode: 'auto' })
+  assert.equal(res.status, 'finished'); assert.deepEqual(res.reviews.map(x => x.review), ['.env.example: add MR_MAX'])
+  assert.equal(res.auto_decisions.length, 1, 'the major one is an issue, settled as any other')
+  const sc = byLabel(calls, 'T00 · progress')[0].prompt
+  assert.ok(sc.includes(JSON.stringify({ type: 'deviation', severity: 'minor', description: NOTE })) && !sc.includes(JSON.stringify({ type: 'review', severity: 'major', description: NOTE })), 'scribe: the note is a minor entry')
+  drained('U2b', q)
+  // No answer from the replanner, and nothing else to rate: the reviews stay as the worker wrote them, without a stop
+  const b = await scenario('U2b-silent', { 'plan-reader': [plan(T00)], ...t00(REV.slice(0, 1)), 'T00 · replanning': [null], 'T00 · progress': [SOK] })
+  assert.equal(b.res.status, 'finished'); assert.deepEqual(b.res.reviews.map(x => x.review), [NOTE])
+  drained('U2b-silent', b.q)
+})
+await test('U3: ordinary deviation + review → the replanner rates the deviation and sorts the review, without a sensitive deviation', async () => {
   const MIX = [{ type: 'review', description: 'reread .env.example' }, ...DEVIATION]
-  const { res, calls, q } = await scenario('U3', { 'plan-reader': [plan(T00)], ...t00(MIX), 'T00 · replanning': [NOTHING], 'T00 · progress': [SOK] })
+  const { res, calls, q } = await scenario('U3', { 'plan-reader': [plan(T00)], ...t00(MIX), 'T00 · replanning': [KEEP('reread .env.example')], 'T00 · progress': [SOK] })
   const rp = byLabel(calls, 'T00 · replanning')[0].prompt
-  assert.ok(rp.includes('isSuperAdmin') && !rp.includes('reread .env.example') && !rp.includes('Sensitive deviations'), 'replan: deviations filtered')
+  assert.ok(rp.includes('isSuperAdmin') && rp.includes('to sort: ["reread .env.example"]') && !rp.includes('Sensitive deviations'), 'replan: the deviation apart from the review to sort')
   assert.ok(rp.includes('is never an issue nor an entry: return it in "reviews"') && byLabel(calls, 'T00 · replanning')[0].opts.schema.properties.reviews, 'replan: instruction and schema')
   assert.equal(res.status, 'finished'); assert.equal(res.reviews.length, 1)
   drained('U3', q)
@@ -534,7 +553,7 @@ await test('U3: ordinary deviation + review → the replanner only sees the ordi
 await test('U4: deviations of the first attempt kept after a fix that does not repeat them; findings handed to the fix', async () => {
   const REV = [{ type: 'review', description: 'add X to agents/x/.env.example' }, ...DEVIATION]
   const { res, calls, q } = await scenario('U4', { 'plan-reader': [plan(T00)], 'T00 · worker': [report(0, { deviations: REV })], 'T00 · verification': [ok(1), ok(2)],
-    'T00 · evaluation': [{ verdict: 'fail', gaps: ['M1'] }, { verdict: 'pass' }], 'T00 · fix 1': [report(1, { deviations: [...DEVIATION] })], 'T00 · merge': [MOK], 'T00 · replanning': [NOTHING], 'T00 · progress': [SOK] })
+    'T00 · evaluation': [{ verdict: 'fail', gaps: ['M1'] }, { verdict: 'pass' }], 'T00 · fix 1': [report(1, { deviations: [...DEVIATION] })], 'T00 · merge': [MOK], 'T00 · replanning': [KEEP('add X to agents/x/.env.example')], 'T00 · progress': [SOK] })
   assert.equal(res.status, 'finished'); assert.equal(res.reviews.length, 1)
   const fx = byLabel(calls, 'T00 · fix 1')[0]
   assert.ok(fx.prompt.includes('Deviations already reported') && fx.prompt.includes('isSuperAdmin'), 'fix: earlier deviations')
@@ -542,7 +561,7 @@ await test('U4: deviations of the first attempt kept after a fix that does not r
   assert.ok(fx.opts.schema.properties.deviations.items.properties.type.enum.includes('review'), 'fix: review type in the schema')
   assert.ok(byLabel(calls, 'T00 · evaluation')[1].prompt.includes('isSuperAdmin'), 'evaluation 2: deviations accumulated')
   const rp = byLabel(calls, 'T00 · replanning')[0].prompt
-  assert.ok(rp.includes('isSuperAdmin') && !rp.includes('agents/x/.env.example'), 'replan: deviation of the first attempt, without the review')
+  assert.ok(rp.includes('isSuperAdmin') && rp.includes('to sort: ["add X to agents/x/.env.example"]'), 'replan: deviation of the first attempt, and its review to sort')
   assert.equal(rp.split('isSuperAdmin optional').length - 1, 1, 'replan: deviation repeated only once')
   const sc = byLabel(calls, 'T00 · progress')[0].prompt
   assert.ok(sc.includes('routes prewarmed 1') && !sc.includes('routes prewarmed 0'), 'scribe: findings of the fix, which returned the updated list')
@@ -558,7 +577,7 @@ await test('U5: file unreadable at the first evaluation only → review kept', a
 await test('U6: fix without an answer → failed with the report of the first attempt (deviations, review, branch)', async () => {
   const REV = [{ type: 'review', description: 'add X to agents/x/.env.example' }, ...DEVIATION]
   const { res, calls, q } = await scenario('U6', { 'plan-reader': [plan(T00, T01)], 'T00 · worker': [report(0, { deviations: REV })], 'T00 · verification': [ok(1)],
-    'T00 · evaluation': [{ verdict: 'fail', gaps: ['M1'] }], 'T00 · fix 1': [null], 'T00 · replanning': [NOTHING], 'T00 · progress': [SOK] })
+    'T00 · evaluation': [{ verdict: 'fail', gaps: ['M1'] }], 'T00 · fix 1': [null], 'T00 · replanning': [KEEP('add X to agents/x/.env.example')], 'T00 · progress': [SOK] })
   const t = res.tasks.find(x => x.id === 'T00')
   assert.equal(t.status, 'failed'); assert.equal(t.branch, 'task/T00'); assert.equal(t.attempts, 2)
   assert.ok(t.blocker[0].includes('fix without an answer'))
@@ -636,7 +655,7 @@ await test('U8c: reclassification of a deviation that also concerns prod → hum
 await test('U9b: .env.example of the root unreadable, review of another .env.example → two reviews', async () => {
   const R0 = 'agents/x/.env.example: add MR_MAX'
   const { res, q } = await scenario('U9b', { 'plan-reader': [plan(T00)], 'T00 · worker': [report(0, { deviations: [{ type: 'review', description: R0 }] })], 'T00 · verification': [ok(1)],
-    'T00 · evaluation': [{ verdict: 'pass', unreadable: ['.env.example'] }], 'T00 · merge': [MOK], 'T00 · progress': [SOK] })
+    'T00 · evaluation': [{ verdict: 'pass', unreadable: ['.env.example'] }], 'T00 · merge': [MOK], 'T00 · replanning': [KEEP(R0)], 'T00 · progress': [SOK] })
   assert.deepEqual(res.reviews.map(x => x.review), [R0, '.env.example: unreadable by the agents, to review by the human before the PR'])
   drained('U9b', q)
 })
@@ -865,7 +884,7 @@ await test("V9: progress — plan unreadable after the run start → clerk; exce
 await test('V13: progress — close with flaky tests, unverifiable criterion and review; in autonomous mode, issue without a single recommendation in the close', async () => {
   const UV = 'behavior in a worktree: the task runs in the main checkout'
   const R = { type: 'review', description: '.env.example: add MR_MAX' }
-  let { res, calls, q } = await scenario('V13a', { 'plan-reader': [planOpened(T00)], ...s00({ 'T00 · worker': [withProgress(report(0, { deviations: [R] }))], 'T00 · verification': [withProgress({ ...ok(1), flaky: ['journal.spec.ts:53'] })], 'T00 · evaluation': [withProgress({ verdict: 'pass', unverifiable: [UV] })], 'T00 · replanning': [NOTHING] }), 'run end · progress': [COK] }, AP)
+  let { res, calls, q } = await scenario('V13a', { 'plan-reader': [planOpened(T00)], ...s00({ 'T00 · worker': [withProgress(report(0, { deviations: [R] }))], 'T00 · verification': [withProgress({ ...ok(1), flaky: ['journal.spec.ts:53'] })], 'T00 · evaluation': [withProgress({ verdict: 'pass', unverifiable: [UV] })], 'T00 · replanning': [KEEP(R.description)] }), 'run end · progress': [COK] }, AP)
   assert.equal(res.status, 'finished')
   assert.deepEqual(progressOf(calls, 'T00 · progress')[1].E, { task: 'T00', status: 'merged', attempts: 1, branch: 'task/T00', entries: [{ type: 'review', severity: 'major', description: '.env.example: add MR_MAX' }], flaky: ['journal.spec.ts:53'], unverifiable: [UV], reviews: ['.env.example: add MR_MAX'], replanning: true })
   drained('V13a', q)
@@ -1022,7 +1041,7 @@ await test('V11b (issue #1): real progress.mjs through the Bash tool that decode
     const BLOCKER = "d'un `run-end` qui casse : $(echo boom) (phase 3), *"
     const { res, launched } = await play('V11b', D, {
       'plan-reader': [plan(T0, T1)], 'T00 · worker': [report(0, { deviations: [{ type: 'review', description: REVIEW }] })], 'T00 · verification': [ok(1), ok(2)],
-      'T00 · evaluation': [{ verdict: 'fail', gaps: [GAP] }, { verdict: 'pass' }], 'T00 · fix 1': [report(1)], 'T00 · merge': [MOK], 'T00 · replanning': [NOTHING], 'T00 · progress': [SOK],
+      'T00 · evaluation': [{ verdict: 'fail', gaps: [GAP] }, { verdict: 'pass' }], 'T00 · fix 1': [report(1)], 'T00 · merge': [MOK], 'T00 · replanning': [KEEP(REVIEW)], 'T00 · progress': [SOK],
       'T01 · worker': [{ status: 'blocked', summary: 'blocked', branch: 'task/T01', path: D.root, blocker: BLOCKER }], 'T01 · replanning': [NOTHING], 'T01 · progress': [SOK],
       'run end · progress': [{ commit: '', detail: '' }] })
     assert.deepEqual(launched.filter(l => l.code !== 0), [], 'every progress command passes the decoding')
@@ -1072,7 +1091,7 @@ await test('V14: real progress.mjs — full close in autonomous mode (auto-decis
     const R = { type: 'review', description: '.env.example: add MR_MAX' }
     // 0.20.0: the option's task carries a content plan-lint accepts (phase 0, brought back to 1); close writes it, the scribe no longer does
     const [A, B] = RP_E.issues[0].options
-    const RP = { ...RP_E, issues: [{ ...RP_E.issues[0], options: [{ ...A, added_tasks: [{ id: 'T00C', title: 'Rule d test', phase: 0, content: taskText('T00C', ['T00'], 0) }] }, B] }, P2] }
+    const RP = { ...RP_E, issues: [{ ...RP_E.issues[0], options: [{ ...A, added_tasks: [{ id: 'T00C', title: 'Rule d test', phase: 0, content: taskText('T00C', ['T00'], 0) }] }, B] }, P2], reviews: [{ deviation: R.description, review: R.description }] }
     const run1 = await play('V14a', D, {
       'plan-reader': [plan(T0, T1)], 'T00 · worker': [report(0, { deviations: [...DEVIATION, R] })], 'T00 · verification': [ok(1)], 'T00 · evaluation': [{ verdict: 'pass' }], 'T00 · merge': [MOK],
       'T00 · replanning': [RP], 'T00 · progress': [SOK], 'run end · progress': [{ commit: '', detail: '' }] }, { mode: 'auto' })
@@ -1914,7 +1933,7 @@ await test('SC5: real plan-lint --scope run by a verifier that copies its output
 await test('SC6: circuit breaker — a task merged then interrupted at its scribe or at its replanning comes out in merged_unclosed with what its close did not record; one interrupted before its merge does not', async () => {
   const RP = { major: true, entries: [], issues: [
     { title: 'Contract', options: [{ id: 'A', description: 'add T02B', recommended: true, added_tasks: [{ id: 'T02B', title: 'Contract test', phase: 1, content: '---\nid: T02B\nphase: 1\n---' }] }, { id: 'B', description: 'b' }] },
-    { title: 'Prod access', human: true, options: [] }] }
+    { title: 'Prod access', human: true, options: [] }], reviews: [{ deviation: '.env.example: add MR_MAX', review: '.env.example: add MR_MAX' }] }
   const R = { type: 'review', description: '.env.example: add MR_MAX' }
   const UV = 'behavior in a worktree: the task runs in the main checkout'
   // T02 merged, then its call at `at` does not answer; just before, the worker of T03 did not answer either
@@ -2334,7 +2353,7 @@ await test('CL8: real progress.mjs, autonomous — one close of T00 carries an a
     const AUTO = { title: 'UpdateUserSchema contract', context: 'isSuperAdmin optional', options: [
       { id: 'A', description: 'Keep optional and test rule (d)', recommended: true, entries: [{ type: 'debt', severity: 'minor', description: 'document the contract' }], amendments: [{ id: 'T01', verification: ['pnpm test:rule-d'], reason: 'security rule without a test' }] },
       { id: 'B', description: 'Make the field required', recommended: false }] }
-    const RP = { major: true, entries: [{ type: 'deviation', severity: 'major', description: 'contract widened' }], added_tasks: [{ id: 'T00C', title: 'Rule d test', phase: 1, content: taskText('T00C', ['T00']) }], issues: [AUTO] }
+    const RP = { major: true, entries: [{ type: 'deviation', severity: 'major', description: 'contract widened' }], added_tasks: [{ id: 'T00C', title: 'Rule d test', phase: 1, content: taskText('T00C', ['T00']) }], issues: [AUTO], reviews: [{ deviation: R.description, review: R.description }] }
     const P = join(D.root, 'plans', 'p'), head = D.git('rev-parse', 'HEAD').trim()
     const { res, launched, calls } = await play('CL8', D, {
       'plan-reader': [onlyT0()], 'T00 · worker': [report(0, { deviations: [...DEVIATION, R] })], 'T00 · verification': [ok(1), { ...ok(2), flaky: [FLAKY] }],
@@ -2404,7 +2423,7 @@ await test('CL11: real progress.mjs, autonomous — the close of CL8 refused twi
   const AUTO = { title: 'UpdateUserSchema contract', context: 'isSuperAdmin optional', options: [
     { id: 'A', description: 'Keep optional and test rule (d)', recommended: true, entries: [{ type: 'debt', severity: 'minor', description: 'document the contract' }], amendments: [{ id: 'T01', verification: ['pnpm test:rule-d'], reason: 'security rule without a test' }] },
     { id: 'B', description: 'Make the field required', recommended: false }] }
-  const RP = { major: true, entries: [{ type: 'deviation', severity: 'major', description: 'contract widened' }], issues: [AUTO] }
+  const RP = { major: true, entries: [{ type: 'deviation', severity: 'major', description: 'contract widened' }], issues: [AUTO], reviews: [{ deviation: R.description, review: R.description }] }
   const alter = c => c.replace('"status":"merged"', '"status":"failed"')
   const run = async (name, progress) => {
     const D = toyRepo()

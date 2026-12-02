@@ -199,7 +199,7 @@ A line without an item is not written; when nothing waits, the single line `**Yo
 
 ### `/orchestre:done plans/<name>`: close what is left in "Your turn"
 
-The reviews before the PR and the auto-decisions stay in "Your turn" until you close them; `/orchestre:status` counts them too. In the `/progress` pane, the buttons of the detail card do it one by one, without a turn ([The buttons of "Your turn"](#banner-pane-notifications)). The command does it in one answer:
+The reviews before the PR and the auto-decisions stay in "Your turn" until they are closed: by you, or by Claude as soon as you tell it one is dealt with (0.23.0); `/orchestre:status` counts them too. In the `/progress` pane, the buttons of the detail card do it one by one, without a turn ([The buttons of "Your turn"](#banner-pane-notifications)). The command does it in one answer:
 
 - `/orchestre:done plans/<name>`, the plan alone, lists what is still open, numbered, the reviews of merged tasks first, and waits for a line such as `1-6 done, 8 ticket, all decisions done`. `done` marks an item done, `ticket` moves it to the tickets to open after the PR, `keep` leaves it open; what the answer leaves out stays open. A review is named by its number or a range: `all` covers the auto-decisions only. A number outside the list or an unknown action: nothing is written, and the command asks again.
 - `/orchestre:done plans/<name> review|decision <task|-> <text>` marks one item done; with `ticket` before the kind, moves it to tickets. `-` stands for the source plan; the text can be a unique start of it. This is what the pane puts in the prompt when Claude Code finds no node to run `progress.mjs`.

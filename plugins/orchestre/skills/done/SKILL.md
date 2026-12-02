@@ -1,8 +1,7 @@
 ---
 name: done
-description: Closes the reviews before the PR and the auto-decisions of an orchestre plan, so that they leave "Your turn" in /progress and the count of /orchestre:status. With the plan folder alone, lists what is still open and applies a one-line answer (done, ticket, keep). To run when the user types /orchestre:done (the /progress pane prepares it when it cannot run progress.mjs itself), and at the end of a plan.
+description: Closes the reviews before the PR and the auto-decisions of an orchestre plan, so that they leave "Your turn" in /progress and the count of /orchestre:status. With the plan folder alone, lists what is still open and applies a one-line answer (done, ticket, keep). To run when the user types /orchestre:done (the /progress pane prepares it when it cannot run progress.mjs itself), at the end of a plan, and on your own, without being asked, as soon as the user says in the conversation that a review or an auto-decision of an orchestre plan is dealt with (done, reviewed, accepted, or to move to a ticket). Never for an item the user did not say is dealt with.
 argument-hint: "<plan-dir> [ticket] [review|decision <task|-> <text>]"
-disable-model-invocation: true
 allowed-tools:
   - Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/progress.mjs *)
 ---
@@ -17,6 +16,10 @@ ORCHESTRE_JSON
 The texts go in as they are, apostrophes, backticks and `$` included: nothing in a quoted heredoc is read by the shell. Never `--json '…'` with a `\u0027`: the Bash tool of Claude Code turns it back into a quote, which ends the argument. The script is safe during a run: it takes the lock of the progress file.
 
 The arguments, in order: the plan folder (`plans/<name>`); then, optionally, `ticket`; then the kind (`review` for a review before the PR, `decision` for an auto-decision), the task id (`-` for the source plan), then all the rest, which is the text of the review or the title of the decision, as written.
+
+## On your own
+
+When the user says in the conversation that a review or an auto-decision is dealt with (they did it, reviewed it, accept it, or want it as a ticket), close it at once, without asking: build the arguments yourself (plan folder, `ticket` or not, kind, task, the item's text as `progress.json` has it) and follow "One item". Several at once: one `ack` and one `ticket` with `{"items": […]}`, as in the triage. Only what the user said is dealt with, never what you judge done yourself: a review is theirs to do.
 
 ## One item
 

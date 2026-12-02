@@ -2,6 +2,15 @@
 
 Update the plugin between two runs, never during one: `/plugin marketplace update circle`, then `/reload-plugins` ([Update](reference.md#update)). Version history: [`CHANGELOG.md`](../CHANGELOG.md). Back to the [README](../README.md).
 
+## From 0.22.3 to 0.23.0
+
+`progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.23.0 changes none of the scripts (only the workflow, the agents, the skills `run` and `done`, and two prompts of the `/progress` pane), so going back to 0.22.3 is supported. Update between two runs, never during one, then `/reload-plugins`, or a new session.
+
+1. Nothing to migrate or to add. The reviews already open in your plans stay as they are: close the ones that ask nothing of you with `/orchestre:done plans/<name>`.
+2. Fewer reviews in "Your turn". A review a worker asks for is now sorted by the replanner: it stays a review only if you must do it yourself before the PR (a file or a command forbidden to the agents, a manual action outside the repository). The others become entries of HANDOFF.md, or an issue when they are major.
+3. "Your turn" follows the conversation. Tell Claude that a review, an auto-decision or a prerequisite is dealt with: it records it at once, without `/orchestre:done` typed by you. It closes nothing you did not name.
+4. The questions on an issue are written in plain words: what the application does, the risk, the effect of each option, without task ids nor code names.
+
 ## From 0.22.2 to 0.22.3
 
 `progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.22.3 changes only the description of `/orchestre:prepare`, so going back to 0.22.2 is supported. Update between two runs, never during one, then `/reload-plugins`, or a new session.
@@ -11,7 +20,7 @@ Update the plugin between two runs, never during one: `/plugin marketplace updat
 
 ## From 0.22.1 to 0.22.2
 
-`progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.22.2 changes no script and adds no field to `progress.json`, so a file that 0.22.2 wrote is read as it is by 0.22.1 (and by 0.22.0, with its false stop, below). Going back to 0.22.1 is supported. Update between two runs, never during one, then `/reload-plugins`, or a new session.
+`progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.22.2 changes none of the scripts (only the workflow) and adds no field to `progress.json`, so a file that 0.22.2 wrote is read as it is by 0.22.1 (and by 0.22.0, with its false stop, below). Going back to 0.22.1 is supported. Update between two runs, never during one, then `/reload-plugins`, or a new session.
 
 1. Nothing to migrate or to add.
 2. The step of a fix carries the gaps of its rejection whole, so a worker no longer has a cut gap to complete in its progress command.

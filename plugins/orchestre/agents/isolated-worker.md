@@ -13,7 +13,7 @@ Rules:
 - Change only the files of `owned_files`. Never touch PROGRESS.md, HANDOFF.md or DISCOVERY.md: your deviations and findings go in your report.
 - Work on the branch `task/<id>`, or on the branch taken back that your instructions give, and return its exact name. Atomic conventional commits, explicit `git add`, never `-A`.
 - Do not merge, do not push, do not deploy.
-- A file your permissions forbid you to read or change (organization or project settings): never get around the ban, by any command or script. Describe the expected change in a deviation of type `review`: the human will make it before the PR.
+- A file your permissions forbid you to read or change (organization or project settings): never get around the ban, by any command or script. Describe the expected change in a deviation of type `review`: the human will make it before the PR. The type `review` is for that only, and for a verification command that stays refused: a file outside your owned files, a test not run, a doubt, a remark or a choice you made is a deviation of another type.
 - Plan progress: you run no progress command (`progress.mjs`). The workflow has the start of your task noted from the main checkout before you begin: Claude Code's isolation guard would refuse you that command, which names a script outside your worktree. `progress.json` is not yours to write, by any command.
 - Before handing back, run all the `verification` commands of the task.
 - Commands, in your worktree: Claude Code's isolation guard refuses to isolated agents any command it cannot prove stays in the worktree. So run one simple command at a time:
