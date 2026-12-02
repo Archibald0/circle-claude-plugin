@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/orchestre-0.22.3-E8743B" alt="orchestre 0.22.3">
+  <img src="https://img.shields.io/badge/orchestre-0.23.0-E8743B" alt="orchestre 0.23.0">
   <img src="https://img.shields.io/badge/Claude%20Code-%E2%89%A5%202.1.287-1F2340" alt="Claude Code 2.1.287 or later">
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A5%2018-1F2340" alt="Node.js 18 or later">
 </p>
@@ -174,7 +174,7 @@ More:
 
 - [`docs/reference.md`](docs/reference.md): installation, each command in detail, the progress display, what a run does, known limits, development.
 - [`docs/configuration.md`](docs/configuration.md): the settings orchestre writes into a repository, sharing with a team, `orchestre.config.json`.
-- [`docs/upgrading.md`](docs/upgrading.md): from each version to the next, 0.11 to 0.22.3.
+- [`docs/upgrading.md`](docs/upgrading.md): from each version to the next, 0.11 to 0.23.0.
 - [Plan format, `format.md`](plugins/orchestre/skills/prepare/format.md): tasks, `PROGRESS.md`, `PREREQUISITES.md`, `HANDOFF.md`, `DISCOVERY.md`, `orchestre.config.json`.
 - [`CHANGELOG.md`](CHANGELOG.md).
 
@@ -182,7 +182,8 @@ More:
 
 Update between two runs, never during one: `/plugin marketplace update circle`, then `/reload-plugins`.
 
-- **From 0.19 to 0.20.** Settle the open issues of your plans before updating: a `progress.json` of the `/3` format is converted at the first write of 0.20, and an issue left open in it can then only be settled by a free answer. Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is.
+- **From 0.19 to 0.20.** Settle the open issues of your plans before updating: a `progress.json` of the `/3` format is converted at the first write of 0.20, and an issue left open in it can then only be settled by a free answer.
+- **Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`. Going back from 0.23 to 0.22 is supported too.
 - **From 0.17.** The next `/orchestre:prepare`, `/orchestre:ready` or `/orchestre:run` offers to replace four settings rules and to add the new denials of `git push`, in one agreement.
 - **From 0.12.** The next `/orchestre:prepare`, `/orchestre:ready` or `/orchestre:run` offers to replace the settings rules of 0.12, in one agreement.
 - **From 0.11.** The commands move to English (`/orchestre:lancer` becomes `/orchestre:run`, `/suivi` becomes `/progress`…). `/orchestre:ready` or `/orchestre:run` migrates each plan to the new format, after your agreement.

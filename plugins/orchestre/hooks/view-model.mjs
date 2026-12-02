@@ -928,6 +928,8 @@ export function yourTurnItems(inst, now) {
   }
   if (!inst.lint.ok) { const what = `${plural(inst.lint.errors, 'error')} at the last progress update`; items.push({ key: '', group: 'settle', task: 'plan-lint', g: { t: '✗', c: 'error', b: true }, text: `plan-lint: ${what}`, prompt: `Show me the plan-lint errors on ${dir} and propose a fix.`, help: 'ask the pilot', kind: 'plan-lint error', what, ...session, where: WHERE.lint }) }
   const settle = items.length
+  // 0.23.0: the prompt of a review or an auto-decision asks Claude to close it, so that it leaves "Your turn" without a second request
+  const THEN_CLOSE = ', then close it with /orchestre:done once I say it is dealt with'
   // /orchestre:done marks it done (0.15.1), or moves it to tickets (0.16.0): what the pane puts in the prompt when it cannot
   // run progress.mjs itself
   const done = /** @param {'review' | 'decision'} kind @param {string | null} task @param {string} text @param {boolean} [ticket] */ (kind, task, text, ticket = false) => `/orchestre:done ${dir} ${ticket ? 'ticket ' : ''}${kind} ${task ?? '-'} ${text}`
@@ -936,14 +938,14 @@ export function yourTurnItems(inst, now) {
     // After the phase of its task; one of the source plan, or a plan all merged: before the PR
     const phase = r.phase ?? phaseOf(r.task)
     const at = s.allMerged || phase == null ? BEFORE_THE_PR : afterPhase(phase)
-    items.push({ key: '', group: 'review', ack: done('review', r.task, r.text), toTicket: done('review', r.task, r.text, true), ref: { kind: 'review', task: r.task, text: r.text, shown, original: r.text, edited: r.label != null }, task: r.task ?? 'source plan', g: { t: '⚑', c: 'warning' }, text: `${r.task ?? 'source plan'} · ${shown}`, prompt: `Review with me, before the PR (review of ${r.task ?? 'source plan'}): ${shown}`, help: 'review', kind: 'review', what: shown, ...at, where: WHERE.review })
+    items.push({ key: '', group: 'review', ack: done('review', r.task, r.text), toTicket: done('review', r.task, r.text, true), ref: { kind: 'review', task: r.task, text: r.text, shown, original: r.text, edited: r.label != null }, task: r.task ?? 'source plan', g: { t: '⚑', c: 'warning' }, text: `${r.task ?? 'source plan'} · ${shown}`, prompt: `Review with me, before the PR${THEN_CLOSE} (review of ${r.task ?? 'source plan'}): ${shown}`, help: 'review', kind: 'review', what: shown, ...at, where: WHERE.review })
   }
   for (const d of inst.decisions) {
     const original = `${d.title}: ${d.option}${d.description ? ` (${d.description})` : ''}`, shown = d.label ?? original
     // To reverse it, before the next phase builds on it; in the last phase, before the PR
     const phase = phaseOf(d.task)
     const at = s.allMerged || phase == null || phase >= s.maxPhase ? BEFORE_THE_PR : beforePhase(phase + 1)
-    items.push({ key: '', group: 'decision', ack: done('decision', d.task, d.title), toTicket: done('decision', d.task, d.title, true), ref: { kind: 'decision', task: d.task, text: d.title, shown, original, edited: d.label != null }, task: d.task, g: { t: '⇒', c: 'merged' }, text: `${d.task} · ${shown}`, prompt: `Go over the auto-decision for ${d.task} with me: "${d.title}", option ${d.option}${d.description ? ` (${d.description})` : ''}.`, help: 'go over', kind: 'auto-decision', what: shown, ...at, where: WHERE.autoDecision })
+    items.push({ key: '', group: 'decision', ack: done('decision', d.task, d.title), toTicket: done('decision', d.task, d.title, true), ref: { kind: 'decision', task: d.task, text: d.title, shown, original, edited: d.label != null }, task: d.task, g: { t: '⇒', c: 'merged' }, text: `${d.task} · ${shown}`, prompt: `Go over the auto-decision for ${d.task} with me${THEN_CLOSE}: "${d.title}", option ${d.option}${d.description ? ` (${d.description})` : ''}.`, help: 'go over', kind: 'auto-decision', what: shown, ...at, where: WHERE.autoDecision })
   }
   // The key: the group and the text; the same text twice gets its rank
   /** @type {Map<string, number>} */

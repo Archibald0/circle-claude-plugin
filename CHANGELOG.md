@@ -2,6 +2,18 @@
 
 Jusqu'à la 0.5, chaque version vient du pilote SPACE-Platform (plan `acces-par-metier`, 15 tâches, 4 phases). La 0.6.0 change l'empaquetage ; les suivantes viennent du premier projet mené avec le plugin (plan `mr-review-recall`).
 
+## 0.23.0 — 2026-12-02: "Your turn" keeps only what matters, and follows the conversation
+
+`progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.23.0 changes none of the scripts (only the workflow, the agents, the skills `run` and `done`, and two prompts of the `/progress` pane), so going back to 0.22.3 is supported. See [`docs/upgrading.md`](docs/upgrading.md).
+
+- Fewer reviews. On 22 real plans, about 7 reviews out of 10 were free notes of a worker ("No forbidden file touched…", a test not run, a remark on a text), each one a `review · major` in "Your turn"; real defects sat among them without an issue. A deviation of type `review` written by a worker no longer becomes a review as is: the replanner sorts it. It stays a review only if the human must do it themselves before the PR and no agent can (a file or a command forbidden to the agents, a manual action outside the repository without which the merged work does not run). Every other one is rated like a deviation: a minor one is an entry of HANDOFF.md that asks nothing, a major one is an issue with its options. A replanner without an answer leaves them as reviews, without a stop. The worker's instructions keep `review` for a forbidden file or a refused verification command. Cost: one replanning more for a task whose only deviations are reviews.
+- "Your turn" kept up to date. Claude may now start `/orchestre:done` itself: as soon as the user says in the conversation that a review or an auto-decision is dealt with, it closes that one, and never an item the user did not name. `/orchestre:run` has the pilot record at once what the user says they did (`/orchestre:done`, `progress.mjs did`, `progress.mjs rule`), during a run too. In the `/progress` pane, the prompts of `[ Review with Claude ]` and `[ Go over with Claude ]` ask for the close once the user says it is dealt with.
+- Issues in plain words. The replanner writes the title, the context and the options of an issue for a human who did not follow the run: what the application shows or does, the risk, the concrete effect of each option; task ids and code identifiers come after, in parentheses. `/orchestre:run` asks its questions the same way, without them.
+- Docs. `docs/upgrading.md` says 0.22.2 changed none of the scripts (only the workflow); the README has its own "Going back" bullet, which names the false stop of 0.22.0.
+- Tests. `scenarios.mjs`: U2b (reviews sorted, a silent replanner), and the scenarios with a worker's review updated. `commands.test.mjs`, `mod-progress.test.mjs` and the mod's `progress.test.tsx` pin the new texts.
+
+Fixes #31 and #34.
+
 ## 0.22.3 — 2026-11-26: /orchestre:prepare starts on its own only when orchestre is named
 
 `progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.22.3 changes only the description of the skill `prepare`, so going back to 0.22.2 is supported. See [`docs/upgrading.md`](docs/upgrading.md).

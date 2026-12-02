@@ -159,8 +159,8 @@ try {
     assert.deepEqual(actions.map(x => x.hotkey), ['1', '2', '3', '4', '5'])
     // 0.21.0: an issue is answered from its detail card; the prompt of the item is the one of [ Ask Claude ]
     assert.equal(actions[0].prompt, 'Explain the issue of T02 ("Missing secret") and its options.', 'an issue for a human: Ask Claude')
-    assert.equal(actions[1].prompt, 'Review with me, before the PR (review of T01): agents/x/.env.example: add MR_MAX')
-    assert.equal(actions[4].prompt, 'Go over the auto-decision for T01 with me: "Retry threshold", option A (cap at 30 s).')
+    assert.equal(actions[1].prompt, 'Review with me, before the PR, then close it with /orchestre:done once I say it is dealt with (review of T01): agents/x/.env.example: add MR_MAX')
+    assert.equal(actions[4].prompt, 'Go over the auto-decision for T01 with me, then close it with /orchestre:done once I say it is dealt with: "Retry threshold", option A (cap at 30 s).')
     // Blocked without an issue: ask the pilot; open prerequisite: /orchestre:ready
     const blocked = { ...B, issues: [], tasks: B.tasks.map(t => (t.id === 'T02' ? { ...t, status: 'blocked' } : t)), prerequisites: [{ id: 'D5', type: 'decision', blocks: ['T04'] }] }
     const ab = M.yourTurnCard(blocked, tA, 100).lines.flat().filter(m => m.x).map(m => m.x.prompt)
@@ -682,7 +682,7 @@ try {
       assert.deepEqual(act.map(m => [m.t, m.x.hotkey, m.x.op ?? null, m.x.bracket, m.x.key]), [
         ['[ Review with Claude ]', null, null, true, k], ['[ ✓ Done ]', null, 'done', true, k], ['[ → Ticket ]', null, 'ticket', true, k], ['[ ✎ Edit text ]', null, 'edit', true, k],
       ])
-      assert.equal(act[0].x.prompt, `Review with me, before the PR (review of T03): ${long}`)
+      assert.equal(act[0].x.prompt, `Review with me, before the PR, then close it with /orchestre:done once I say it is dealt with (review of T03): ${long}`)
       assert.equal(act[1].x.prompt, `/orchestre:done plans/demo review T03 ${long}`, 'what goes into the prompt without node')
       assert.equal(act[2].x.prompt, `/orchestre:done plans/demo ticket review T03 ${long}`)
       assert.deepEqual(act[1].x.ref, { kind: 'review', task: 'T03', text: long, shown: long, original: long, edited: false })

@@ -210,8 +210,8 @@ test('/progress pane: a view in cards, its keys, its buttons; the actions prepar
     await closed.unmount()
   }
   expect(w.filled).toEqual([
-    'append:Review with me, before the PR (review of T01): .env.example: add MR_MAX', 'append:/orchestre:run plans/demo --resume',
-    'append:Review with me, before the PR (review of T01): .env.example: add MR_MAX', 'append:/orchestre:run plans/demo --resume',
+    'append:Review with me, before the PR, then close it with /orchestre:done once I say it is dealt with (review of T01): .env.example: add MR_MAX', 'append:/orchestre:run plans/demo --resume',
+    'append:Review with me, before the PR, then close it with /orchestre:done once I say it is dealt with (review of T01): .env.example: add MR_MAX', 'append:/orchestre:run plans/demo --resume',
   ])
   // Scrolling to a card ($.ui.scroll) needs the layout of the engine, which the test kit does not have
   expect(w.toasts.filter(t => t === 'In the prompt: read it, complete it, then send it. Nothing was sent.').length).toBe(4)

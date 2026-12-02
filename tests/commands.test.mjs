@@ -90,7 +90,7 @@ try {
       assert.ok(fm.description && fm.description.includes(`/orchestre:${s}`), `${s}: description without /orchestre:${s}`)
       assert.equal(fm['argument-hint'], hints[s], `${s}: argument-hint`)
       for (const opt of hints[s].match(/--[a-z-]+/g) || []) assert.ok(body.includes(`\`${opt}\``), `${s}: option ${opt} not explained`)
-      assert.equal(fm['disable-model-invocation'], s === 'prepare' ? undefined : 'true', `${s}: disable-model-invocation`)
+      assert.equal(fm['disable-model-invocation'], s === 'prepare' || s === 'done' ? undefined : 'true', `${s}: disable-model-invocation`)
     }
     assert.equal(FM.prepare.fm.model, 'opus')
     assert.match(FM.prepare.fm.description, /^For the orchestre plugin only\. Use when the user types \/orchestre:prepare, or names orchestre itself and asks to prepare, write or convert a plan for it\. Never on words such as orchestrator, agents, roles or master plan alone/, 'prepare: Claude starts it only when orchestre is named (#32)')
@@ -836,7 +836,10 @@ try {
     assert.ok(text.ready.includes('`pending_rulings`') && text.ready.includes('`pending_done`') && text.ready.includes('never apply them here'), 'ready: reports, never applies')
     assert.ok(!text.ready.includes('progress.mjs apply <plan>'), 'ready: no apply command')
     const during = text.run.slice(text.run.indexOf('## During a run'), text.run.indexOf('## Context'))
-    assert.ok(during.includes('The only writes you may make during a run are `progress.mjs rule`, `release`') && during.includes('and `did`') && during.includes('no other write is allowed'), 'run: during a run, rule, release and did only')
+    assert.ok(during.includes('The only writes you may make during a run are `/orchestre:done` (') && during.includes('`progress.mjs rule`, `release`') && during.includes('and `did`') && during.includes('no other write is allowed'), 'run: during a run, /orchestre:done (0.23.0), rule, release and did only')
+    assert.ok(text.run.includes('## "Your turn", kept up to date') && text.run.includes('record it at once, without being asked') && text.run.includes('never what you judge done yourself'), 'run: the pilot records what the user says is dealt with (0.23.0)')
+    assert.ok(FM.done.fm.description.includes('on your own, without being asked') && FM.done.body.includes('## On your own'), 'done: Claude closes what the user says is dealt with (0.23.0)')
+    assert.ok(text.run.includes('No task id and no code identifier') && read(join(PLUGIN, 'agents', 'replanner.md')).includes('An issue is read by a human who did not follow the run'), 'issues in plain words (#34)')
     assert.ok(!/progress\.mjs (unrule|undid|pilot|ack|close|apply)/.test(during), 'run: no other progress command during a run')
     // Mode deviation (D3): said by run and reference.md
     assert.ok(text.run.includes('In `deviation`, a major issue that is not human no longer stops the run at once') && text.run.includes('waits for the ruling until its deadline'), 'run: mode deviation waits')
@@ -1061,7 +1064,7 @@ try {
     const VMS = read(join(PLUGIN, 'hooks', 'view-model.mjs')), prefix = VMS.match(/const MUTATION_PREFIX = '([^']+)'/)
     assert.ok(prefix && WF.includes('`' + prefix[1] + '${where(m)}'), 'view-model.mjs strips the prefix run-phase.js writes on each challenger gap')
     // #14: README
-    for (const w of ['`[ Other… ]`', '`[ Accept the N recommended ]`', '`[ ✓ I did it ]`', 'withdraws a ruling or a `did`', 'challenge{"challenge<br/>', 'Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is.', 'to 0.22.3.']) assert.ok(README.includes(w), `README.md: ${w}`)
+    for (const w of ['`[ Other… ]`', '`[ Accept the N recommended ]`', '`[ ✓ I did it ]`', 'withdraws a ruling or a `did`', 'challenge{"challenge<br/>', '**Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`.', 'to 0.23.0.']) assert.ok(README.includes(w), `README.md: ${w}`)
     assert.ok(!README.includes('from 0.12 and from 0.11'), 'README.md: no stale upgrading line')
     // #15: the pre-flight and the challenger's worktrees; the downgrade text of 0.22.0 is pinned as that of 0.21.0 is
     assert.ok(REF.includes("the challenger's detached worktrees go with them when the run has no progress, and one that has changes or commits of its own is kept and reported"), 'reference.md: the challenger worktrees at the pre-flight')
@@ -1090,7 +1093,7 @@ try {
     // #28: the two README rows and the downgrade sentence
     assert.ok(/^\| `\[ Accept the N recommended \]` \| "Your turn" card \|/m.test(README) && /^\| `\[ ✓ I did it \]` \| Detail card of a prerequisite \|/m.test(README), 'README.md: the two buttons in their own rows')
     assert.ok(!/`\[ Decide later \]`, `\[ Accept/.test(README), 'README.md: the row of the issue card no longer holds them')
-    assert.ok(README.includes('Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is.'), 'README.md: the downgrades')
+    assert.ok(README.includes('**Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`.'), 'README.md: the downgrades')
     // T41: the step of a fix and the breaker detail
     assert.ok(flat(REF).includes('`step` payload carries each gap whole, on one line, never cut with an ellipsis (0.22.2)'), 'reference.md: whole gaps in the step of a fix')
     assert.ok(flat(REF).includes('`<ids> without a merge verdict, which may have run: see merged_unclosed.`') && WF.includes('without a merge verdict, which may have run: see merged_unclosed'), 'reference.md and run-phase.js: the breaker detail')
