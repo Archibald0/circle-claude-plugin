@@ -39,6 +39,18 @@ Each plan has its own `plans/<name>/orchestre.config.json`, written by `/orchest
 
 Every key, with an example and its default where there is one: [`format.md`, `orchestre.config.json`](../plugins/orchestre/skills/prepare/format.md#orchestreconfigjson). The same file describes the rest of a plan: tasks, `PROGRESS.md`, `PREREQUISITES.md`, `HANDOFF.md` and `DISCOVERY.md`.
 
+## Task setting: `effort`
+
+Each task may carry an `effort` in its frontmatter: how hard its worker thinks. `/orchestre:prepare` chooses it along this grid, which also holds for the replanner and for the tasks the pilot writes:
+
+- `low` for mechanical work on haiku;
+- `medium` for a well-specified task on sonnet;
+- `high` for a hard or long task, or one on opus;
+- `xhigh` only with its reason written in `model_reason`;
+- never `max`: `plan-lint` accepts it, with a warning, and the task template does not offer it.
+
+`plan-lint` refuses any other value with an error. A task without `effort` stays valid: its worker runs at `high`. The worker runs at the task's effort, and a fix at the effort the replanner returns with its model: its answer is never `max` and is raised to the task's effort. The fix runs at the task's effort, which can be `max`, when the answer is not valid or when there is no call (a task without a model, or on opus or fable). The environment variable `CLAUDE_CODE_EFFORT_LEVEL`, when set, replaces the effort of every task and agent; `/orchestre:run` and `/orchestre:ready` report it. The table of the agents' efforts is in [`reference.md`](reference.md#what-a-run-does).
+
 ## Task setting: `challenge`
 
 No setting of the repository nor of `orchestre.config.json` turns the challenger on: it is a key of the task's frontmatter, `challenge: true`, which `/orchestre:prepare` writes on the tasks whose reason to stand alone is risk and `/orchestre:ready` offers for an older plan. Only `true` or `false` is accepted, and absent means `false`. After the evaluation of a marked task passes, the challenger (sonnet) tries 3 mutations at most of the code the task added, never of its tests; a mutation that no verification command detects rejects the attempt, and the fix, limited by `max_fixes`, adds the missing test. The key is described in [`format.md`](../plugins/orchestre/skills/prepare/format.md), the step in [the reference](reference.md#what-a-run-does).

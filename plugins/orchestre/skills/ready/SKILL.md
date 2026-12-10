@@ -10,6 +10,7 @@ allowed-tools:
   - Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/migrate.mjs *)
   - Bash(claude --version)
   - Bash(node --version)
+  - Bash(printenv CLAUDE_CODE_EFFORT_LEVEL)
   - Bash(date *)
   - Bash(git status *)
   - Bash(git rev-parse *)
@@ -32,7 +33,7 @@ plan-lint, in this plugin: `node ${CLAUDE_PLUGIN_ROOT}/scripts/plan-lint.mjs`.
 
 Note each point without stopping, except where it says so: they go to the verdict.
 
-1. `claude --version`: 2.1.271 or later. `node --version`: 18 or later. The agents `orchestre:*` are among the available agent types.
+1. `claude --version`: 2.1.271 or later. `node --version`: 18 or later. The agents `orchestre:*` are among the available agent types. `printenv CLAUDE_CODE_EFFORT_LEVEL`: if the variable is set, say in one line that it replaces the effort of each task and of each agent during the run, and go on (it goes to the verdict, as a note); if it is not set, say nothing.
 2. Settings: `node ${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs check` (below, `settings.mjs`), which compares the settings of Claude Code with the model of `/orchestre:install`, rule by rule (workflow, rules of the plugin's scripts for this version, git commands, `worktree.baseRef`, denials of `git push` and of the `.env`), and lists the rules of an older install to remove, those of orchestre 0.11 included. Copy its output.
    - "settings complete": go on; its warnings (`⚠`) block nothing.
    - "settings missing": orchestre was never installed in this repository. Stop the check here: say to run `/orchestre:install`, then `/orchestre:ready <plan>` again.

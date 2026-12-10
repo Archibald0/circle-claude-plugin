@@ -2,6 +2,19 @@
 
 Jusqu'à la 0.5, chaque version vient du pilote SPACE-Platform (plan `acces-par-metier`, 15 tâches, 4 phases). La 0.6.0 change l'empaquetage ; les suivantes viennent du premier projet mené avec le plugin (plan `mr-review-recall`).
 
+## 0.25.0 — 2026-12-10: the effort of every agent is set at its call, and plan-lint checks the effort of a task
+
+`progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.25.0 changes one script (`plan-lint` now refuses an unknown `effort`, so a plan that carries one must be fixed), the workflow, the agents and the skills `prepare`, `run` and `ready`. Going back to 0.24.0 is supported. See [`docs/upgrading.md`](docs/upgrading.md).
+
+- Effort at each call. Every agent call of the workflow passes an effort from one table (the model choice of the replanner for a fix runs at `low`): `medium` for clerk, plan-reader, verifier, integrator, scribe and challenger, `high` for evaluator, replanner, worker and isolated-worker. A run no longer depends on the effort of the pilot session, and the frontmatter of each agent carries the same value, for a use outside the workflow. The worker runs at the task's effort, `high` when it has none.
+- Effort of a fix. The model choice of a fix now also returns an effort (`low` to `xhigh`, never `max`), raised to the task's effort; without a valid answer, or with no call (a task without a model, or on opus or fable), the fix keeps the task's effort. The replanner raises the effort before it changes the model. The log line of each fix gives its effort; `progress.json` is unchanged.
+- Grid for a task. `/orchestre:prepare`, the replanner and the pilot choose the effort of a task along one grid: `low` for mechanical work on haiku, `medium` for a well-specified task on sonnet, `high` for a hard or long task or one on opus, `xhigh` only with its reason in `model_reason`, never `max`. The task template no longer offers `max`.
+- plan-lint. An `effort` other than `low`, `medium`, `high`, `xhigh` or `max`, is an error that names the task, the value and the accepted values; a value that is not a single name is an error that names the task and the accepted values. `effort: max` on a task still to do is a warning, not an error. A task without `effort` stays valid, with no warning.
+- Pre-flight. `/orchestre:run` and `/orchestre:ready` report `CLAUDE_CODE_EFFORT_LEVEL` when it is set, in one non-blocking line: it replaces the effort of each task and agent.
+- Gaps and the evaluator. The nature of a gap (`[code]`, `[test]`, `[text]`, `[report]`) stays in English whatever the language of the plan, and the rest of a gap follows the language of the instructions; the worker's fix rule reads "do not undo what the fix of an earlier rejection added"; `format.md` states what the evaluator receives after a fix.
+- Docs. `docs/reference.md` gives the table agent, model, effort, the order of precedence and the counts of the tests; `docs/configuration.md` describes `effort` in a task.
+- Tests. `plan-lint.test.mjs` covers the effort of a task; `scenarios.mjs` pins the effort at each call, the effort of a fix, the skipped model choice and the scenario FL5 (the evaluation sent back for proofs gets the gaps of the earlier rejection); `commands.test.mjs` pins the grid, the pre-flight and the frontmatter of the agents.
+
 ## 0.24.0 — 2026-12-10: the fix loop remembers its earlier attempts, and plans stop asking the report for proof
 
 `progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.24.0 changes none of the scripts (only the workflow, the agents and the skills `prepare` and `run`), so going back to 0.23.0 is supported. See [`docs/upgrading.md`](docs/upgrading.md).

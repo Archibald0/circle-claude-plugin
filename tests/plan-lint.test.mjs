@@ -14,12 +14,11 @@ const lint = (...a) => {
   return { code: r.status, out: r.stdout, err: r.stderr, json: a.includes('--json') && r.stdout ? JSON.parse(r.stdout) : null }
 }
 // model and reason: null to omit the line; an empty string writes "model:" without a value
-const task = (id, { phase = 1, depends_on = '[]', files = [`src/${id}/**`], resources = '[]', verification = ['"npm test"'], done = ['"the test passes"'], prerequisites = null, model = 'sonnet', reason = 'ordinary implementation', challenge = null } = {}) => `---
+const task = (id, { phase = 1, depends_on = '[]', files = [`src/${id}/**`], resources = '[]', verification = ['"npm test"'], done = ['"the test passes"'], prerequisites = null, model = 'sonnet', reason = 'ordinary implementation', challenge = null, effort = 'high' } = {}) => `---
 id: ${id}
 title: Task ${id}
 phase: ${phase}
-${model != null ? `model: ${model}\n` : ''}${reason != null ? `model_reason: ${reason}\n` : ''}effort: high
-${challenge != null ? `challenge: ${challenge}\n` : ''}depends_on: ${depends_on}
+${model != null ? `model: ${model}\n` : ''}${reason != null ? `model_reason: ${reason}\n` : ''}${effort != null ? `effort: ${effort}\n` : ''}${challenge != null ? `challenge: ${challenge}\n` : ''}depends_on: ${depends_on}
 owned_files:
 ${files.map(f => `  - ${f}`).join('\n')}
 resources: ${resources}${prerequisites ? `\nprerequisites: ${prerequisites}` : ''}
@@ -355,6 +354,31 @@ Checked by /orchestre:ready on 2026-11-03: not ready.
     assert.equal(r.code, 1); assert.equal(r.json.ok, false)
     assert.deepEqual(r.json.errors.filter(e => /model/.test(e)), ['T09: unknown model "gpt-5" (haiku, sonnet, opus, fable)', 'T10: unreadable model (a single name: haiku, sonnet, opus, fable)', 'T11: unknown model "Sonnet" (haiku, sonnet, opus, fable)'])
     assert.ok(!r.json.warnings.some(x => /^T(09|10|11): /.test(x)), 'a rejected model is not, on top, a model without a reason')
+  })
+
+  test('effort (0.25.0): low to max accepted; unknown or unreadable value is an error; max warns on a remaining task; absent is valid; --reader digest pinned', () => {
+    const E = ['low', 'medium', 'high', 'xhigh']
+    const d = plan('efforts', Object.fromEntries([...E.map((e, i) => [`T0${i + 1}`, task(`T0${i + 1}`, { effort: e })]), ['T05', task('T05', { effort: null })], ['T06', task('T06', { effort: '' })]]))
+    let r = lint(d, '--json')
+    assert.equal(r.code, 0, r.out); assert.deepEqual([r.json.errors, r.json.warnings], [[], []], 'valid efforts and no effort: nothing, no warning')
+    assert.deepEqual(r.json.tasks.slice(0, 5).map(t => t.effort), ['low', 'medium', 'high', 'xhigh', ''])
+    const rd = lint(d, '--reader', '--phase', '1')
+    assert.equal(rd.code, 0, rd.out)
+    assert.equal(JSON.parse(rd.out).digest, 'da686c71')
+    assert.equal(rd.out.trim(), '{"ok":true,"errors":[],"tasks":[{"id":"T01","title":"Task T01","file":"plans/efforts/tasks/T01-x.md","phase":1,"model":"sonnet","model_reason":"ordinary implementation","effort":"low","depends_on":[],"resources":[],"status":"todo","verification":["npm test"],"open_prerequisites":[]},{"id":"T02","title":"Task T02","file":"plans/efforts/tasks/T02-x.md","phase":1,"model":"sonnet","model_reason":"ordinary implementation","effort":"medium","depends_on":[],"resources":[],"status":"todo","verification":["npm test"],"open_prerequisites":[]},{"id":"T03","title":"Task T03","file":"plans/efforts/tasks/T03-x.md","phase":1,"model":"sonnet","model_reason":"ordinary implementation","effort":"high","depends_on":[],"resources":[],"status":"todo","verification":["npm test"],"open_prerequisites":[]},{"id":"T04","title":"Task T04","file":"plans/efforts/tasks/T04-x.md","phase":1,"model":"sonnet","model_reason":"ordinary implementation","effort":"xhigh","depends_on":[],"resources":[],"status":"todo","verification":["npm test"],"open_prerequisites":[]},{"id":"T05","title":"Task T05","file":"plans/efforts/tasks/T05-x.md","phase":1,"model":"sonnet","model_reason":"ordinary implementation","effort":"","depends_on":[],"resources":[],"status":"todo","verification":["npm test"],"open_prerequisites":[]},{"id":"T06","title":"Task T06","file":"plans/efforts/tasks/T06-x.md","phase":1,"model":"sonnet","model_reason":"ordinary implementation","effort":"","depends_on":[],"resources":[],"status":"todo","verification":["npm test"],"open_prerequisites":[]}],"all":[{"id":"T01","phase":1,"status":"todo"},{"id":"T02","phase":1,"status":"todo"},{"id":"T03","phase":1,"status":"todo"},{"id":"T04","phase":1,"status":"todo"},{"id":"T05","phase":1,"status":"todo"},{"id":"T06","phase":1,"status":"todo"}],"max_phase":1,"digest":"da686c71"}')
+    // max: one warning for a remaining task, none for a merged one, and nothing else changes
+    const m = plan('effort-max', { T01: task('T01', { effort: 'max' }), T02: task('T02', { effort: 'max' }), T03: task('T03', { effort: 'low' }) }, [['T01', 'todo'], ['T02', 'merged'], ['T03', 'todo']])
+    r = lint(m, '--json')
+    assert.equal(r.code, 0, r.out); assert.equal(r.json.ok, true); assert.deepEqual(r.json.errors, [])
+    assert.equal(r.json.warnings.length, 1); assert.match(r.json.warnings[0], /^T01: effort max: /)
+    assert.deepEqual(JSON.parse(spawnSync('node', [LINT, m, '--json', '--phase', '2'], { cwd: root, encoding: 'utf8' }).stdout).warnings, [])
+    // Unknown value or list: error that names the task, the value and the accepted values
+    writeFileSync(join(root, d, 'tasks', 'T07-x.md'), task('T07', { effort: 'Medium' }))
+    writeFileSync(join(root, d, 'tasks', 'T08-x.md'), task('T08', { effort: '\n  - high' }))
+    writeFileSync(join(root, d, 'tasks', 'T09-x.md'), task('T09', { effort: 'ultra' }))
+    r = lint(d, '--json')
+    assert.equal(r.code, 1); assert.equal(r.json.ok, false)
+    assert.deepEqual(r.json.errors.filter(e => /effort/.test(e)), ['T07: unknown effort "Medium" (low, medium, high, xhigh, max)', 'T08: unreadable effort (a single name: low, medium, high, xhigh, max)', 'T09: unknown effort "ultra" (low, medium, high, xhigh, max)'])
   })
 
   test('fable: allowed by orchestre.config.json (fable: true); refused by fable: false; without the setting, a warning', () => {

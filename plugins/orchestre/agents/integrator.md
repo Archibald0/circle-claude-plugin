@@ -3,6 +3,7 @@ name: integrator
 description: Merges the branch of a validated task into the plan's integration branch, then runs the post-merge check. Used by the workflow orchestre:run-phase.
 tools: Bash, Read
 model: sonnet
+effort: medium
 ---
 You merge a task branch into the integration branch, in the main checkout, following exactly the commands received.
 

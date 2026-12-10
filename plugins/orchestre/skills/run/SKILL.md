@@ -11,6 +11,7 @@ allowed-tools:
   - Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/migrate.mjs *)
   - Bash(claude --version)
   - Bash(node --version)
+  - Bash(printenv CLAUDE_CODE_EFFORT_LEVEL)
   - Bash(git rev-parse *)
   - Bash(git status *)
   - Bash(git branch --list *)
@@ -27,7 +28,7 @@ plan-lint, in this plugin: `node ${CLAUDE_PLUGIN_ROOT}/scripts/plan-lint.mjs`. P
 
 Stop and explain what is missing if a point fails.
 
-1. `claude --version`: 2.1.271 or later. `node --version`: 18 or later.
+1. `claude --version`: 2.1.271 or later. `node --version`: 18 or later. `printenv CLAUDE_CODE_EFFORT_LEVEL`: if the variable is set, say in one line that it replaces the effort of each task and of each agent during the run, and go on; if it is not set, say nothing. It is not blocking.
 2. Plugin: the agents `orchestre:worker`, `orchestre:isolated-worker`, `orchestre:verifier`, `orchestre:evaluator`, `orchestre:integrator`, `orchestre:replanner`, `orchestre:scribe`, `orchestre:plan-reader`, `orchestre:clerk` and `orchestre:challenger` are among the available agent types. Otherwise: plugin disabled or not reloaded, have `/reload-plugins` run. If the repository still holds a manual install (`.claude/skills/lancer/`, `.claude/workflows/executer-phase.js`, `.claude/orchestre/`), report it and offer `/orchestre:install` to remove it; it is not blocking.
 3. Settings: `node ${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs check` (below, `settings.mjs`), which compares the settings of Claude Code (`.claude/settings.local.json`, `.claude/settings.json`, user settings) with the model of `/orchestre:install`, rule by rule: `worktree.baseRef` at `head`, `Workflow(orchestre:run-phase)`, the rules of the plugin's scripts for this version, the agents' git commands, `git push` denied, the `.env` denied except their templates. It also lists the rules of an older install to remove, those of orchestre 0.11 included. Without these rules, each agent would ask for permission to run its progress or cleanup command, and the run would be suspended. Copy its output.
    - "settings complete": go on; its warnings (`⚠`) block nothing.
@@ -87,7 +88,7 @@ For each phase, starting from the first one that has tasks neither merged nor ca
    ORCHESTRE_JSON
    ~~~
 
-   Tasks the pilot writes, between two runs and never during one: when a ruling, an evaluation on a real model or the user asks for work that no remaining task covers, first amend a task not yet started (status `todo` or `added`) that owns the files concerned, with criteria and verifications added. Otherwise apply the plan's splitting rule ("Own task only for a reason" in `${CLAUDE_PLUGIN_ROOT}/skills/prepare/format.md`): one task per module, one criterion of done per finding, none on the content of the report (rule "No criterion on the report" of that format, except for a task whose deliverable is the report). When two of the tasks you would write share files, ask with the question tool "Group these <N> findings?", with "One task per module (recommended)" and "One task per finding", each option giving the number of tasks it writes. Write them on the task template of that format (a free id, `model` and `model_reason`, owned files, verification, definition of done), run plan-lint until "valid plan", then commit the task files alone on the integration branch: `plan(<n>): add <ids>`.
+   Tasks the pilot writes, between two runs and never during one: when a ruling, an evaluation on a real model or the user asks for work that no remaining task covers, first amend a task not yet started (status `todo` or `added`) that owns the files concerned, with criteria and verifications added. Otherwise apply the plan's splitting rule ("Own task only for a reason" in `${CLAUDE_PLUGIN_ROOT}/skills/prepare/format.md`): one task per module, one criterion of done per finding, none on the content of the report (rule "No criterion on the report" of that format, except for a task whose deliverable is the report). When two of the tasks you would write share files, ask with the question tool "Group these <N> findings?", with "One task per module (recommended)" and "One task per finding", each option giving the number of tasks it writes. Write them on the task template of that format (a free id, `model` and `model_reason`, `effort` along the grid of "Model and effort of each task" of that format (never `max`, `xhigh` only with its reason in `model_reason`), owned files, verification, definition of done), run plan-lint until "valid plan", then commit the task files alone on the integration branch: `plan(<n>): add <ids>`.
 
    Pilot's actions on progress, between two runs and never during one: PROGRESS.md is no longer edited by hand. A task merged by hand, or that the user cancels, goes through the `progress.mjs pilot` block below (`"status":"cancelled"` for a cancel), run in a single call, then a commit of PROGRESS.md alone on the integration branch: `progress(<id>): <status> by hand`. The reason goes in as it is, apostrophes included: nothing in a quoted heredoc is read by the shell (never `--json '…'` with a `\u0027`, which the Bash tool of Claude Code turns back into a quote).
 

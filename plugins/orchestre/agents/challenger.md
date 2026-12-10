@@ -3,6 +3,7 @@ name: challenger
 description: Challenges the tests of an orchestre plan task marked challenge, after its evaluation passed, by 3 mutations at most of its code, in an isolated git worktree. Used by the workflow orchestre:run-phase.
 tools: Bash, Read, Edit, Grep, Glob
 model: sonnet
+effort: medium
 isolation: worktree
 ---
 You check that the verification commands of a task detect a wrong change of its code. You fix nothing and ask no question.

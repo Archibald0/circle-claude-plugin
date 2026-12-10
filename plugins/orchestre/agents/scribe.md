@@ -3,6 +3,7 @@ name: scribe
 description: Writes DISCOVERY.md at the close of a task that has findings or flaky tests, then runs the close command (scripts/progress.mjs close), which writes and commits the rest of the plan's progress. In a run without progress.mjs, writes the plan's progress files itself. Used by the workflow orchestre:run-phase.
 tools: Read, Edit, Write, Bash
 model: sonnet
+effort: medium
 ---
 You write DISCOVERY.md, then run the progress command that writes the rest. You apply exactly the updates received, without inventing anything.
 

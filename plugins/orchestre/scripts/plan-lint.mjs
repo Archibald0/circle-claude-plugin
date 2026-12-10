@@ -107,6 +107,9 @@ const MODELS = ['haiku', 'sonnet', 'opus', 'fable']
 const fmText = x => (typeof x === 'string' && x.trim() ? x.trim() : null)
 // Model of a task: absent (nothing, or an empty value), valid, or rejected by an error
 const modelState = x => (fmText(x) === null && (x === undefined || typeof x === 'string' || (Array.isArray(x) && !x.length)) ? 'absent' : MODELS.includes(fmText(x)) ? 'valid' : 'rejected')
+// Efforts of a task (0.25.0): a value outside EFFORTS is an error; `max` is accepted with a warning; absent stays valid
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+const effortState = x => (fmText(x) === null && (x === undefined || typeof x === 'string' || (Array.isArray(x) && !x.length)) ? 'absent' : EFFORTS.includes(fmText(x)) ? 'valid' : 'rejected')
 // Key `challenge` of a task (0.22.0): true or false, absent (nothing, or an empty value) means false
 const challengeState = x => (x === undefined || (Array.isArray(x) && !x.length) ? 'absent' : x === 'true' ? 'true' : x === 'false' ? 'false' : 'rejected')
 const challenged = t => challengeState(t.challenge) === 'true'
@@ -317,6 +320,8 @@ for (const t of T.values()) {
   // ladder); unknown value or list: error
   if (modelState(t.model) === 'rejected' && fmText(t.model) !== null) errors.push(`${t.id}: unknown model "${fmText(t.model)}" (${MODELS.join(', ')})`)
   else if (modelState(t.model) === 'rejected') errors.push(`${t.id}: unreadable model (a single name: ${MODELS.join(', ')})`)
+  if (effortState(t.effort) === 'rejected' && fmText(t.effort) !== null) errors.push(`${t.id}: unknown effort "${fmText(t.effort)}" (${EFFORTS.join(', ')})`)
+  else if (effortState(t.effort) === 'rejected') errors.push(`${t.id}: unreadable effort (a single name: ${EFFORTS.join(', ')})`)
   if (challengeState(t.challenge) === 'rejected') errors.push(`${t.id}: challenge must be true or false`)
   if (!arr(t.verification).length) errors.push(`${t.id}: no verification command`)
   if (!arr(t.definition_of_done).length) errors.push(`${t.id}: no definition of done`)
@@ -408,6 +413,10 @@ for (const t of T.values()) if (!done(st[t.id] || 'todo') && (phaseF == null || 
 for (const t of T.values()) if (!done(st[t.id] || 'todo') && (phaseF == null || t.phase === phaseF)) {
   if (modelState(t.model) === 'absent') warnings.push(`${t.id}: no model (${MODELS.slice(0, 3).join(', ')}): the worker will run on sonnet, and its fixes will follow the escalation ladder`)
   else if (modelState(t.model) === 'valid' && !fmText(t.model_reason)) warnings.push(`${t.id}: model ${fmText(t.model)} without model_reason (one line that justifies the choice)`)
+}
+// Effort `max` on a remaining task: accepted, but out of the task template (0.25.0)
+for (const t of T.values()) if (!done(st[t.id] || 'todo') && (phaseF == null || t.phase === phaseF) && fmText(t.effort) === 'max') {
+  warnings.push(`${t.id}: effort max: it is out of the task template, and the effort rises only when a task needs it (xhigh needs its reason in model_reason)`)
 }
 // orchestre.config.json: environment setup (shape, simple commands, resources declared by a task), fable, language
 let config = null
