@@ -2,6 +2,16 @@
 
 Jusqu'à la 0.5, chaque version vient du pilote SPACE-Platform (plan `acces-par-metier`, 15 tâches, 4 phases). La 0.6.0 change l'empaquetage ; les suivantes viennent du premier projet mené avec le plugin (plan `mr-review-recall`).
 
+## 0.24.0 — 2026-12-10: the fix loop remembers its earlier attempts, and plans stop asking the report for proof
+
+`progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.24.0 changes none of the scripts (only the workflow, the agents and the skills `prepare` and `run`), so going back to 0.23.0 is supported. See [`docs/upgrading.md`](docs/upgrading.md).
+
+- Fix loop. After a rejection, each fix now gets the summaries of the earlier attempts, the files they changed and the gaps of every earlier rejection. The evaluator gets the summary of every attempt with its number, and from the second attempt on the gaps of its own earlier rejections, which it checks first before judging the rest; a new gap stays possible. A fix's report no longer has to repeat the earlier ones: a criterion that asks for report content is met if an attempt's report holds it, unless a later attempt contradicts it. The JSON written to `progress.json` is unchanged.
+- Nature of each gap. The evaluator starts each gap of a rejection with its nature in brackets: `[code]`, `[test]`, `[text]` or `[report]`; the workflow puts `[other]` in front of a gap without a valid nature. The gaps stay texts, so the nature is read in `progress.json` (`rejections`) and in the `rejection` entries of `HANDOFF.md` (for a blocked task, the last rejection is in its blocker); the log of the workflow, in `/workflows`, counts the gaps per nature after each rejection by the evaluation.
+- Model of a fix. A task on opus or fable no longer calls the replanner to choose the model of a fix: its answer was known in advance (bounded by opus, raised to the task's model), so the fix keeps the task's model.
+- No criterion on the report. `/orchestre:prepare`, the replanner and the pilot no longer write a criterion that bears on what the worker's report contains: a criterion is demonstrated by the diff or by a verification command, and a request to the report goes in the launch prompt. A task whose deliverable is the report itself (global review, measure, probe) keeps such criteria, and the evaluator still accepts the proof of type `report`, which plans already written need.
+- Tests. `scenarios.mjs`: scenarios on the summaries and gaps passed to the fix and to the evaluator, the natures of the gaps, and the skipped model choice. `commands.test.mjs` pins the new rules of the agents and skills.
+
 ## 0.23.0 — 2026-12-02: "Your turn" keeps only what matters, and follows the conversation
 
 `progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.23.0 changes none of the scripts (only the workflow, the agents, the skills `run` and `done`, and two prompts of the `/progress` pane), so going back to 0.22.3 is supported. See [`docs/upgrading.md`](docs/upgrading.md).
