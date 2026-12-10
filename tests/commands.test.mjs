@@ -999,7 +999,7 @@ try {
     assert.ok(ch.includes('do not try them again, pick other lines of the diff') && def('pChallenge').includes('do not try them again, pick other lines of the diff') && WF.slice(WF.indexOf('async function challenge')).includes('pChallenge(t, r, cmds, trace.tried)'), 'the mutations already tried')
     assert.ok(WF.includes('const equivalentOf = m => m.detected === false && m.equivalent === true && typeof m.reason === \'string\' && oneLine(m.reason) !== \'\''), 'run-phase.js: equivalentOf')
     assert.ok(def('pFix').includes('answer it with a deviation of your report that names the mutation (file:line) and says why no test could observe it') && def('pEval').includes('weigh its reason against the diff, and accept it only if it holds'), 'pFix and pEval: the deviation of an equivalent survivor')
-    assert.ok(WF.includes('pEval(t, r, facts, scope, null, challenged)') && WF.includes('pEval(t, r, facts, scope, refusal, challenged)'), 'run-phase.js: both evaluations get the survivors')
+    assert.ok(WF.includes('pEval(t, r, facts, scope, null, challenged, earlier)') && WF.includes('pEval(t, r, facts, scope, refusal, challenged, earlier)'), 'run-phase.js: both evaluations get the survivors (and the earlier gaps, 0.24.0)')
     // The gap of a survivor keeps its text: the pane strips the prefix (T38)
     assert.ok(WF.includes('`mutation not detected by any verification command: ${where(m)}, ${oneLine(m.change)}`'), 'run-phase.js: the gap text of a survivor')
     // Isolated: no progress command (the clerk notes its step), and the guard rules of the isolated worker, word for word
@@ -1064,7 +1064,7 @@ try {
     const VMS = read(join(PLUGIN, 'hooks', 'view-model.mjs')), prefix = VMS.match(/const MUTATION_PREFIX = '([^']+)'/)
     assert.ok(prefix && WF.includes('`' + prefix[1] + '${where(m)}'), 'view-model.mjs strips the prefix run-phase.js writes on each challenger gap')
     // #14: README
-    for (const w of ['`[ Other… ]`', '`[ Accept the N recommended ]`', '`[ ✓ I did it ]`', 'withdraws a ruling or a `did`', 'challenge{"challenge<br/>', '**Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`.', 'to 0.23.0.']) assert.ok(README.includes(w), `README.md: ${w}`)
+    for (const w of ['`[ Other… ]`', '`[ Accept the N recommended ]`', '`[ ✓ I did it ]`', 'withdraws a ruling or a `did`', 'challenge{"challenge<br/>', '**Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`.', 'to 0.24.0.']) assert.ok(README.includes(w), `README.md: ${w}`)
     assert.ok(!README.includes('from 0.12 and from 0.11'), 'README.md: no stale upgrading line')
     // #15: the pre-flight and the challenger's worktrees; the downgrade text of 0.22.0 is pinned as that of 0.21.0 is
     assert.ok(REF.includes("the challenger's detached worktrees go with them when the run has no progress, and one that has changes or commits of its own is kept and reported"), 'reference.md: the challenger worktrees at the pre-flight')
@@ -1108,6 +1108,45 @@ try {
     const sec = UPG.slice(UPG.indexOf('## From 0.22.1 to 0.22.2'), UPG.indexOf('## From 0.22.0 to 0.22.1'))
     for (const m of [...sec.matchAll(/\/orchestre:([a-z]+)/g), ...first.matchAll(/\/orchestre:([a-z]+)/g)]) assert.ok(SKILLS.includes(m[1]), `/orchestre:${m[1]} exists`)
     for (const m of [...sec.matchAll(/progress\.mjs ([a-z-]+)/g), ...first.matchAll(/progress\.mjs ([a-z-]+)/g)]) assert.ok(SRC.progress.match(/usage: progress\.mjs <([a-z|-]+)>/)[1].split('|').includes(m[1]), `progress.mjs ${m[1]}`)
+  })
+
+  test('fix loop (0.24.0): evaluator.md and worker.md carry the rules of the reports of all attempts, of the earlier gaps and of the fix; the natures the evaluator cites are those the workflow recognizes', () => {
+    const agent = a => read(join(PLUGIN, 'agents', `${a}.md`))
+    const evaluator = agent('evaluator'), worker = agent('worker')
+    const inWF = x => WF.includes(x.replace(/`/g, '\\`'))
+    // Reports of all attempts (D1): the same rule in the agent and in the instruction of the workflow
+    const held = 'a criterion that asks for report content is met if that content is in the report of one attempt, unless a later attempt contradicts it'
+    assert.ok(evaluator.includes('Reports of all attempts: after a fix, your instructions give the summary of each attempt with its number (attempt 1 is the worker\'s)') && evaluator.includes(held), 'evaluator.md: the reports of all attempts')
+    assert.ok(inWF('A criterion that asks for report content is met if that content is in the report of one attempt, unless a later attempt contradicts it.'), 'run-phase.js: the same rule')
+    assert.ok(evaluator.includes('`report` and the passage of the report of an attempt') && inWF('`report` and the passage of the report of an attempt'), 'proof by the report: of an attempt')
+    // Earlier gaps (D3): checked first, then the rest, a new gap possible
+    assert.ok(evaluator.includes('Earlier gaps: from the second attempt on, your instructions give the gaps of your earlier rejections of the task, per attempt. Check them first, one by one, against the diff, then judge the rest of the definition of done as at the first attempt: a gap fixed is no longer one, and a new gap stays possible.'), 'evaluator.md: the earlier gaps')
+    assert.ok(inWF('Gaps of your earlier rejections of this task, per attempt (see your rules): '), 'run-phase.js: the earlier gaps for the evaluator')
+    // The fix (D2)
+    assert.ok(worker.includes('- Fix of a task (your instructions say "Fix of the task"): besides the gaps to fix, they give the summaries of the earlier attempts, the files changed so far and the gaps of the earlier rejections. Do not redo what an earlier attempt already fixed, and do not undo what an earlier rejection had added: its fix stays.'), 'worker.md: the rule of the fix')
+    for (const x of ['Fix of the task ${t.id}.', 'Gaps of the earlier rejections of this task, each answered by the fix that followed it (see your rules):', "Summaries of the earlier attempts (attempt 1 is the worker's): ", 'Files changed by the earlier attempts: ']) assert.ok(WF.includes(x), `run-phase.js: ${x}`)
+    // Natures (D12): the four of the evaluator, with their meaning, are GAP_NATURES; [other] is the workflow's
+    const natures = JSON.parse(WF.match(/const GAP_NATURES = (\[[^\]\n]*\])/)[1].replace(/'/g, '"'))
+    assert.deepEqual(natures, ['code', 'test', 'text', 'report'])
+    const rule = evaluator.split('\n').find(l => l.startsWith('- Nature of each gap: start each gap with its nature in brackets'))
+    assert.ok(rule, 'evaluator.md: the rule of the natures')
+    assert.deepEqual([...rule.matchAll(/`\[([a-z]+)\]`/g)].map(m => m[1]), [...natures, 'other'], 'evaluator.md: the natures it cites, then [other]')
+    for (const [k, meaning] of [['code', 'the behavior does not hold a criterion'], ['test', 'a test is missing or does not prove'], ['text', 'a comment, a header, a doc or a label says something false'], ['report', 'the report or a proof of execution is missing']]) assert.ok(rule.includes(`\`[${k}]\` (${meaning})`), `evaluator.md: [${k}] and its meaning`)
+    assert.ok(rule.includes('The workflow puts `[other]` in front of a gap without one of these natures.') && WF.includes('`[other] ${g}`'), 'the workflow marks [other]')
+  })
+
+  test('no criterion on the report (0.24.0): format.md carries the rule with its ways out and its exception; prepare, run and the replanner cite it; the fix model is no longer chosen for opus or fable', () => {
+    const rule = 'No criterion on the report'
+    assert.ok(FORMAT.includes(`${rule}: none bears on what the worker's report contains`), 'format.md: the rule')
+    for (const x of ['a test, a verification command, or `challenge: true`', 'is written in "Launch prompt" or "Implementation notes", never in `definition_of_done`', 'Exception: a task whose deliverable is the report itself']) assert.ok(FORMAT.includes(x), `format.md: ${x}`)
+    const prepare = text.prepare, run = text.run, replanner = read(join(PLUGIN, 'agents', 'replanner.md'))
+    assert.ok(prepare.includes(`see "${rule}" in \`format.md\``) && prepare.includes('is converted along that rule'), 'prepare: conversion (2a)')
+    assert.ok(prepare.includes(`rule "${rule}" of \`format.md\`, except for a task whose deliverable is the report`), 'prepare: critical review')
+    assert.ok(prepare.includes('which criteria of the source plan on the report were converted'), 'prepare: summary')
+    assert.ok(replanner.includes(`no criterion on the content of the report, see "${rule}" in \`skills/prepare/format.md\``) && replanner.includes('none on the content of the report, same rule'), 'replanner: tasks to add and amendments')
+    assert.ok(run.includes(`none on the content of the report (rule "${rule}" of that format`), 'run: tasks the pilot writes')
+    for (const [name, t] of [['format.md', FORMAT], ['prepare', prepare]]) assert.ok(!/the replanner chooses the model of (the|every) (next )?fix/.test(t) || t.includes('for a task on haiku or sonnet'), `${name}: the model choice of a fix is bounded`)
+    assert.ok(FORMAT.includes('For a task on opus or fable, no model choice is made') && prepare.includes('for a task on opus or fable, no choice is made'), 'the fix of opus or fable runs on the task model')
   })
 
   console.log(`commands: ALL GREEN (${n} tests)`)

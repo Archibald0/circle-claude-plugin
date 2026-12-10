@@ -108,13 +108,13 @@ await test('A: T00 blocked after 2 rejections, T01 not started', async () => {
   const { res, calls, q } = await scenario('A', {
     'plan-reader': [plan(T00, T01)], 'T00 · worker': [report(0)],
     'T00 · verification': [ok(1), ok(2), { ok: false, results: [{ command: 'sh scripts/e2e-local.sh', code: 1, excerpt: '95 passed, 1 failed' }], failures: [{ command: 'sh scripts/e2e-local.sh', excerpt: 'ECONNRESET /healthz' }] }],
-    'T00 · evaluation': [{ verdict: 'fail', gaps: ['A1', 'A2'] }, { verdict: 'fail', gaps: ['B1'] }],
+    'T00 · evaluation': [{ verdict: 'fail', gaps: ['[code] A1', '[test] A2'] }, { verdict: 'fail', gaps: ['[text] B1'] }],
     'T00 · fix 1': [report(1)], 'T00 · fix 2': [report(2)],
     'T00 · replanning': [NOTHING], 'T00 · progress': [SOK] })
   const t = res.tasks.find(x => x.id === 'T00')
   assert.equal(res.status, 'partial'); assert.equal(t.status, 'blocked'); assert.equal(t.attempts, 3)
   assert.deepEqual(t.blocker, ['sh scripts/e2e-local.sh: ECONNRESET /healthz'])
-  assert.deepEqual(t.rejections, [{ attempt: 1, by: 'evaluation', gaps: ['A1', 'A2'] }, { attempt: 2, by: 'evaluation', gaps: ['B1'] }])
+  assert.deepEqual(t.rejections, [{ attempt: 1, by: 'evaluation', gaps: ['[code] A1', '[test] A2'] }, { attempt: 2, by: 'evaluation', gaps: ['[text] B1'] }])
   assert.deepEqual(res.not_started, ['T01'])
   assert.equal(byLabel(calls, 'T00 · fix 1')[0].opts.model, 'sonnet'); assert.equal(byLabel(calls, 'T00 · fix 2')[0].opts.model, 'opus')
   const ev = byLabel(calls, 'T00 · evaluation')
@@ -124,20 +124,20 @@ await test('A: T00 blocked after 2 rejections, T01 not started', async () => {
   assert.equal(rp.opts.model, 'opus'); assert.ok(rp.prompt.includes(', in /repo') && rp.prompt.includes('plans/p/tasks/T00.md'), 'replan: path of the unmerged work')
   const sc = byLabel(calls, 'T00 · progress')[0]
   assert.ok(sc.opts.schema.required.includes('ok'), 'scribe: schema')
-  assert.ok(sc.prompt.includes('rejection · minor') && sc.prompt.includes('"A1"') && sc.prompt.includes('this blocker') && !sc.prompt.includes('plan-lint.mjs'), 'scribe: rejections and blocker, no plan-lint without a creation')
+  assert.ok(sc.prompt.includes('rejection · minor') && sc.prompt.includes('"[code] A1"') && sc.prompt.includes('this blocker') && !sc.prompt.includes('plan-lint.mjs'), 'scribe: rejections and blocker, no plan-lint without a creation')
   drained('A', q)
 })
 await test('B: T00 merged after 1 rejection + flaky, T01 blocked by its worker', async () => {
   const { res, calls, q } = await scenario('B', {
     'plan-reader': [plan(T00, T01)], 'T00 · worker': [report(0)],
     'T00 · verification': [ok(1), { ...ok(2), flaky: ['journal.spec.ts:53'] }],
-    'T00 · evaluation': [{ verdict: 'fail', gaps: ['C1'] }, { verdict: 'pass' }],
+    'T00 · evaluation': [{ verdict: 'fail', gaps: ['[code] C1'] }, { verdict: 'pass' }],
     'T00 · fix 1': [report(1)], 'T00 · merge': [MOK], 'T00 · progress': [SOK],
     'T01 · worker': [{ status: 'blocked', summary: 'blocked', branch: 'task/T01', path: '/repo', blocker: 'ambiguous schema' }],
     'T01 · replanning': [NOTHING], 'T01 · progress': [SOK] })
   const t0 = res.tasks.find(x => x.id === 'T00'), t1 = res.tasks.find(x => x.id === 'T01')
   assert.equal(res.status, 'partial'); assert.equal(t0.status, 'merged'); assert.equal(t0.attempts, 2); assert.ok(!('blocker' in t0))
-  assert.deepEqual(t0.rejections, [{ attempt: 1, by: 'evaluation', gaps: ['C1'] }]); assert.deepEqual(t0.flaky, ['journal.spec.ts:53'])
+  assert.deepEqual(t0.rejections, [{ attempt: 1, by: 'evaluation', gaps: ['[code] C1'] }]); assert.deepEqual(t0.flaky, ['journal.spec.ts:53'])
   const sc = byLabel(calls, 'T00 · progress')[0].prompt
   assert.ok(sc.includes('rejection · minor') && sc.includes('Flaky tests') && !sc.includes('this blocker'))
   assert.equal(t1.status, 'blocked'); assert.deepEqual(t1.blocker, ['ambiguous schema'])
@@ -755,13 +755,13 @@ await test('V1: progress — the plan reader opens the run, each agent first run
   drained('V1', q)
 })
 await test('V2: progress — fix and its rejection, escaped text; full close in autonomous mode (auto-decision, added task, amendment, replanning)', async () => {
-  const M = "the option's `--force` costs $5", LONG = 'npm test: 2 failures\n  at a.test.ts:12\n' + 'x'.repeat(400)
+  const M = "[text] the option's `--force` costs $5", LONG = '[code] npm test: 2 failures\n  at a.test.ts:12\n' + 'x'.repeat(400)
   const { res, calls, q } = await scenario('V2', {
     'plan-reader': [planOpened(T00, T01)], 'T00 · worker': [withProgress(report(0, { deviations: DEVIATION }))], 'T00 · verification': [withProgress(ok(1)), withProgress(ok(2))],
     'T00 · evaluation': [withProgress({ verdict: 'fail', gaps: [M, LONG] }), withProgress({ verdict: 'pass' })], 'T00 · fix 1': [withProgress(report(1))],
     'T00 · merge': [withProgress(MOK)], 'T00 · replanning': [RP_E], 'T00 · progress': [withProgress(SOK)], ...s01(), 'run end · progress': [COK] }, { ...AP, mode: 'auto' })
-  const LONG_ONE = 'npm test: 2 failures at a.test.ts:12 ' + 'x'.repeat(400)
-  assert.equal(LONG_ONE.length, 437)
+  const LONG_ONE = '[code] npm test: 2 failures at a.test.ts:12 ' + 'x'.repeat(400)
+  assert.equal(LONG_ONE.length, 444)
   assert.equal(res.status, 'rerun'); assert.deepEqual(res.progress_failures, [])
   const fix = byLabel(calls, 'T00 · fix 1')[0].prompt
   assert.deepEqual(progressOf(calls, 'T00 · fix 1'), [{ cmd: 'step', plan: 'plans/p', E: { task: 'T00', step: 'fix', rejection: { attempt: 1, by: 'evaluation', gaps: [M, LONG_ONE] }, model: 'sonnet' } }], 'long text on one line and whole, never cut (0.22.2, issue #22)')
@@ -774,7 +774,7 @@ await test('V2: progress — fix and its rejection, escaped text; full close in 
   const [A, B] = RP_E.issues[0].options
   assert.deepEqual(progressOf(calls, 'T00 · progress')[1].E, {
     task: 'T00', status: 'merged', attempts: 2, branch: 'task/T00', entries: [{ type: 'deviation', severity: 'major', description: 'contract widened' }],
-    rejections: [{ attempt: 1, by: 'evaluation', gaps: [M, 'npm test: 2 failures at a.test.ts:12 ' + 'x'.repeat(400)] }],
+    rejections: [{ attempt: 1, by: 'evaluation', gaps: [M, '[code] npm test: 2 failures at a.test.ts:12 ' + 'x'.repeat(400)] }],
     issues: [{ task: 'T00', title: 'UpdateUserSchema contract', context: 'isSuperAdmin optional', human: false, auto: 'A', options: [
       { ...A, added_tasks: [{ id: 'T00C', title: 'Rule d test', phase: 1, content: '---\nid: T00C\nphase: 1\nmodel: sonnet\n---\n' }] }, B] }],
     replanning: true })
@@ -1004,7 +1004,7 @@ const T1 = { ...T01, model: 'sonnet', resources: [], file: 'plans/p/tasks/T01-x.
 await test('V11: real progress.mjs — T00 merged after a rejection, T01 blocked: progress.json valid, log in order, PROGRESS.md regenerated', async () => {
   const D = toyRepo()
   try {
-    const M = "false comment on the option's `--force` ($HOME)"
+    const M = "[text] false comment on the option's `--force` ($HOME)"
     const { res, launched } = await play('V11', D, {
       'plan-reader': [plan(T0, T1)], 'T00 · worker': [report(0)], 'T00 · verification': [ok(1), ok(2)], 'T00 · evaluation': [{ verdict: 'fail', gaps: [M] }, { verdict: 'pass' }],
       'T00 · fix 1': [report(1)], 'T00 · merge': [MOK], 'T00 · progress': [SOK],
@@ -1036,7 +1036,7 @@ await test('V11b (issue #1): real progress.mjs through the Bash tool that decode
   BASH_TOOL.decodes = true
   try {
     // The texts of the issue: French free text, code names in Markdown, a variable, an issue title
-    const GAP = "l'hôte de `bodyStrippedPathPrefixes` ignore $bodyStrippedPathPrefixes (phase 3), *.ts, et le texte \\u0027 tel quel"
+    const GAP = "[code] l'hôte de `bodyStrippedPathPrefixes` ignore $bodyStrippedPathPrefixes (phase 3), *.ts, et le texte \\u0027 tel quel"
     const REVIEW = "relire `src/l'hôte.ts` d'un œil (phase 3), $HOME"
     const BLOCKER = "d'un `run-end` qui casse : $(echo boom) (phase 3), *"
     const { res, launched } = await play('V11b', D, {
@@ -1226,7 +1226,7 @@ await test('M1: the worker runs on the task\'s model, as is, and passes it to pr
   }
 })
 await test('M2: after each rejected attempt, the replanner chooses the model of the fix; change in progress; down to the floor; no choice after the last attempt', async () => {
-  const A1 = 'module architecture to rework', A2 = 'typo in the message'
+  const A1 = '[code] module architecture to rework', A2 = '[text] typo in the message'
   const { res, calls, logs, q } = await scenario('M2', {
     'plan-reader': [planOpened(TM('sonnet'))], 'T05 · worker': [report5(0)],
     'T05 · verification': [ok5(1), ok5(2), withProgress({ ok: false, results: [{ command: 'npm test', code: 1, excerpt: '1 failed' }], failures: [{ command: 'npm test', excerpt: '1 failed' }] })],
@@ -1249,14 +1249,15 @@ await test('M2: after each rejected attempt, the replanner chooses the model of 
   assert.ok(logs.includes("T05: fix 2 on sonnet (instead of opus): text typo; raised to the task's model (sonnet)"), logs.join('\n'))
   drained('M2', q)
 })
-await test('M3: floor — a choice weaker than the task runs on the task, without a change; fable stays the floor', async () => {
-  for (const [m, choice] of [['opus', 'haiku'], ['fable', 'opus']]) {
-    const { res, calls, logs, q } = await scenario('M3 ' + m, { 'plan-reader': [planOpened(TM(m))], 'T05 · worker': [report5(0)], 'T05 · verification': [ok5(1), ok5(2)], 'T05 · evaluation': [fail5('M'), withProgress({ verdict: 'pass' })], 'T05 · model choice 1': [{ model: choice, reason: 'r' }], 'T05 · fix 1': [report5(1)], ...end5() }, AP)
-    assert.equal(res.status, 'finished')
+await test('M3: task on opus or fable (0.24.0) — no model choice: the fix runs on the task\'s model, without a change, and the log says so', async () => {
+  for (const m of ['opus', 'fable']) {
+    const { res, calls, logs, q } = await scenario('M3 ' + m, { 'plan-reader': [planOpened(TM(m))], 'T05 · worker': [report5(0)], 'T05 · verification': [ok5(1), ok5(2)], 'T05 · evaluation': [fail5('[code] M'), withProgress({ verdict: 'pass' })], 'T05 · fix 1': [report5(1)], ...end5() }, AP)
+    assert.deepEqual([res.status, res.tasks[0].attempts], ['finished', 2])
+    assert.ok(!calls.some(c => /model choice/.test(c.opts.label) || c.opts.agentType === 'orchestre:replanner'), 'no call of the replanner for the choice')
     assert.equal(byLabel(calls, 'T05 · fix 1')[0].opts.model, m)
     const E = steps(calls, 'T05 · fix 1')[0]
     assert.deepEqual([E.model, 'change' in E], [m, false], 'same model as the attempt: no change')
-    assert.ok(logs.includes(`T05: fix 1 on ${m}: r; raised to the task's model (${m})`), 'the raised choice stays traced in the log: ' + logs.join(' | '))
+    assert.ok(logs.includes(`T05: fix 1 on ${m}: task on ${m}: the fix keeps the task's model, without a model choice`), 'the fix and its model in the log: ' + logs.join(' | '))
     drained('M3 ' + m, q)
   }
 })
@@ -1377,8 +1378,9 @@ await test('W4: branches task/<id> and task/<id>-r<n>, never tache/; merge messa
 await test('W5: max_fixes and max_auto_decisions read from args, under their 0.12 names; run-start gets them as integers', async () => {
   // max_fixes 0: the first rejection blocks the task, no fix, no model choice
   const a = await scenario('W5', { 'plan-reader': [plan(T00)], 'T00 · worker': [report(0)], 'T00 · verification': [ok(1)], 'T00 · evaluation': [{ verdict: 'fail', gaps: ['G1'] }], 'T00 · replanning': [NOTHING], 'T00 · progress': [SOK] }, { max_fixes: 0 })
-  assert.equal(a.res.tasks[0].status, 'blocked'); assert.equal(a.res.tasks[0].attempts, 1); assert.deepEqual(a.res.tasks[0].blocker, ['G1'])
+  assert.equal(a.res.tasks[0].status, 'blocked'); assert.equal(a.res.tasks[0].attempts, 1); assert.deepEqual(a.res.tasks[0].blocker, ['[other] G1'])
   assert.equal(idx(a.calls, 'T00 · fix 1'), -1)
+  assert.ok(a.logs.includes('T00: attempt 1 rejected by the evaluation, gaps per nature: code 0, test 0, text 0, report 0, other 1'), 'the rejection that blocks the task is counted too (0.24.0)')
   drained('W5', a.q)
   // With progress: run-start carries the values of args, strings made integers
   const b = await scenario('W5 progress', { 'plan-reader': [planOpened(T00)], ...s00(), 'run end · progress': [COK] }, { ...AP, max_fixes: '1', max_auto_decisions: 5, parallelism: 2 })
@@ -1883,7 +1885,7 @@ await test('SC4: proofs — a pass without proofs is sent back once with the rea
   drained('SC4 sent back', a.q)
   // Invalid twice: treated as an evaluation without an answer → rejected attempt, fix
   const b = await scenario('SC4 twice', { 'plan-reader': [plan(T00)], ...t00(), 'T00 · evaluation': [{ verdict: 'pass', proofs: undefined }, { verdict: 'pass' }], 'T00 · evaluation · proofs': [{ verdict: 'pass', proofs: [] }], 'T00 · verification': [ok(1), ok(2)], 'T00 · fix 1': [report(1)], 'T00 · progress': [SOK] })
-  assert.deepEqual(b.res.tasks[0].rejections, [{ attempt: 1, by: 'evaluation', gaps: ['evaluator without an answer: pass refused twice, pass without proofs'] }])
+  assert.deepEqual(b.res.tasks[0].rejections, [{ attempt: 1, by: 'evaluation', gaps: ['[other] evaluator without an answer: pass refused twice, pass without proofs'] }])
   assert.equal(b.res.tasks[0].status, 'merged'); drained('SC4 twice', b.q)
   // A command proof: accepted on a result of code 0 (leading cd and echo of the code aside), refused on code 1 or on a command the verifier did not run
   const V = { ok: true, results: [{ command: 'cd "/repo" && sh scripts/typecheck.sh; echo "code=$?"', code: 0, excerpt: 'ok' }, { command: 'sh scripts/e2e-local.sh', code: 1, excerpt: '1 failed' }] }
@@ -1902,7 +1904,7 @@ await test('SC4: proofs — a pass without proofs is sent back once with the rea
   }
   // A fail needs no proofs
   const h = await scenario('SC4 fail', { 'plan-reader': [plan(T00)], ...t00(), 'T00 · evaluation': [{ verdict: 'fail', gaps: ['M1'] }, { verdict: 'pass' }], 'T00 · verification': [ok(1), ok(2)], 'T00 · fix 1': [report(1)], 'T00 · progress': [SOK] })
-  assert.deepEqual(h.res.tasks[0].rejections, [{ attempt: 1, by: 'evaluation', gaps: ['M1'] }]); assert.equal(idx(h.calls, 'T00 · evaluation · proofs'), -1)
+  assert.deepEqual(h.res.tasks[0].rejections, [{ attempt: 1, by: 'evaluation', gaps: ['[other] M1'] }]); assert.equal(idx(h.calls, 'T00 · evaluation · proofs'), -1)
   drained('SC4 fail', h.q)
 })
 await test('SC5: real plan-lint --scope run by a verifier that copies its output → digest that matches; outside rejected, then skips_added passed to the evaluator', async () => {
@@ -2348,7 +2350,7 @@ const closeOf = launched => JSON.parse(launched.filter(l => l.label === 'T00 · 
 await test('CL8: real progress.mjs, autonomous — one close of T00 carries an added task, an amendment, a review, a rejected attempt, an unverifiable criterion, a flaky test and an automatic decision: one commit, each line of HANDOFF.md once', async () => {
   const D = toyRepo()
   try {
-    const GAP = 'the guard of rule (d) has no test', UV = 'rule (d) in a worktree: not provable from the main checkout', FLAKY = 'journal.spec.ts:53'
+    const GAP = '[test] the guard of rule (d) has no test', UV = 'rule (d) in a worktree: not provable from the main checkout', FLAKY = 'journal.spec.ts:53'
     const R = { type: 'review', description: '.env.example: add MR_MAX' }
     const AUTO = { title: 'UpdateUserSchema contract', context: 'isSuperAdmin optional', options: [
       { id: 'A', description: 'Keep optional and test rule (d)', recommended: true, entries: [{ type: 'debt', severity: 'minor', description: 'document the contract' }], amendments: [{ id: 'T01', verification: ['pnpm test:rule-d'], reason: 'security rule without a test' }] },
@@ -2643,7 +2645,7 @@ await test('WA13: the circuit breaker trips while apply runs: the run waits for 
   // close; apply, in flight, answers after
   const order = [], asked = deferred(), gone = deferred()
   const t01 = (go, fix, replanning) => ({ 'T01 · start': [COK], 'T01 · worker': [async () => { await go.promise; return report(1, { branch: 'task/T01', path: '/wt/T01' }) }],
-    'T01 · verification': [withProgress(ok(1))], 'T01 · evaluation': [withProgress({ verdict: 'fail', gaps: ['M1'] })], 'T01 · model choice 1': [{ model: 'sonnet', reason: 'r' }], 'T01 · fix 1': [fix], 'T01 · replanning': [replanning] })
+    'T01 · verification': [withProgress(ok(1))], 'T01 · evaluation': [withProgress({ verdict: 'fail', gaps: ['M1'] })], 'T01 · fix 1': [fix], 'T01 · replanning': [replanning] })
   const r = await scenario('WA13', {
     'plan-reader': [planOpened(W0, W1, W2)], ...s00(),
     ...iso('T02', { 'T02 · progress': [closeWith({ pending: ['T00-1'] })] }),
@@ -3205,5 +3207,109 @@ await test('CL12: close — the schema requires every field the script prints, w
   const bad = await scenario('CL12 dropped', { 'plan-reader': [planOpened(T00)], ...s00({ 'T00 · progress': [withProgress({ close: dropped })] }), 'run end · progress': [COK] }, AP)
   assert.deepEqual([bad.res.status, bad.res.stop_issue.title], ['awaiting-ruling', 'Progress of T00: output of close not read'])
   drained('CL12 dropped', bad.q)
+})
+// ——— 0.24.0: the fix loop — what the fix and the evaluator receive, the nature of the gaps ———
+const one = x => x.replace(/\s+/g, ' ').trim()
+// The JSON line of the progress command of a call, as the agent gets it: every key, _digest included
+const rawStep = (calls, l) => JSON.parse(progressCommands(byLabel(calls, l)[0].prompt)[0].split('\n')[1])
+await test('FL1: two rejections in a row — each evaluation gets the summary of every attempt and the gaps of its earlier rejections; each fix the summaries, the changed files and the earlier gaps; the step keeps the keys of 0.23.0', async () => {
+  const S = ['worker: parser added', 'fix 1: test of the empty input', 'fix 2: empty input handled']
+  const G1 = '[test] no test of the empty input', G2 = '[text] the header says "streams"\n  while the parser buffers', G3 = '[code] the empty input still throws'
+  const { res, calls, logs, q } = await scenario('FL1', {
+    'plan-reader': [planOpened(TM(null))], 'T05 · worker': [report5(0, { summary: S[0], changed_files: ['src/parser.ts'] })],
+    'T05 · verification': [ok5(1), ok5(2), ok5(3)],
+    'T05 · evaluation': [withProgress({ verdict: 'fail', gaps: [G1, G2] }), withProgress({ verdict: 'fail', gaps: [G3] }), withProgress({ verdict: 'pass' })],
+    'T05 · fix 1': [report5(1, { summary: S[1], changed_files: ['tests/parser.test.ts'] })], 'T05 · fix 2': [report5(2, { summary: S[2], changed_files: ['src/parser.ts'] })], ...end5() }, AP)
+  assert.deepEqual([res.status, res.tasks[0].status, res.tasks[0].attempts], ['finished', 'merged', 3])
+  assert.deepEqual(res.tasks[0].rejections, [{ attempt: 1, by: 'evaluation', gaps: [G1, G2] }, { attempt: 2, by: 'evaluation', gaps: [G3] }])
+  const summaries = k => JSON.stringify(S.slice(0, k).map((summary, i) => ({ attempt: i + 1, summary })))
+  const earlier = k => `Gaps of your earlier rejections of this task, per attempt (see your rules): ${JSON.stringify([{ attempt: 1, gaps: [G1, one(G2)] }, { attempt: 2, gaps: [G3] }].slice(0, k))}`
+  const ev = byLabel(calls, 'T05 · evaluation').map(c => c.prompt)
+  // The summary of each attempt with its number, the changed files joined
+  assert.ok(ev[0].includes(`{"summaries":${summaries(1)},"changed_files":["src/parser.ts"]`), ev[0])
+  assert.ok(ev[1].includes(`{"summaries":${summaries(2)},"changed_files":["src/parser.ts","tests/parser.test.ts"]`), 'evaluation 2: the worker and fix 1')
+  assert.ok(ev[2].includes(`{"summaries":${summaries(3)},"changed_files":["src/parser.ts","tests/parser.test.ts"]`), 'evaluation 3: all three')
+  // The gaps of the earlier rejections by the evaluation: none at the first, rejection 1 at the second, 1 and 2 at the third
+  assert.ok(!ev[0].includes('Gaps of your earlier rejections') && !ev[0].includes(G1), 'evaluation 1: no earlier gap')
+  assert.ok(ev[1].includes(earlier(1) + '.') && !ev[1].includes(G3), 'evaluation 2: the gaps of rejection 1')
+  assert.ok(ev[2].includes(earlier(2) + '.'), 'evaluation 3: the gaps of rejections 1 and 2')
+  assert.ok(ev.every(e => e.includes('is in the report of one attempt, unless a later attempt contradicts it')))
+  // The fixes: the summaries and the changed files of the earlier attempts; at fix 2, the gaps of rejection 1, whole, one line each
+  const [f1, f2] = ['T05 · fix 1', 'T05 · fix 2'].map(l => byLabel(calls, l)[0].prompt)
+  assert.ok(f1.includes(`Summaries of the earlier attempts (attempt 1 is the worker's): ${summaries(1)}.`) && f1.includes('Files changed by the earlier attempts: ["src/parser.ts"].'), 'fix 1: the summary and the files of the worker')
+  assert.ok(f1.includes(`Gaps to fix:\n- ${G1}\n- ${G2}\n`) && !f1.includes('Gaps of the earlier rejections'), 'fix 1: the current gaps, no earlier rejection')
+  assert.ok(f2.includes(`Gaps to fix:\n- ${G3}\n`), 'fix 2: the gaps of rejection 2')
+  assert.ok(f2.includes(`Gaps of the earlier rejections of this task, each answered by the fix that followed it (see your rules):\n- attempt 1, the evaluation: ${G1}\n- attempt 1, the evaluation: ${one(G2)}\n`), 'fix 2: the gaps of rejection 1, whole, one line each')
+  assert.ok(f2.includes(`Summaries of the earlier attempts (attempt 1 is the worker's): ${summaries(2)}.`) && f2.includes('Files changed by the earlier attempts: ["src/parser.ts","tests/parser.test.ts"].'))
+  // The JSON of the step of a fix: exactly the keys of 0.23.0
+  const [j1, j2] = ['T05 · fix 1', 'T05 · fix 2'].map(l => rawStep(calls, l))
+  assert.deepEqual(Object.keys(j1).sort(), ['_digest', 'model', 'rejection', 'step', 'task'])
+  assert.deepEqual(Object.keys(j2).sort(), ['_digest', 'change', 'model', 'rejection', 'step', 'task'])
+  for (const j of [j1, j2]) assert.deepEqual(Object.keys(j.rejection).sort(), ['attempt', 'by', 'gaps'])
+  assert.deepEqual(Object.keys(j2.change).sort(), ['from', 'reason', 'to'])
+  assert.deepEqual(steps(calls, 'T05 · fix 1')[0], { task: 'T05', step: 'fix', rejection: { attempt: 1, by: 'evaluation', gaps: [G1, one(G2)] }, model: 'sonnet' })
+  assert.deepEqual(steps(calls, 'T05 · fix 2')[0], { task: 'T05', step: 'fix', rejection: { attempt: 2, by: 'evaluation', gaps: [G3] }, model: 'opus', change: { from: 'sonnet', to: 'opus', reason: 'no model in the plan: escalation ladder, fix 2' } })
+  assert.ok(logs.includes('T05: attempt 1 rejected by the evaluation, gaps per nature: code 0, test 1, text 1, report 0, other 0'), logs.join('\n'))
+  assert.ok(logs.includes('T05: attempt 2 rejected by the evaluation, gaps per nature: code 1, test 0, text 0, report 0, other 0'), logs.join('\n'))
+  drained('FL1', q)
+})
+await test('FL2: a fix report without summary nor changed_files removes nothing — evaluation 2 still gets the worker\'s summary, with its attempt number, and its changed files', async () => {
+  const S0 = 'worker: parser added'
+  const { res, calls, q } = await scenario('FL2', {
+    'plan-reader': [planOpened(TM(null))], 'T05 · worker': [report5(0, { summary: S0, changed_files: ['src/parser.ts'] })],
+    'T05 · verification': [ok5(1), ok5(2)], 'T05 · evaluation': [fail5('[code] the empty input throws'), withProgress({ verdict: 'pass' })],
+    'T05 · fix 1': [withProgress({ status: 'done', branch: 'task/T05', path: '/repo' })], ...end5() }, AP)
+  assert.deepEqual([res.status, res.tasks[0].status, res.tasks[0].summary], ['finished', 'merged', S0])
+  const ev2 = byLabel(calls, 'T05 · evaluation')[1].prompt
+  assert.ok(ev2.includes(`{"summaries":${JSON.stringify([{ attempt: 1, summary: S0 }])},"changed_files":["src/parser.ts"]`), ev2)
+  assert.ok(ev2.includes('"findings":[{"category":"Verified commands","content":"routes prewarmed 0"}]'), 'the findings of the worker, not replaced by a fix that gives none')
+  drained('FL2', q)
+})
+await test('FL3: nature of the gaps — [text] and [code] kept as they are, a gap without a nature and the workflow\'s own gaps get [other]; the log counts them; the fix and the model choice get them with their nature', async () => {
+  const G = ['[text] the header says it streams', '[code] the guard of the empty input is missing', 'no nature here']
+  const N = [G[0], G[1], '[other] no nature here']
+  const { res, calls, logs, q } = await scenario('FL3', {
+    'plan-reader': [planOpened(TM('sonnet'))], 'T05 · worker': [report5(0)], 'T05 · verification': [ok5(1), ok5(2)],
+    'T05 · evaluation': [withProgress({ verdict: 'fail', gaps: G }), withProgress({ verdict: 'pass' })],
+    'T05 · model choice 1': [{ model: 'sonnet', reason: 'r' }], 'T05 · fix 1': [report5(1)], ...end5() }, AP)
+  assert.deepEqual([res.status, res.tasks[0].rejections], ['finished', [{ attempt: 1, by: 'evaluation', gaps: N }]])
+  assert.deepEqual(steps(calls, 'T05 · fix 1')[0].rejection, { attempt: 1, by: 'evaluation', gaps: N })
+  assert.ok(logs.includes('T05: attempt 1 rejected by the evaluation, gaps per nature: code 1, test 0, text 1, report 0, other 1'), logs.join('\n'))
+  assert.ok(byLabel(calls, 'T05 · fix 1')[0].prompt.includes(`Gaps to fix:\n${N.map(g => '- ' + g).join('\n')}\n`), 'fix: the gaps with their nature')
+  assert.ok(byLabel(calls, 'T05 · model choice 1')[0].prompt.includes(`Gaps: ${JSON.stringify(N)}.`), 'model choice: the gaps with their nature')
+  drained('FL3', q)
+  // The gaps the workflow writes itself (an evaluator without an answer, a fail without detail) get [other]; a gap the
+  // evaluator already marked [other] is not marked twice; a nature that is not one of the four, or not at the start, is none
+  for (const [name, answer, gaps] of [['silent', null, ['[other] evaluator without an answer']], ['no detail', withProgress({ verdict: 'fail' }), ['[other] verdict fail without detail']], ['marked', fail5('[other] already marked'), ['[other] already marked']],
+    ['unknown', fail5('[style] the name is long'), ['[other] [style] the name is long']], ['not at the start', fail5('see the [code] below'), ['[other] see the [code] below']]]) {
+    const r = await scenario('FL3 ' + name, { 'plan-reader': [planOpened(TM(null))], 'T05 · worker': [report5(0)], 'T05 · verification': [ok5(1), ok5(2)], 'T05 · evaluation': [answer, withProgress({ verdict: 'pass' })], 'T05 · fix 1': [report5(1)], ...end5() }, AP)
+    assert.deepEqual(r.res.tasks[0].rejections, [{ attempt: 1, by: 'evaluation', gaps }], name)
+    assert.ok(r.logs.includes('T05: attempt 1 rejected by the evaluation, gaps per nature: code 0, test 0, text 0, report 0, other 1'), name)
+    drained('FL3 ' + name, r.q)
+  }
+})
+await test('FL4: the gaps of a rejection by the verification and by the challenger are those of 0.23.0, without a nature, and not counted in the log; the fix after them gets them as earlier gaps', async () => {
+  const FAIL = { ok: false, results: [{ command: 'sh scripts/e2e-local.sh', code: 1, excerpt: '1 failed' }], failures: [{ command: 'sh scripts/e2e-local.sh', excerpt: '1 failed' }] }
+  const pass1 = { ok: true, path: '/wt/c1', mutations: [MUT('src/a.ts', 12, false)] }, pass2 = { ok: true, path: '/wt/c2', mutations: [MUT('src/a.ts', 12, true)] }
+  const { res, calls, logs, q } = await scenario('FL4', challenged([pass1, pass2], {
+    'T00 · verification': [withProgress(FAIL), withProgress(ok(2)), withProgress(ok(3))], 'T00 · evaluation': [withProgress({ verdict: 'pass' }), withProgress({ verdict: 'pass' })],
+    'T00 · fix 1': [withProgress(report(1))], 'T00 · fix 2': [withProgress(report(2))] }), { ...AP, parallelism: 1 })
+  assert.deepEqual([res.status, res.tasks[0].status, res.tasks[0].attempts], ['finished', 'merged', 3])
+  assert.deepEqual(res.tasks[0].rejections, [{ attempt: 1, by: 'verification', gaps: ['sh scripts/e2e-local.sh: 1 failed'] }, { attempt: 2, by: 'challenge', gaps: [SURVIVOR] }])
+  assert.deepEqual([1, 2].map(i => steps(calls, `T00 · fix ${i}`)[0].rejection.gaps), [['sh scripts/e2e-local.sh: 1 failed'], [SURVIVOR]])
+  assert.ok(!logs.some(l => l.includes('gaps per nature')), logs.join('\n'))
+  assert.ok(byLabel(calls, 'T00 · fix 2')[0].prompt.includes('\n- attempt 1, the verification: sh scripts/e2e-local.sh: 1 failed\n'), 'fix 2: the rejection by the verification, as an earlier gap')
+  assert.ok(byLabel(calls, 'T00 · evaluation').every(c => !c.prompt.includes('Gaps of your earlier rejections')), 'no rejection by the evaluation: no earlier gap for the evaluator')
+  drained('FL4', q)
+  // A rejection by the challenger, then one by the evaluation: fix 2 gets the survivor as an earlier gap of the challenge; the
+  // third evaluation only gets the gaps of the evaluation
+  const G = '[code] the empty input still throws'
+  const b = await scenario('FL4 challenge first', challenged([pass1, pass2], {
+    'T00 · verification': [withProgress(ok(1)), withProgress(ok(2)), withProgress(ok(3))], 'T00 · evaluation': [withProgress({ verdict: 'pass' }), withProgress({ verdict: 'fail', gaps: [G] }), withProgress({ verdict: 'pass' })],
+    'T00 · fix 1': [withProgress(report(1))], 'T00 · fix 2': [withProgress(report(2))] }), { ...AP, parallelism: 1 })
+  assert.deepEqual(b.res.tasks[0].rejections, [{ attempt: 1, by: 'challenge', gaps: [SURVIVOR] }, { attempt: 2, by: 'evaluation', gaps: [G] }])
+  assert.ok(byLabel(b.calls, 'T00 · fix 2')[0].prompt.includes(`\n- attempt 1, the challenge: ${SURVIVOR}\n`), 'fix 2: the rejection by the challenger, as an earlier gap')
+  assert.ok(byLabel(b.calls, 'T00 · evaluation')[2].prompt.includes(`Gaps of your earlier rejections of this task, per attempt (see your rules): ${JSON.stringify([{ attempt: 2, gaps: [G] }])}.`), 'evaluation 3: only the gaps of the evaluation')
+  drained('FL4 challenge first', b.q)
 })
 console.log(`scenarios: ALL GREEN (${n} cases)`)

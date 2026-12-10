@@ -2,6 +2,15 @@
 
 Update the plugin between two runs, never during one: `/plugin marketplace update circle`, then `/reload-plugins` ([Update](reference.md#update)). Version history: [`CHANGELOG.md`](../CHANGELOG.md). Back to the [README](../README.md).
 
+## From 0.23.0 to 0.24.0
+
+`progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.24.0 changes none of the scripts (only the workflow, the agents and the skills `prepare` and `run`), so going back to 0.23.0 is supported. Update between two runs, never during one, then `/reload-plugins`, or a new session.
+
+1. Nothing to migrate or to add.
+2. After a rejection, the fix is given the summaries of the earlier attempts, the files changed so far and the gaps of every earlier rejection, and is told not to undo what an earlier fix added. The evaluator is given the summary of every attempt and the gaps of its own earlier rejections.
+3. Each gap of a rejection by the evaluation starts with its nature: `[code]`, `[test]`, `[text]`, `[report]`, or `[other]`. Read it in `progress.json` (`rejections`) and in the `rejection` entries of `HANDOFF.md`; the gaps of the last rejection of a blocked task are in its blocker. The count per nature is in the log of the workflow, in `/workflows`.
+4. `/orchestre:prepare` writes no criterion on the content of the worker's report any more, except for a task whose deliverable is the report itself (read-only global review, measure, probe). Plans already written keep theirs: the evaluator still accepts a proof of type `report`.
+
 ## From 0.22.3 to 0.23.0
 
 `progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.23.0 changes none of the scripts (only the workflow, the agents, the skills `run` and `done`, and two prompts of the `/progress` pane), so going back to 0.22.3 is supported. Update between two runs, never during one, then `/reload-plugins`, or a new session.
