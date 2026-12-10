@@ -2,6 +2,15 @@
 
 Update the plugin between two runs, never during one: `/plugin marketplace update circle`, then `/reload-plugins` ([Update](reference.md#update)). Version history: [`CHANGELOG.md`](../CHANGELOG.md). Back to the [README](../README.md).
 
+## From 0.24.0 to 0.25.0
+
+`progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.25.0 changes one script (`plan-lint`), the workflow, the agents and the skills `prepare`, `run` and `ready`, so going back to 0.24.0 is supported. Update between two runs, never during one, then `/reload-plugins`, or a new session.
+
+1. `plan-lint` now refuses an unknown `effort` in a task: an unknown value (other than `low`, `medium`, `high`, `xhigh` or `max`) is an error that names the task and the value, and a value that is not a single name (a list, for example) is an error that names the task and the accepted values. A plan that carries one must be fixed before the next run. `effort: max` on a task still to do is only a warning; a task without `effort` stays valid.
+2. Each agent of the table in [`reference.md`](reference.md#what-a-run-does) runs at the effort the workflow passes at its call, not at the effort of the pilot session: the worker at the task's effort, a fix at the effort of item 3, and the model choice of a fix at `low`. The environment variable `CLAUDE_CODE_EFFORT_LEVEL`, when set, still comes before everything; `/orchestre:run` and `/orchestre:ready` report it.
+3. For a task with a model other than opus or fable, a fix runs at the effort the replanner returns with its model: its answer is never `max` and is raised to the task's effort; when the answer is not valid, the fix runs at the task's effort. A task on opus or fable keeps its model and its effort, without a call. A task without a model keeps the task's effort, without a call, while its model follows the `escalation` ladder (sonnet, then opus, by default). The task's effort is `high` when the task has none, and can be `max`.
+4. `/orchestre:prepare` chooses the effort of a task along a grid and never writes `max`. Plans already written keep theirs.
+
 ## From 0.23.0 to 0.24.0
 
 `progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.24.0 changes none of the scripts (only the workflow, the agents and the skills `prepare` and `run`), so going back to 0.23.0 is supported. Update between two runs, never during one, then `/reload-plugins`, or a new session.

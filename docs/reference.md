@@ -259,7 +259,7 @@ The plugin runs a dev plan split into tasks (`plans/<name>/`, one file per task)
 | Verification | `verifier` | sonnet | checks that the task's files are committed (a file of the task left uncommitted is a failure), then replays the verification commands: exit code and excerpt of each |
 | Evaluation | `evaluator` | opus | judges each criterion of done on evidence (diff, results of the verifier) |
 | Challenge | `challenger` | sonnet | only for a task marked `challenge: true` (0.22.0), after a passed evaluation: in a worktree of its own, on a detached checkout of the task's branch, tries 3 mutations at most of the code the task added, never of its tests, and runs the verification commands after each. A mutation that no command detects rejects the attempt (`by: challenge`) |
-| Model choice | `replanner` | opus | after a rejected attempt, chooses the model of the fix from the rejection; the task's model is the floor; without a valid answer, the `escalation` ladder. Not called for a task on opus or fable (0.24.0): the fix keeps the task's model |
+| Model choice | `replanner` | opus | after a rejected attempt, chooses the model of the fix from the rejection, and its effort together with it (0.25.0); the task's model is the floor; without a valid model, the `escalation` ladder. Not called for a task on opus or fable (0.24.0): the fix keeps the task's model |
 | Fixes | `worker` | model chosen; without a model in the plan: sonnet then opus (`escalation`) | 2 fixes at most (`max_fixes`), on the gaps found; its `step` payload carries each gap whole, on one line, never cut with an ellipsis (0.22.2) |
 | Merge | `integrator` | sonnet | `--no-ff` into `plan/<name>`, then the post-merge check; removes the task's worktree without force, and keeps it, as a review, when git finds uncommitted work there |
 | Replanning | `replanner` | opus | rates the deviations, prepares the issues to settle with their options |
@@ -269,6 +269,23 @@ The plugin runs a dev plan split into tasks (`plans/<name>/`, one file per task)
 **Challenge** (0.22.0). The key `challenge: true` in the frontmatter of a task, written by `/orchestre:prepare` on the tasks whose reason to stand alone is risk (and offered by `/orchestre:ready` for an older plan), has the challenger try 3 mutations at most after each successful evaluation. `plan-lint` accepts only `true` or `false` (absent means `false`) and passes the key to the workflow in the plan view and its digest only when true, so a plan without it behaves as in 0.21. A mutation that no verification command detects rejects the attempt with `by: challenge`; the gaps name the mutation, and the fix adds the missing test, then verification, evaluation and challenge run again, within `max_fixes`. A challenger that does not answer, or cannot run its pass, is no rejection: the task merges with a `blind-spot · minor` in its close. Nor is a pass that tried no countable mutation (an empty list, or only mutations of test files): it is the blind spot `challenge of <id>: no mutation tried` (0.22.1). A mutation the challenger reports as equivalent (`equivalent: true` with a `reason`, because no test could observe it) is logged and not counted, so it neither rejects nor uses up `max_fixes`; without a reason it counts as not detected. After a rejection, the fix may answer a survivor it judges equivalent with a deviation that names the mutation and says why, which the evaluator weighs against the diff; from the second pass, the challenger is given the mutations already tried and picks other lines. The challenger restores each mutated file with `git checkout HEAD -- <file>`. The step `challenge` shows in the pane (`chall` in the run card, `rejected by the challenge: <mutation>` in the news and the log). `worktrees.mjs clean` also removes the challenger's detached worktrees. `progress.json` accepts the step `challenge` and a rejection `by: challenge`: 0.21.0 refuses a file that has them (`"challenge" is not allowed`, the value is outside its list of steps and of rejection origins).
 
 Each task carries its model and the reason for it, chosen by opus when the plan is prepared. After a rejected attempt, the replanner chooses the model of the fix, never below the task's; for a task on opus or fable, it is not called (0.24.0), since its answer, bounded by opus and raised to the task's model, is known in advance.
+
+**Effort of each agent** (0.25.0). The workflow passes an effort at every call, from one table except the replanner's model choice for a fix, which runs at `low`; the frontmatter of each agent carries the same value, for a use outside the workflow.
+
+| Agent | Model | Effort |
+| :- | :- | :- |
+| `clerk` | haiku | medium |
+| `plan-reader` | haiku | medium |
+| `verifier` | sonnet | medium |
+| `integrator` | sonnet | medium |
+| `scribe` | sonnet | medium |
+| `challenger` | sonnet | medium |
+| `evaluator` | opus | high |
+| `replanner` | opus | high |
+| `worker`, `isolated-worker` | the task's model (sonnet without one) | the task's effort (`high` without one) |
+| `worker` for a fix | the model chosen, as above | the effort the replanner returns with the model (its answer is never `max`), raised to the task's effort; the task's effort, which can be `max`, when its answer is not valid or when there is no call (a task without a model, or on opus or fable) |
+
+Order of precedence, as Claude Code documents it: the environment variable `CLAUDE_CODE_EFFORT_LEVEL` comes first, then the effort passed to the call, then the frontmatter of the agent. Only the effort of the call over the frontmatter was also observed, on a toy repository. The effort of the pilot session no longer plays: every call passes one. A `maxEffortLevel` managed setting or an organization effort cap still limits the effort an agent runs at. The effort of a task is checked by `plan-lint` (`low`, `medium`, `high`, `xhigh`, `max`; anything else is an error) and chosen along the grid of [`configuration.md`](configuration.md#task-setting-effort).
 
 **What a fix and the evaluator receive** (0.24.0). After a rejection, the fix is given, besides the current gaps, the summary of each earlier attempt (attempt 1 is the worker's), the files changed so far and the gaps of every earlier rejection, each with what rejected it. The evaluator is given the summary of every attempt with its number; from the second attempt on, it also gets the gaps of its own earlier rejections (`by: evaluation`), checks them first against the diff, then judges the rest of the definition of done: a new gap stays possible. A fix's report adds to the earlier ones: a criterion that asks for report content is met if that content is in the report of one attempt, unless a later attempt contradicts it. The JSON of the step and `progress.json` get no new field.
 
@@ -315,7 +332,8 @@ plugins/orchestre/
 ├── skills/ready/                    /orchestre:ready
 ├── skills/run/                      /orchestre:run
 ├── skills/status/                   /orchestre:status
-├── agents/                          the 9 agents of the workflow
+├── skills/done/                     /orchestre:done
+├── agents/                          the 10 agents of the workflow
 ├── workflows/run-phase.js           the workflow, one run per phase
 ├── scripts/                         plan-lint.mjs (validates and compiles a plan), status.mjs (/orchestre:status),
 │                                    progress.mjs (progress.json and PROGRESS.md), worktrees.mjs (cleanup of the
@@ -342,6 +360,7 @@ tests/
 ├── toy-repo.sh                      toy repository for a real try
 └── demo-progress.mjs                the scenario of /progress demo played by the real progress.mjs (tests)
 docs/                                reference, configuration, upgrading
+CLAUDE.md                            context for Claude Code sessions that work on this repository
 brand/                               README banner and screenshot, social preview of the repository
 .github/workflows/release.yml        tag and GitHub Release of each version
 ```
@@ -350,11 +369,12 @@ brand/                               README banner and screenshot, social previe
 
 - Try a change without installing it: `claude --plugin-dir plugins/orchestre`, then `/reload-plugins` after each change.
 - Tests: `npm test` runs four groups, which can also be run alone:
-  - `npm run test:scripts`: 36 cases of `plan-lint`, 23 of `/orchestre:status`, 74 of `progress.mjs`, 15 of `worktrees.mjs`, 21 of `migrate.mjs` and 22 of `settings.mjs`, in temporary git repositories;
-  - `npm run test:workflow`: 182 scenarios of the workflow, with simulated agents, about thirty of which run the real `progress.mjs` or `worktrees.mjs` (two the real `plan-lint.mjs`) in a temporary repository;
-  - `npm run test:commands`: the settings template, and 40 tests of the contract between the skills, the agents and the rest of the plugin;
+  - `npm run test:scripts`: 37 cases of `plan-lint`, 23 of `/orchestre:status`, 74 of `progress.mjs`, 15 of `worktrees.mjs`, 21 of `migrate.mjs` and 22 of `settings.mjs`, in temporary git repositories;
+  - `npm run test:workflow`: 185 scenarios of the workflow, with simulated agents, about thirty of which run the real `progress.mjs` or `worktrees.mjs` (two the real `plan-lint.mjs`) in a temporary repository;
+  - `npm run test:commands`: the settings template, and 43 tests of the contract between the skills, the agents and the rest of the plugin;
   - `npm run test:mod`: 52 cases of the mod's view model on `progress.json` files written by `progress.mjs`, `/progress demo` compared with the real `progress.mjs` included.
 - Validation: `npm run validate` (`claude plugin validate` on the plugin and on the marketplace, then `claude plugin test` of the plugin, which runs the 36 tests of the mod under the engine).
+- Check that a guard is tested (mutation trial), without touching the repository: copy a branch with `git archive <branch> | tar -x -C <folder>`, break the guard in the copy, then run from the copy `node tests/scenarios.mjs plugins/orchestre/workflows/run-phase.js <prefixes>`, `node tests/plan-lint.test.mjs` and `node tests/commands.test.mjs`. A mutation that no test catches is a missing test. The scenarios stop at the first failing case: to see every case that catches a mutation, run one prefix at a time (comma-separated prefixes select the cases whose id starts with one of them).
 - Try the mod without installing it: `claude --plugin-dir plugins/orchestre`, then `/progress demo`; or, on a real `progress.json`, `node tests/demo-progress.mjs <folder>` in another terminal.
 - The workflow script has no access to files and cannot import anything; `Date.now()`, `Math.random()` and `new Date()` are forbidden there. `planDigest` is therefore written twice, in `scripts/plan-lint.mjs` and in `workflows/run-phase.js`: change both, `tests/commands.test.mjs` checks they are the same. Before changing it, load the reference `/workflow-authoring`.
 

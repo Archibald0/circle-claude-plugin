@@ -739,7 +739,7 @@ try {
     const pc = def('pClose'), sent = new Set([...pc.matchAll(/progressCmd\('([a-z-]+)'/g)].map(m => m[1]))
     if (pc.includes('pStep(')) sent.add('step')
     assert.ok(!/progressCmd\(|pStep\(|pRunStart\(|pApply\(/.test(def('pScribe') + def('pUpdates')), 'run-phase.js: the scribe without progress gets no progress command')
-    assert.ok(WF.includes("{ agentType: AG('scribe'), model: 'sonnet' }") && WF.includes('ask(pClose(t, final, E,'), 'run-phase.js: the scribe gets pClose')
+    assert.ok(WF.includes("{ agentType: AG('scribe'), model: 'sonnet', effort: EFFORT.scribe }") && WF.includes('ask(pClose(t, final, E,'), 'run-phase.js: the scribe gets pClose')
     const named = [...scribe.matchAll(/progress\.mjs ([a-z-]+)/g)].map(m => m[1])
     assert.ok(named.length > 0, 'scribe.md: names no progress command')
     for (const c of named) assert.ok(sent.has(c), `scribe.md names progress.mjs ${c}, which the workflow does not send to the scribe`)
@@ -973,7 +973,7 @@ try {
     // The agent: sonnet (D9), isolated in a worktree, without an MCP tool
     const fm = ch.match(/^---\n([\s\S]*?)\n---\n/)[1]
     for (const x of [/^name: challenger$/m, /^model: sonnet$/m, /^isolation: worktree$/m]) assert.match(fm, x, 'challenger.md: ' + x)
-    assert.ok(WF.includes("agentType: AG('challenger'), model: 'sonnet', schema: CHALLENGE_S, isolation: 'worktree'"), 'run-phase.js: the challenger call')
+    assert.ok(WF.includes("agentType: AG('challenger'), model: 'sonnet', effort: EFFORT.challenger, schema: CHALLENGE_S, isolation: 'worktree'"), 'run-phase.js: the challenger call')
     // Only for a task marked challenge: true, after a pass; its gaps reject the attempt by the challenge
     assert.ok(WF.includes("else if (t.challenge === true) { const survivors = await challenge(t, r, trace); if (survivors.length) { by = 'challenge'; gaps = survivors } }"), 'run-phase.js: the challenge after a pass')
     // 3 mutations at most, in the workflow and in the rules
@@ -1064,7 +1064,7 @@ try {
     const VMS = read(join(PLUGIN, 'hooks', 'view-model.mjs')), prefix = VMS.match(/const MUTATION_PREFIX = '([^']+)'/)
     assert.ok(prefix && WF.includes('`' + prefix[1] + '${where(m)}'), 'view-model.mjs strips the prefix run-phase.js writes on each challenger gap')
     // #14: README
-    for (const w of ['`[ Other… ]`', '`[ Accept the N recommended ]`', '`[ ✓ I did it ]`', 'withdraws a ruling or a `did`', 'challenge{"challenge<br/>', '**Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`.', 'to 0.24.0.']) assert.ok(README.includes(w), `README.md: ${w}`)
+    for (const w of ['`[ Other… ]`', '`[ Accept the N recommended ]`', '`[ ✓ I did it ]`', 'withdraws a ruling or a `did`', 'challenge{"challenge<br/>', '**Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`.', 'to 0.25.0.']) assert.ok(README.includes(w), `README.md: ${w}`)
     assert.ok(!README.includes('from 0.12 and from 0.11'), 'README.md: no stale upgrading line')
     // #15: the pre-flight and the challenger's worktrees; the downgrade text of 0.22.0 is pinned as that of 0.21.0 is
     assert.ok(REF.includes("the challenger's detached worktrees go with them when the run has no progress, and one that has changes or commits of its own is kept and reported"), 'reference.md: the challenger worktrees at the pre-flight')
@@ -1123,7 +1123,7 @@ try {
     assert.ok(evaluator.includes('Earlier gaps: from the second attempt on, your instructions give the gaps of your earlier rejections of the task, per attempt. Check them first, one by one, against the diff, then judge the rest of the definition of done as at the first attempt: a gap fixed is no longer one, and a new gap stays possible.'), 'evaluator.md: the earlier gaps')
     assert.ok(inWF('Gaps of your earlier rejections of this task, per attempt (see your rules): '), 'run-phase.js: the earlier gaps for the evaluator')
     // The fix (D2)
-    assert.ok(worker.includes('- Fix of a task (your instructions say "Fix of the task"): besides the gaps to fix, they give the summaries of the earlier attempts, the files changed so far and the gaps of the earlier rejections. Do not redo what an earlier attempt already fixed, and do not undo what an earlier rejection had added: its fix stays.'), 'worker.md: the rule of the fix')
+    assert.ok(worker.includes('- Fix of a task (your instructions say "Fix of the task"): besides the gaps to fix, they give the summaries of the earlier attempts, the files changed so far and the gaps of the earlier rejections. Do not redo what an earlier attempt already fixed, and do not undo what the fix of an earlier rejection added: its fix stays.'), 'worker.md: the rule of the fix')
     for (const x of ['Fix of the task ${t.id}.', 'Gaps of the earlier rejections of this task, each answered by the fix that followed it (see your rules):', "Summaries of the earlier attempts (attempt 1 is the worker's): ", 'Files changed by the earlier attempts: ']) assert.ok(WF.includes(x), `run-phase.js: ${x}`)
     // Natures (D12): the four of the evaluator, with their meaning, are GAP_NATURES; [other] is the workflow's
     const natures = JSON.parse(WF.match(/const GAP_NATURES = (\[[^\]\n]*\])/)[1].replace(/'/g, '"'))
@@ -1132,6 +1132,7 @@ try {
     assert.ok(rule, 'evaluator.md: the rule of the natures')
     assert.deepEqual([...rule.matchAll(/`\[([a-z]+)\]`/g)].map(m => m[1]), [...natures, 'other'], 'evaluator.md: the natures it cites, then [other]')
     for (const [k, meaning] of [['code', 'the behavior does not hold a criterion'], ['test', 'a test is missing or does not prove'], ['text', 'a comment, a header, a doc or a label says something false'], ['report', 'the report or a proof of execution is missing']]) assert.ok(rule.includes(`\`[${k}]\` (${meaning})`), `evaluator.md: [${k}] and its meaning`)
+    assert.ok(rule.includes('The nature stays in English, as written here, whatever the language of your instructions; the rest of the gap follows that language.'), 'evaluator.md: the nature stays in English')
     assert.ok(rule.includes('The workflow puts `[other]` in front of a gap without one of these natures.') && WF.includes('`[other] ${g}`'), 'the workflow marks [other]')
   })
 
@@ -1148,6 +1149,101 @@ try {
     for (const [name, t] of [['format.md', FORMAT], ['prepare', prepare]]) assert.ok(!/the replanner chooses the model of (the|every) (next )?fix/.test(t) || t.includes('for a task on haiku or sonnet'), `${name}: the model choice of a fix is bounded`)
     assert.ok(FORMAT.includes('For a task on opus or fable, no model choice is made') && prepare.includes('for a task on opus or fable, no choice is made'), 'the fix of opus or fable runs on the task model')
   })
+
+  test('effort at each call (0.25.0): one table in the workflow, the frontmatter of each agent carries its value; every agent() and ask() call passes an effort; the replanner chooses the effort before the model', () => {
+    // The table: one value for each agent of the plugin, the same as its frontmatter
+    const table = new Function(`return ${WF.match(/\nconst EFFORT = (\{[^\n]*\})\n/)[1]}`)()
+    assert.deepEqual(Object.keys(table).sort(), AGENTS, 'EFFORT: one entry per agent of agents/')
+    assert.deepEqual(table, { clerk: 'medium', 'plan-reader': 'medium', verifier: 'medium', integrator: 'medium', scribe: 'medium', challenger: 'medium', evaluator: 'high', replanner: 'high', worker: 'high', 'isolated-worker': 'high' }, 'EFFORT: the values of D7 and D8')
+    for (const a of AGENTS) assert.equal(frontmatter(read(join(PLUGIN, 'agents', `${a}.md`))).fm.effort, table[a], `${a}.md: effort of the table`)
+    // Every call: the options it passes, or the definition of the variable it passes, carry an effort for each agent they name.
+    // Comments set aside; the pass-through of ask() to agent() is not a call
+    const code = WF.replace(/^\s*\/\/[^\n]*$/gm, '')
+    const callArgs = at => {
+      const args = []
+      let depth = 0, start = at + 1, quote = null
+      for (let i = at; i < code.length; i++) {
+        const ch = code[i]
+        if (quote) { if (ch === '\\') i++; else if (ch === quote) quote = null; continue }
+        if (ch === "'" || ch === '"') quote = ch
+        else if ('([{'.includes(ch)) depth++
+        else if (')]}'.includes(ch)) { if (--depth === 0) { args.push(code.slice(start, i).trim()); return args } }
+        else if (ch === ',' && depth === 1) { args.push(code.slice(start, i).trim()); start = i + 1 }
+      }
+      throw new Error('call not closed at ' + at)
+    }
+    const calls = [...code.matchAll(/\b(agent|ask)\(/g)].filter(m => !code.slice(0, m.index).endsWith('function ')).map(m => ({ at: m.index, text: code.slice(m.index, m.index + 60), args: callArgs(m.index + m[0].length - 1) }))
+    const through = calls.filter(c => c.args[0] === 'prompt' && c.args[1] === 'opts')
+    assert.equal(through.length, 1, 'run-phase.js: the pass-through of ask() to agent()')
+    const own = calls.filter(c => !through.includes(c))
+    assert.ok(own.length >= 18, `run-phase.js: ${own.length} agent() and ask() calls found, 18 at least expected`)
+    for (const c of own) {
+      const o = c.args[1] || ''
+      const options = /^[A-Za-z_$][\w$]*$/.test(o) ? (code.match(new RegExp(`\\bconst ${o.replace(/\$/g, '\\$')} = ([^\\n]*)`)) || [])[1] || '' : o
+      const agents = (options.match(/agentType: /g) || []).length, efforts = (options.match(/\beffort: /g) || []).length
+      assert.ok(agents > 0, `run-phase.js, ${c.text}: no agentType in its options`)
+      assert.equal(efforts, agents, `run-phase.js, ${c.text}: an effort for each agent it may call`)
+    }
+    // The rule of the replanner, and the instruction that cites it
+    const replanner = read(join(PLUGIN, 'agents', 'replanner.md'))
+    assert.ok(replanner.includes('## Model and effort of a fix') && !replanner.includes('## Model of a fix'), 'replanner.md: the section')
+    assert.ok(replanner.includes('The effort before the model: raise the effort before changing the model when the gap shows work done too fast on the right model (a case or a check skipped, a criterion half done); change the model when the gap is beyond that model.'), 'replanner.md: the effort before the model')
+    const choice = JSON.parse(WF.match(/\nconst CHOICE_EFFORTS = (\[[^\]\n]*\])/)[1].replace(/'/g, '"'))
+    assert.deepEqual(choice, ['low', 'medium', 'high', 'xhigh'], 'CHOICE_EFFORTS: never max')
+    assert.ok(replanner.includes(`Effort: ${choice.map(e => `\`${e}\``).join(', ').replace(/, (`xhigh`)$/, ' or $1')}, never \`max\`.`), 'replanner.md: the efforts it may return')
+    assert.ok(WF.includes('effort (low, medium, high or xhigh, never max) and reason, on one line, by your rules on the model and effort of a fix: the effort before the model;'), 'run-phase.js: the model choice cites the rule')
+  })
+
+  test('effort grid and pre-flight (0.25.0): format.md carries the grid and the template of plan-lint, prepare and the replanner cite it, run and ready check CLAUDE_CODE_EFFORT_LEVEL', () => {
+    // The template offers the values plan-lint accepts, minus max, which it accepts with a warning
+    const accepted = JSON.parse(SRC['plan-lint'].match(/\nconst EFFORTS = (\[[^\]\n]*\])/)[1].replace(/'/g, '"'))
+    assert.deepEqual(accepted, ['low', 'medium', 'high', 'xhigh', 'max'])
+    const offered = FORMAT.match(/^effort: high +# ([a-z |]+?);/m)
+    assert.ok(offered, 'format.md: the effort line of the template')
+    assert.deepEqual(offered[1].split(' | '), accepted.filter(e => e !== 'max'), 'format.md: the template offers the accepted efforts without max')
+    assert.ok(FORMAT.includes('plan-lint accepts max with a warning'), 'format.md: max in the template')
+    // The grid
+    assert.ok(FORMAT.includes('## Model and effort of each task') && !FORMAT.includes('## Model of each task'), 'format.md: the section')
+    for (const l of ['`low` for mechanical work on haiku', '`medium` for a well-specified task on sonnet', '`high` for a hard or long task, or one on opus', '`xhigh` only with its reason written in `model_reason`', 'never `max`']) assert.ok(FORMAT.includes(l), `format.md: grid line "${l}"`)
+    // What plan-lint refuses and warns about, and what the run does with the effort of a fix
+    assert.ok(FORMAT.includes('an `effort` other than `low`, `medium`, `high`, `xhigh` and `max`'), 'format.md: the error on an unknown effort')
+    assert.ok(FORMAT.includes('about `effort: max` on a task still to do'), 'format.md: the warning on max')
+    assert.ok(FORMAT.includes('It returns an effort with the model, from `low` to `xhigh`, never `max`; the workflow raises that effort to the task\'s effort, which serves as a floor too. The replanner is told to raise the effort before it changes the model: that is its rule, not something the workflow enforces.'), 'format.md: the replanner chooses the effort of a fix, the workflow raises it')
+    assert.ok(FORMAT.includes('When the effort answer is missing or not valid, or when no choice is made, the fix runs at the task\'s effort, which can be `max`.'), 'format.md: the fix keeps the task\'s effort')
+    assert.ok(FORMAT.includes('the fix runs on the task\'s model and at the task\'s effort'), 'format.md: no choice for opus or fable')
+    // The preparation and the replanner cite the grid
+    const grid = 'grid of "Model and effort of each task" in `format.md`'
+    const prepare = text.prepare
+    assert.ok(prepare.includes('## 2c. Model and effort of each task'), 'prepare: 2c title')
+    assert.ok(prepare.includes(`\`effort\` along the ${grid}`), 'prepare: 2a')
+    assert.ok(prepare.includes(`an \`effort\` along the ${grid}`), 'prepare: 2c')
+    assert.ok(prepare.includes('- Effort: along the grid of `format.md`'), 'prepare: 2a effort bullet')
+    assert.ok(prepare.includes('an `effort` outside the grid of `format.md`'), 'prepare: critical review')
+    assert.ok(prepare.includes('why this model and this effort (grid of `format.md`)'), 'prepare: summary')
+    assert.ok(read(join(PLUGIN, 'agents', 'replanner.md')).includes('its `effort` along the grid of "Model and effort of each task" in `skills/prepare/format.md`'), 'replanner: added tasks')
+    // The pre-flight of run and ready: the command, its permission rule, the text of the warning
+    for (const s of ['run', 'ready']) {
+      assert.ok(frontmatter(text[s]).fm['allowed-tools'].includes('Bash(printenv CLAUDE_CODE_EFFORT_LEVEL)'), `${s}: allowed-tools`)
+      assert.ok(text[s].includes('`printenv CLAUDE_CODE_EFFORT_LEVEL`: if the variable is set, say in one line that it replaces the effort of each task and of each agent during the run'), `${s}: the command and the text of the warning`)
+    }
+    assert.ok(text.run.includes('say nothing. It is not blocking.'), 'run: not blocking')
+    assert.ok(text.run.includes('`effort` along the grid of "Model and effort of each task" of that format (never `max`, `xhigh` only with its reason in `model_reason`)'), 'run: the pilot writes the effort of its tasks along the grid')
+  })
+  test('docs of the effort (0.25.0): the table of the agents, the precedence, the grid and the upgrade section follow the code', () => {
+    const REF = read(join(ROOT, 'docs', 'reference.md')), CFG = read(join(ROOT, 'docs', 'configuration.md')), UPG25 = read(join(ROOT, 'docs', 'upgrading.md')), CL = read(join(ROOT, 'CHANGELOG.md'))
+    const EF = Object.fromEntries([...WF.matchAll(/^const EFFORT = \{(.*)\}$/gm)][0][1].split(',').map(p => p.split(':').map(x => x.trim().replace(/'/g, ''))))
+    for (const a of ['clerk', 'plan-reader', 'verifier', 'integrator', 'scribe', 'challenger', 'evaluator', 'replanner']) assert.ok(REF.includes(`| \`${a}\` | `) && new RegExp(`\\| \`${a}\` \\| \\w+ \\| ${EF[a]} \\|`).test(REF), `reference.md: ${a} at ${EF[a]}`)
+    assert.ok(REF.includes('`CLAUDE_CODE_EFFORT_LEVEL` comes first, then the effort passed to the call, then the frontmatter') && REF.includes('The effort of the pilot session no longer plays'), 'reference.md: precedence')
+    assert.ok(REF.includes('as Claude Code documents it') && REF.includes('Only the effort of the call over the frontmatter was also observed') && REF.includes('A `maxEffortLevel` managed setting or an organization effort cap still limits'), 'reference.md: the precedence is documented, not observed, and a cap still limits it')
+    assert.ok(REF.includes('chooses the model of the fix from the rejection, and its effort together with it'), 'reference.md: the model choice returns the effort too')
+    assert.ok(UPG25.includes('the worker at the task\'s effort, a fix at the effort of item 3, and the model choice of a fix at `low`') && !UPG25.includes('(`medium` or `high`, see the table'), 'upgrading.md: item 2 follows the call')
+    assert.ok(CFG.includes('## Task setting: `effort`') && CFG.includes('`xhigh` only with its reason written in `model_reason`') && CFG.includes('never `max`'), 'configuration.md: the grid')
+    assert.ok(UPG25.includes('## From 0.24.0 to 0.25.0') && UPG25.includes('going back to 0.24.0 is supported') && UPG25.includes('refuses an unknown `effort`'), 'upgrading.md: the 0.25.0 section')
+    const sec = CL.slice(CL.indexOf('## 0.25.0 '), CL.indexOf('## 0.24.0 '))
+    assert.ok(sec.includes('`progress.json` stays `orchestre-progress/4`') && sec.includes('Going back to 0.24.0 is supported') && sec.includes('must be fixed'), 'CHANGELOG.md: the 0.25.0 section')
+    assert.ok(sec.includes('the rest of a gap follows the language of the instructions') && sec.includes('the scenario FL5'), 'CHANGELOG.md: the language of a gap and the scenario FL5')
+  })
+
 
   console.log(`commands: ALL GREEN (${n} tests)`)
 } finally {

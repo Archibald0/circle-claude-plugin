@@ -1225,40 +1225,75 @@ await test('M1: the worker runs on the task\'s model, as is, and passes it to pr
     drained('M1 ' + m, q)
   }
 })
-await test('M2: after each rejected attempt, the replanner chooses the model of the fix; change in progress; down to the floor; no choice after the last attempt', async () => {
+await test('M2: after each rejected attempt, the replanner chooses the model and the effort of the fix; change in progress; down to the floor; no choice after the last attempt', async () => {
   const A1 = '[code] module architecture to rework', A2 = '[text] typo in the message'
   const { res, calls, logs, q } = await scenario('M2', {
     'plan-reader': [planOpened(TM('sonnet'))], 'T05 · worker': [report5(0)],
     'T05 · verification': [ok5(1), ok5(2), withProgress({ ok: false, results: [{ command: 'npm test', code: 1, excerpt: '1 failed' }], failures: [{ command: 'npm test', excerpt: '1 failed' }] })],
     'T05 · evaluation': [fail5(A1), fail5(A2)],
-    'T05 · model choice 1': [{ model: 'opus', reason: "gap in the module's architecture" }], 'T05 · model choice 2': [{ model: 'haiku', reason: 'text typo' }],
+    'T05 · model choice 1': [{ model: 'opus', effort: 'xhigh', reason: "gap in the module's architecture" }], 'T05 · model choice 2': [{ model: 'haiku', effort: 'low', reason: 'text typo' }],
     'T05 · fix 1': [report5(1)], 'T05 · fix 2': [report5(2)],
     'T05 · replanning': [NOTHING], 'T05 · progress': [withProgress(SOK)], 'run end · progress': [COK] }, AP)
   const t = res.tasks[0]
   assert.deepEqual([t.status, t.attempts], ['blocked', 3])
   const [c1, c2] = [1, 2].map(i => byLabel(calls, `T05 · model choice ${i}`)[0])
-  assert.deepEqual([c1.opts.agentType, c1.opts.model, c1.opts.effort, c1.opts.schema.required, c1.opts.schema.properties.model.enum], ['orchestre:replanner', 'opus', 'low', ['model', 'reason'], ['haiku', 'sonnet', 'opus']])
-  for (const x of ['Model planned by the plan: sonnet ("routine implementation")', 'floor', 'Attempt 1, on sonnet, was rejected by the evaluation', JSON.stringify([A1]), 'plans/p/tasks/T05.md']) assert.ok(c1.prompt.includes(x), 'choice 1: ' + x)
+  // The options of 0.24.0, with the effort in the schema of the answer (0.25.0), never max
+  assert.deepEqual([c1.opts.agentType, c1.opts.model, c1.opts.effort, c1.opts.schema.required, c1.opts.schema.properties.model.enum, c1.opts.schema.properties.effort.enum], ['orchestre:replanner', 'opus', 'low', ['model', 'effort', 'reason'], ['haiku', 'sonnet', 'opus'], ['low', 'medium', 'high', 'xhigh']])
+  assert.deepEqual(Object.keys(c1.opts).sort(), ['agentType', 'effort', 'label', 'model', 'schema'])
+  for (const x of ['Model planned by the plan: sonnet ("routine implementation")', 'floor', 'Effort planned by the plan: none, so high; it is a floor too', 'Attempt 1, on sonnet at effort high, was rejected by the evaluation', JSON.stringify([A1]), 'plans/p/tasks/T05.md', 'effort (low, medium, high or xhigh, never max)', 'the effort before the model']) assert.ok(c1.prompt.includes(x), 'choice 1: ' + x)
   assert.ok(!c1.prompt.includes('Attempts rejected before it') && !c1.prompt.includes('progress.mjs'), 'choice 1: no history, no progress command')
-  assert.ok(c2.prompt.includes('Attempt 2, on opus') && c2.prompt.includes(`Attempts rejected before it: ${JSON.stringify([{ attempt: 1, model: 'sonnet', by: 'evaluation', gaps: [A1] }])}`), 'choice 2: earlier rejections and their models')
+  assert.ok(c2.prompt.includes('Attempt 2, on opus at effort xhigh') && c2.prompt.includes(`Attempts rejected before it: ${JSON.stringify([{ attempt: 1, model: 'sonnet', effort: 'high', by: 'evaluation', gaps: [A1] }])}`), 'choice 2: earlier rejections, their models and their efforts')
   assert.ok(idx(calls, 'T05 · model choice 1') > idx(calls, 'T05 · evaluation') && idx(calls, 'T05 · model choice 1') < idx(calls, 'T05 · fix 1'))
   assert.deepEqual(['T05 · fix 1', 'T05 · fix 2'].map(l => byLabel(calls, l)[0].opts.model), ['opus', 'sonnet'], 'opus, then sonnet: the haiku choice is raised to the floor')
+  // The effort chosen, xhigh; then low, raised to the task's effort: high, the task having none
+  assert.deepEqual(['T05 · fix 1', 'T05 · fix 2'].map(l => byLabel(calls, l)[0].opts.effort), ['xhigh', 'high'])
   assert.deepEqual(steps(calls, 'T05 · fix 1')[0], { task: 'T05', step: 'fix', rejection: { attempt: 1, by: 'evaluation', gaps: [A1] }, model: 'opus', change: { from: 'sonnet', to: 'opus', reason: "gap in the module's architecture" } })
   assert.deepEqual(steps(calls, 'T05 · fix 2')[0].change, { from: 'opus', to: 'sonnet', reason: "text typo; raised to the task's model (sonnet)" })
-  assert.ok(logs.includes("T05: fix 1 on opus (instead of sonnet): gap in the module's architecture"), logs.join('\n'))
-  assert.ok(logs.includes("T05: fix 2 on sonnet (instead of opus): text typo; raised to the task's model (sonnet)"), logs.join('\n'))
+  assert.ok(logs.includes("T05: fix 1 on opus (instead of sonnet), effort xhigh: gap in the module's architecture"), logs.join('\n'))
+  assert.ok(logs.includes("T05: effort low of the model choice raised to the task's effort (high)"), logs.join('\n'))
+  assert.ok(logs.includes("T05: fix 2 on sonnet (instead of opus), effort high: text typo; raised to the task's model (sonnet)"), logs.join('\n'))
   drained('M2', q)
 })
-await test('M3: task on opus or fable (0.24.0) — no model choice: the fix runs on the task\'s model, without a change, and the log says so', async () => {
-  for (const m of ['opus', 'fable']) {
-    const { res, calls, logs, q } = await scenario('M3 ' + m, { 'plan-reader': [planOpened(TM(m))], 'T05 · worker': [report5(0)], 'T05 · verification': [ok5(1), ok5(2)], 'T05 · evaluation': [fail5('[code] M'), withProgress({ verdict: 'pass' })], 'T05 · fix 1': [report5(1)], ...end5() }, AP)
+await test('M3: task on opus or fable (0.24.0) — no model choice: the fix runs on the task\'s model and effort (0.25.0), without a change, and the log says so', async () => {
+  // On opus at xhigh, the fix keeps xhigh; on fable without an effort, high
+  for (const [m, extra, e] of [['opus', { effort: 'xhigh' }, 'xhigh'], ['fable', {}, 'high']]) {
+    const { res, calls, logs, q } = await scenario('M3 ' + m, { 'plan-reader': [planOpened(TM(m, extra))], 'T05 · worker': [report5(0)], 'T05 · verification': [ok5(1), ok5(2)], 'T05 · evaluation': [fail5('[code] M'), withProgress({ verdict: 'pass' })], 'T05 · fix 1': [report5(1)], ...end5() }, AP)
     assert.deepEqual([res.status, res.tasks[0].attempts], ['finished', 2])
     assert.ok(!calls.some(c => /model choice/.test(c.opts.label) || c.opts.agentType === 'orchestre:replanner'), 'no call of the replanner for the choice')
-    assert.equal(byLabel(calls, 'T05 · fix 1')[0].opts.model, m)
+    assert.deepEqual(['T05 · worker', 'T05 · fix 1'].map(l => [byLabel(calls, l)[0].opts.model, byLabel(calls, l)[0].opts.effort]), [[m, e], [m, e]])
     const E = steps(calls, 'T05 · fix 1')[0]
     assert.deepEqual([E.model, 'change' in E], [m, false], 'same model as the attempt: no change')
-    assert.ok(logs.includes(`T05: fix 1 on ${m}: task on ${m}: the fix keeps the task's model, without a model choice`), 'the fix and its model in the log: ' + logs.join(' | '))
+    assert.ok(logs.includes(`T05: fix 1 on ${m}, effort ${e}: task on ${m}: the fix keeps the task's model, without a model choice`), 'the fix, its model and its effort in the log: ' + logs.join(' | '))
     drained('M3 ' + m, q)
+  }
+})
+await test('M7: effort of a fix (0.25.0) — the model choice\'s, raised to the task\'s effort; without a valid one (absent, unknown, max) or without a call, the task\'s; high for a task without effort; max kept for a task at max; the step keeps its keys', async () => {
+  const EFFORT_LOG = /^T05: (effort \S+ of the model choice raised|model choice without an effort|invalid effort in the model choice)/
+  // name, task, answer of the model choice (undefined: no call), effort of the fix, line of the log about the effort
+  const cases = [
+    ['higher', TM('sonnet', { effort: 'medium' }), { model: 'sonnet', effort: 'high', reason: 'r' }, 'high', null],
+    ['below the floor', TM('sonnet', { effort: 'medium' }), { model: 'sonnet', effort: 'low', reason: 'r' }, 'medium', "T05: effort low of the model choice raised to the task's effort (medium)"],
+    ['max', TM('sonnet', { effort: 'medium' }), { model: 'opus', effort: 'max', reason: 'r' }, 'medium', "T05: invalid effort in the model choice (max): the fix keeps the task's effort (medium)"],
+    ['unknown', TM('haiku', { effort: 'low' }), { model: 'sonnet', effort: 'highest', reason: 'r' }, 'low', "T05: invalid effort in the model choice (highest): the fix keeps the task's effort (low)"],
+    ['absent', TM('sonnet', { effort: 'medium' }), { model: 'sonnet', reason: 'r' }, 'medium', "T05: model choice without an effort: the fix keeps the task's effort (medium)"],
+    ['no answer', TM('sonnet', { effort: 'xhigh' }), null, 'xhigh', null],
+    ['task without effort', TM('sonnet'), { model: 'sonnet', effort: 'medium', reason: 'r' }, 'high', "T05: effort medium of the model choice raised to the task's effort (high)"],
+    ['task without effort, no answer', TM('sonnet'), null, 'high', null],
+    ['task at max', TM('sonnet', { effort: 'max' }), { model: 'sonnet', effort: 'xhigh', reason: 'r' }, 'max', "T05: effort xhigh of the model choice raised to the task's effort (max)"],
+    ['task without a model', TM(null, { effort: 'low' }), undefined, 'low', null],
+    ['task without a model nor effort', TM(null), undefined, 'high', null],
+  ]
+  for (const [name, task, answer, e, line] of cases) {
+    const { res, calls, logs, q } = await scenario('M7 ' + name, { 'plan-reader': [planOpened(task)], 'T05 · worker': [report5(0)], 'T05 · verification': [ok5(1), ok5(2)], 'T05 · evaluation': [fail5('[code] M'), withProgress({ verdict: 'pass' })],
+      ...(answer === undefined ? {} : { 'T05 · model choice 1': [answer] }), 'T05 · fix 1': [report5(1)], ...end5() }, AP)
+    assert.deepEqual([res.status, res.tasks[0].attempts], ['finished', 2], name)
+    assert.equal(byLabel(calls, 'T05 · worker')[0].opts.effort, task.effort || 'high', name + ': effort of the worker')
+    assert.equal(byLabel(calls, 'T05 · fix 1')[0].opts.effort, e, name + ': effort of the fix')
+    assert.ok(logs.some(l => l.startsWith('T05: fix 1 on ') && l.includes(`, effort ${e}: `)), name + ': the log line of the fix: ' + logs.join(' | '))
+    assert.deepEqual(logs.filter(l => EFFORT_LOG.test(l)), line ? [line] : [], name + ': ' + logs.join(' | '))
+    // The effort of a fix goes neither into the JSON of its step nor into progress
+    assert.ok(!('effort' in steps(calls, 'T05 · fix 1')[0]), name + ': no effort in the step')
+    drained('M7 ' + name, q)
   }
 })
 await test('M4: choice missing or invalid — the escalation ladder applies, above the floor, and the change says so', async () => {
@@ -3311,5 +3346,43 @@ await test('FL4: the gaps of a rejection by the verification and by the challeng
   assert.ok(byLabel(b.calls, 'T00 · fix 2')[0].prompt.includes(`\n- attempt 1, the challenge: ${SURVIVOR}\n`), 'fix 2: the rejection by the challenger, as an earlier gap')
   assert.ok(byLabel(b.calls, 'T00 · evaluation')[2].prompt.includes(`Gaps of your earlier rejections of this task, per attempt (see your rules): ${JSON.stringify([{ attempt: 2, gaps: [G] }])}.`), 'evaluation 3: only the gaps of the evaluation')
   drained('FL4 challenge first', b.q)
+})
+await test('FL5: the evaluation rejects attempt 1, then passes attempt 2 without proofs — the call sent back for proofs still gets the gaps of rejection 1', async () => {
+  const G = '[code] the empty input still throws', P = (by, ref) => ({ criterion: 'the test passes', by, ref })
+  const r = await scenario('FL5', { 'plan-reader': [plan(T00)], ...t00(), 'T00 · verification': [ok(1), ok(2)], 'T00 · evaluation': [{ verdict: 'fail', gaps: [G] }, { verdict: 'pass', proofs: undefined }],
+    'T00 · evaluation · proofs': [{ verdict: 'pass', proofs: [P('diff', 'src/a.ts:1')] }], 'T00 · fix 1': [report(1)], 'T00 · progress': [SOK] })
+  const back = byLabel(r.calls, 'T00 · evaluation · proofs')[0]
+  assert.ok(back, 'the proofs call ran')
+  assert.ok(back.prompt.includes(`Gaps of your earlier rejections of this task, per attempt (see your rules): ${JSON.stringify([{ attempt: 1, gaps: [G] }])}.`), 'proofs call: the gaps of rejection 1')
+  drained('FL5', r.q)
+})
+// ——— 0.25.0: the effort at each call ———
+// The table of the workflow (D7, D8), written again here: a change of the table has to change this one too
+const EFFORT_TABLE = { clerk: 'medium', 'plan-reader': 'medium', verifier: 'medium', integrator: 'medium', scribe: 'medium', challenger: 'medium', evaluator: 'high', replanner: 'high', worker: 'high', 'isolated-worker': 'high' }
+await test('EF1: a task on sonnet in a worktree, marked challenge, with deviations, findings and one rejection, beside a task without effort — every call carries the effort of its agent; the workers the task\'s, the fix the model choice\'s, the model choice low', async () => {
+  const T5 = TM('sonnet', { effort: 'medium', challenge: true }), T6 = { ...TM(null), id: 'T06', title: 'Other', file: 'plans/p/tasks/T06.md' }
+  const at = (id, n, extra = {}) => withProgress(report(n, { branch: `task/${id}`, path: `/wt/${id}`, ...extra }))
+  const { res, calls, logs, q } = await scenario('EF1', { 'plan-reader': [planOpened(T5, T6)],
+    'T05 · start': [COK], 'T05 · worker': [report(0, { branch: 'task/T05', path: '/wt/T05', deviations: DEVIATION })], 'T05 · verification': [ok5(1), ok5(2)],
+    'T05 · evaluation': [fail5('[code] the empty input throws'), withProgress({ verdict: 'pass' })], 'T05 · model choice 1': [{ model: 'sonnet', effort: 'xhigh', reason: 'a case skipped' }],
+    'T05 · fix 1': [at('T05', 1)], 'T05 · challenge · start': [COK], 'T05 · challenge': [{ ok: true, path: '/wt/c', mutations: [MUT('src/a.ts', 12, true)] }],
+    'T05 · merge': [withProgress(MOK)], 'T05 · replanning': [NOTHING], 'T05 · progress': [withProgress(SOK)],
+    'T06 · start': [COK], 'T06 · worker': [report(6, { branch: 'task/T06', path: '/wt/T06', findings: [] })], 'T06 · verification': [ok5(6)], 'T06 · evaluation': [withProgress({ verdict: 'pass' })],
+    'T06 · merge': [withProgress(MOK)], 'T06 · progress': [withProgress(SOK)], 'run end · progress': [COK] }, AP)
+  assert.deepEqual([res.status, ...res.tasks.map(t => [t.id, t.status, t.attempts]).sort()], ['finished', ['T05', 'merged', 2], ['T06', 'merged', 1]])
+  // Every agent of the plugin is reached: the close of T05 by the scribe (findings), that of T06 by the clerk
+  assert.deepEqual([...new Set(calls.map(c => c.opts.agentType))].sort(), Object.keys(EFFORT_TABLE).map(a => 'orchestre:' + a).sort())
+  assert.deepEqual(['T05 · progress', 'T06 · progress'].map(l => byLabel(calls, l)[0].opts.agentType), ['orchestre:scribe', 'orchestre:clerk'])
+  assert.deepEqual(['T05 · worker', 'T06 · worker'].map(l => [byLabel(calls, l)[0].opts.agentType, byLabel(calls, l)[0].opts.isolation]), [['orchestre:isolated-worker', 'worktree'], ['orchestre:isolated-worker', 'worktree']])
+  const own = { 'T05 · worker': 'medium', 'T06 · worker': 'high', 'T05 · fix 1': 'xhigh', 'T05 · model choice 1': 'low' }
+  for (const c of calls) {
+    const expected = own[c.opts.label] ?? EFFORT_TABLE[c.opts.agentType.replace(/^orchestre:/, '')]
+    assert.ok(expected, `${c.opts.label}: agent ${c.opts.agentType}`)
+    assert.equal(c.opts.effort, expected, `${c.opts.label} (${c.opts.agentType}): effort`)
+  }
+  assert.ok(logs.includes('T05: fix 1 on sonnet, effort xhigh: a case skipped'), logs.join('\n'))
+  // The JSON of the step of the fix: the keys of 0.24.0, the effort in none of them
+  assert.deepEqual(Object.keys(rawStep(calls, 'T05 · fix 1')).sort(), ['_digest', 'model', 'rejection', 'step', 'task'])
+  drained('EF1', q)
 })
 console.log(`scenarios: ALL GREEN (${n} cases)`)

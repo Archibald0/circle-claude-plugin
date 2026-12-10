@@ -221,7 +221,9 @@ const APPLY_RUN_S = S({ progress_ok: bool, progress_error: str, apply: APPLY_S }
 // Choice of a fix's model (0.11.0): haiku, sonnet or opus; fable only comes from a task the user put on it
 // (orchestre.config.json: fable: true, checked by plan-lint), as a floor
 const CHOICE_MODELS = ['haiku', 'sonnet', 'opus']
-const CHOICE_S = S({ model: { type: 'string', enum: CHOICE_MODELS }, reason: str }, ['model', 'reason'])
+// and its effort (0.25.0), never max
+const CHOICE_EFFORTS = ['low', 'medium', 'high', 'xhigh']
+const CHOICE_S = S({ model: { type: 'string', enum: CHOICE_MODELS }, effort: { type: 'string', enum: CHOICE_EFFORTS }, reason: str }, ['model', 'effort', 'reason'])
 // With progress, the command's result is required when it decides what follows: run start (first agent)
 const requireFields = (schema, ...fields) => (PROGRESS ? { ...schema, required: [...schema.required, ...fields] } : schema)
 const ENTRIES_S = { type: 'array', items: S({ type: str, severity: { type: 'string', enum: ['minor', 'major'] }, description: str }, ['type', 'severity', 'description']) }
@@ -242,7 +244,15 @@ const exclusive = fn => { const p = queue.then(fn); queue = p.catch(() => null);
 const ORDER = ['haiku', 'sonnet', 'opus', 'fable']
 const atLeast = (m, base) => ORDER[Math.max(ORDER.indexOf(m), ORDER.indexOf(base || 'sonnet'))] || m
 const bullets = xs => (xs || []).map(x => '- ' + x).join('\n')
-const effort = t => (t.effort ? { effort: t.effort } : {})
+// Effort of each agent (0.25.0), passed at each of its calls: the run no longer depends on the effort of the pilot session. The
+// frontmatter of each agent carries the same value, for a use outside the workflow. The worker and the isolated worker take the
+// task's effort, this one when the task has none; a fix, the effort of its model choice; the model choice itself runs at low
+const EFFORT = { clerk: 'medium', 'plan-reader': 'medium', verifier: 'medium', integrator: 'medium', scribe: 'medium', challenger: 'medium', evaluator: 'high', replanner: 'high', worker: 'high', 'isolated-worker': 'high' }
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+// The task's effort, unchecked here (plan-lint checks it), and the table's when the task has none: that of its worker, and the
+// floor of its fixes
+const taskEffort = (t, agent = 'worker') => t.effort || EFFORT[agent]
+const atLeastEffort = (e, floor) => EFFORTS[Math.max(EFFORTS.indexOf(e), EFFORTS.indexOf(floor))]
 const unique = xs => [...new Map(xs.map(x => [JSON.stringify(x), x])).values()]
 // A fix report does not repeat the deviations of earlier attempts: they are accumulated, so that none escapes the replanner.
 // Nor its summary and its changed files (0.24.0): the summary of each attempt is kept with its number (the worker is attempt 1),
@@ -370,9 +380,10 @@ Otherwise, return merged=true.${isolated ? '' : `
 Then compare the tree of ${INTEG} with the verified branch: \`git diff --quiet ${r.branch} HEAD\` (add \`; echo "code=$?"\`). Code 0: the merged tree is the one the verifier just checked in this same folder; run neither the setup nor the check below, and return check_skipped=true, check_ok=true and ok=true. Any other code: go on below, without check_skipped.`}${pSetup(t, `on ${INTEG}, after the merge and before the check`, 'If one fails, do not run the check: return check_ok=false, with "setup:" followed by the command and an excerpt of its output in detail. After them, `git status --porcelain` must be empty: a setup changes no tracked file and leaves no file that is not ignored; otherwise, do not run the check and return check_ok=false, with "setup: changed files" and their list in detail.')}
 Then run on ${INTEG} this check command, without a pipe (add \`; echo "code=$?"\`): ${check}. Return check_ok according to its exit code, a useful excerpt in detail on a failure, and ok=true only if the merge and the check succeeded.${isolated ? `
 Then remove the worktree, never by force: \`git worktree unlock "${r.path}"\` (ignore the error), then \`git worktree remove "${r.path}"\`. If git refuses (modified or untracked files: work that was not committed), leave the worktree as it is, never with --force nor by deleting its folder, and return the first line of git's message in worktree_kept; the merge and the check keep their result. Keep the branch.` : ''}`
-// Choice of the model of the next fix (0.11.0): the attempt's rejection, the earlier rejections and their models
-const pChoice = (t, rejection, before, previous) => `Choice of the model of fix ${rejection.attempt} of the task ${t.id} (${t.file}). Model planned by the plan: ${t.model}${t.model_reason ? ` ("${oneLine(t.model_reason)}")` : ''}; it is a floor: the fix will never run on a weaker model. Attempt ${rejection.attempt}, on ${before}, was rejected by ${rejection.by === 'challenge' ? 'the challenge (changes of its code that no verification command detected)' : byText(rejection.by)}. Gaps: ${JSON.stringify(rejection.gaps)}.${previous.length ? ` Attempts rejected before it: ${JSON.stringify(previous)}.` : ''}
-Return model (haiku, sonnet or opus) and reason, on one line: haiku for a mechanical gap (text, format, renaming, configuration), sonnet for an implementation gap, opus for a gap of architecture, ambiguous, that touches several modules, or that comes back after a fix on the same model. You may read the task file. Rate no deviation, prepare no issue and change nothing.${pLanguage}`
+// Choice of the model of the next fix (0.11.0), and of its effort (0.25.0): the attempt's rejection, the earlier rejections, their
+// models and their efforts
+const pChoice = (t, rejection, before, previous) => `Choice of the model and the effort of fix ${rejection.attempt} of the task ${t.id} (${t.file}). Model planned by the plan: ${t.model}${t.model_reason ? ` ("${oneLine(t.model_reason)}")` : ''}; it is a floor: the fix will never run on a weaker model. Effort planned by the plan: ${t.effort ? t.effort : `none, so ${taskEffort(t)}`}; it is a floor too: the fix will never run at a lower effort. Attempt ${rejection.attempt}, on ${before.model} at effort ${before.effort}, was rejected by ${rejection.by === 'challenge' ? 'the challenge (changes of its code that no verification command detected)' : byText(rejection.by)}. Gaps: ${JSON.stringify(rejection.gaps)}.${previous.length ? ` Attempts rejected before it: ${JSON.stringify(previous)}.` : ''}
+Return model (haiku, sonnet or opus), effort (low, medium, high or xhigh, never max) and reason, on one line, by your rules on the model and effort of a fix: the effort before the model; haiku for a mechanical gap (text, format, renaming, configuration), sonnet for an implementation gap, opus for a gap of architecture, ambiguous, that touches several modules, or that comes back after a fix on the same model. You may read the task file. Rate no deviation, prepare no issue and change nothing.${pLanguage}`
 const pReplan = (t, r, status, gaps, unverifiable, sensitive = [], candidates = []) => `Replanning after ${t.id} (status: ${status}, phase ${PHASE}${LAST ? ', last phase of the plan' : ''}, mode ${MODE}). Task: ${t.file}; its code is on the branch ${r.branch}${status === 'merged' ? `, merged into ${INTEG} (main checkout)` : `, in ${r.path}`}. Deviations reported: ${JSON.stringify(r.deviations || [])}. Gaps: ${JSON.stringify(gaps)}. Criteria unverifiable in the context of the task: ${JSON.stringify(unverifiable || [])}.${sensitive.length ? ` Sensitive deviations (data, database, prod, secret), major automatically: return an issue for each, except for a deviation that only concerns a file forbidden to the agents (see below): ${JSON.stringify(sensitive)}.` : ''}
 Read ${PLAN}/PROGRESS.md, the decisions of ${PLAN}/HANDOFF.md, ${PLAN}/PREREQUISITES.md if it exists, and the remaining tasks of ${PLAN}/tasks/. Rate each deviation minor or major according to your grid and return one entry per deviation, except for those you return in "reviews".
 For each major deviation and each unverifiable criterion, return an issue in "issues": title, context, 2 or 3 options of which a single one is recommended. Each option carries its actions: HANDOFF entries, tasks to add (phase ${PHASE} or later, never a past phase; an added task cites in "prerequisites" the prerequisites of PREREQUISITES.md it needs), amendments of tasks not yet started, other than ${t.id} (criteria, owned files, verification commands or dependencies to add, never anything to remove). Before adding a task, prefer amending a task not yet started that owns the files concerned, then one added task for all the findings of this answer on the same files; a separate task only for a reason of the splitting rule (parallel, contract, risk, size). For a task already merged, propose a task to add rather than an amendment. An option only cites tasks and files that already exist or that it creates itself. No option has an agent read, restore or copy real production or personal data: that action belongs to the human. Recommend the safest option for security and data: one more test or guard rather than an accepted risk.${MODE === 'auto' ? ' Autonomous mode: the recommended option will be applied as is, without a human review before the PR.' : ''}${LAST ? ' Last phase: only propose a task for an issue that protects the deployment, security or data; for the others, an entry of type "ticket" (to open after the PR), without a task.' : ''}
@@ -568,7 +579,7 @@ async function finish(v) {
     // A clerk that throws must not lose the summary: issues and actions live only in the return value
     // Called outside ask: after the circuit breaker too, since run-end clears the steps of the interrupted tasks
     let g = null
-    const end = again => agent(pClerk(v, again), { label: 'run end · progress', agentType: AG('clerk'), model: 'haiku', schema: CLERK_S })
+    const end = again => agent(pClerk(v, again), { label: 'run end · progress', agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: CLERK_S })
     try {
       g = await end(false)
       if (altered(g)) { log('run end: run-end refused, payload altered in transit; run again'); g = await end(true) }
@@ -606,7 +617,7 @@ const noteApplied = (ap, opening = false) => {
 phase('Plan reading')
 // With progress, the plan reader opens the run, then applies the user's rulings (apply), then reads the plan: one call (0.20.0)
 const readerOpens = !!PROGRESS
-const readPlan = (opens, again, retry = false) => ask(pReader(opens, again, retry), { label: again ? 'plan-reader · second reading' : 'plan-reader', agentType: AG('plan-reader'), model: 'haiku', schema: opens ? requireFields(PLAN_S, 'run_start_ok', 'apply_ok') : PLAN_S })
+const readPlan = (opens, again, retry = false) => ask(pReader(opens, again, retry), { label: again ? 'plan-reader · second reading' : 'plan-reader', agentType: AG('plan-reader'), model: 'haiku', effort: EFFORT['plan-reader'], schema: opens ? requireFields(PLAN_S, 'run_start_ok', 'apply_ok') : PLAN_S })
 let plan = await readPlan(readerOpens, false)
 // run-start refused, its JSON altered on the way (0.20.0): nothing was written, the plan reader runs again once
 if (readerOpens && altered(plan)) { log('plan-reader: run-start refused, payload altered in transit; run again'); plan = await readPlan(true, false, true) }
@@ -728,7 +739,7 @@ async function closeWithProgress(t, final, attempts, r, gaps, updates, { flaky, 
     ...(replan ? { replanning: true } : {}),
   }
   const scribe = findings.length > 0 || flaky.length > 0
-  const opts = { label: `${t.id} · progress`, ...(scribe ? { agentType: AG('scribe'), model: 'sonnet' } : { agentType: AG('clerk'), model: 'haiku' }), schema: CLOSE_S }
+  const opts = { label: `${t.id} · progress`, ...(scribe ? { agentType: AG('scribe'), model: 'sonnet', effort: EFFORT.scribe } : { agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk }), schema: CLOSE_S }
   const call = again => exclusive(() => ask(pClose(t, final, E, { scribe, findings, flaky, auto: updates.auto }, again), opts))
   let s = await call(false)
   if (altered(s)) { log(`${t.id}: close refused, payload altered in transit; run again`); s = await call(true) }
@@ -788,7 +799,7 @@ async function closeTask(t, status, attempts, r, gaps = [], trace = {}) {
   const asked = [...new Set(askedReviewsOf(r))]
   const replan = !!(r && (deviations.length || asked.length || status !== 'merged' || unverifiable.length))
   if (replan) {
-    const rp = await ask(pReplan(t, { ...r, deviations }, status, gaps, unverifiable, sensitive, asked), { label: `${t.id} · replanning`, agentType: AG('replanner'), model: 'opus', schema: REPLAN_S })
+    const rp = await ask(pReplan(t, { ...r, deviations }, status, gaps, unverifiable, sensitive, asked), { label: `${t.id} · replanning`, agentType: AG('replanner'), model: 'opus', effort: EFFORT.replanner, schema: REPLAN_S })
       .catch(err => { if (err === INTERRUPT) unclosed([]); throw err })
     if (rp) {
       // Forbidden file reported as an ordinary deviation: the replanner reclassifies it as a review, which is neither an issue nor a sensitive deviation
@@ -837,7 +848,7 @@ async function closeTask(t, status, attempts, r, gaps = [], trace = {}) {
   }
   if (PROGRESS) await closeWithProgress(t, final, attempts, r, gaps, updates, { flaky, rejections, unverifiable, allReviews, replan }).catch(interruptedClose)
   else {
-    const s = await exclusive(() => ask(pScribe(t, final, attempts, r, updates, gaps, { flaky, rejections, unverifiable }), { label: `${t.id} · progress`, agentType: AG('scribe'), model: 'sonnet', schema: SCRIBE_S })).catch(interruptedClose)
+    const s = await exclusive(() => ask(pScribe(t, final, attempts, r, updates, gaps, { flaky, rejections, unverifiable }), { label: `${t.id} · progress`, agentType: AG('scribe'), model: 'sonnet', effort: EFFORT.scribe, schema: SCRIBE_S })).catch(interruptedClose)
     if (s) discardedRun.push(...(s.discarded || []).map(e => ({ task: t.id, ...e })))
     if (!s || !s.ok) stopOn(humanIssue(t.id, `Progress of ${t.id} not committed`, s ? 'The scribe could not commit.' : 'Scribe without an answer.'))
     else if ((s.rejected || []).length) stopOn(humanIssue(t.id, `Progress of ${t.id}: tasks, amendments or decisions rejected`, JSON.stringify(s.rejected)))
@@ -853,13 +864,15 @@ async function closeTask(t, status, attempts, r, gaps = [], trace = {}) {
 // Model of the fix that follows the rejected attempt (0.11.0). Task without a model: the escalation ladder, as before, without a call.
 // Task with a model: the replanner chooses from the rejection; never below the task's model (floor); without a valid
 // answer, the ladder. Task on opus or fable (0.24.0): no call, the choice, bounded by opus and raised to the floor, can only
-// return the task's model. Returns { model, reason, change? }: change { from, to, reason } when the model differs from the attempt's.
-async function chooseModel(t, rejection, models, previous) {
-  const before = models[models.length - 1], ladder = atLeast(ESC[Math.min(rejection.attempt - 1, ESC.length - 1)], t.model)
-  let model = ladder, reason = `no model in the plan: escalation ladder, fix ${rejection.attempt}`
+// return the task's model. Returns { model, effort, reason, change? }: change { from, to, reason } when the model differs from the
+// attempt's. Effort (0.25.0): the one the replanner returns with the model, raised to the task's effort (floor); without a valid
+// one (absent, unknown, max), or without a call, the task's effort. The task's effort counts as high when the task has none
+async function chooseModel(t, rejection, models, efforts, previous) {
+  const before = models[models.length - 1], floor = taskEffort(t), ladder = atLeast(ESC[Math.min(rejection.attempt - 1, ESC.length - 1)], t.model)
+  let model = ladder, effort = floor, reason = `no model in the plan: escalation ladder, fix ${rejection.attempt}`
   if (t.model === 'opus' || t.model === 'fable') { model = t.model; reason = `task on ${t.model}: the fix keeps the task's model, without a model choice` }
   else if (t.model) {
-    const c = await ask(pChoice(t, rejection, before, previous.map((x, i) => ({ attempt: x.attempt, model: models[i], by: x.by, gaps: shorts(x.gaps) }))), { label: `${t.id} · model choice ${rejection.attempt}`, agentType: AG('replanner'), model: 'opus', schema: CHOICE_S, effort: 'low' })
+    const c = await ask(pChoice(t, rejection, { model: before, effort: efforts[efforts.length - 1] }, previous.map((x, i) => ({ attempt: x.attempt, model: models[i], effort: efforts[i], by: x.by, gaps: shorts(x.gaps) }))), { label: `${t.id} · model choice ${rejection.attempt}`, agentType: AG('replanner'), model: 'opus', effort: 'low', schema: CHOICE_S })
     if (c && CHOICE_MODELS.includes(c.model)) {
       model = atLeast(c.model, t.model)
       reason = short(c.reason || 'no reason', 200) + (model !== c.model ? `; raised to the task's model (${t.model})` : '')
@@ -867,8 +880,12 @@ async function chooseModel(t, rejection, models, previous) {
       reason = `${c ? `invalid choice (${short(String(c.model), 30)})` : 'model choice without an answer'}: escalation ladder, fix ${rejection.attempt}`
       log(`${t.id}: ${reason}`)
     }
+    if (c && CHOICE_EFFORTS.includes(c.effort)) {
+      effort = atLeastEffort(c.effort, floor)
+      if (effort !== c.effort) log(`${t.id}: effort ${c.effort} of the model choice raised to the task's effort (${floor})`)
+    } else if (c) log(`${t.id}: ${c.effort == null ? 'model choice without an effort' : `invalid effort in the model choice (${short(String(c.effort), 30)})`}: the fix keeps the task's effort (${floor})`)
   }
-  return { model, reason, ...(model !== before ? { change: { from: before, to: model, reason } } : {}) }
+  return { model, effort, reason, ...(model !== before ? { change: { from: before, to: model, reason } } : {}) }
 }
 
 // Start of a task in a worktree, noted by the clerk before its worker is launched (0.18.2, see pStart). Awaited, so that this
@@ -886,7 +903,7 @@ async function byClerk(t, step, what, call) {
   } catch (err) { if (err === INTERRUPT) throw err; g = { progress_ok: false, progress_error: `clerk failed: ${String(err)}` } }
   noteProgress(t.id, step, g || { progress_ok: false, progress_error: 'clerk without an answer' })
 }
-const noteStart = (t, model) => byClerk(t, 'worker', 'start', again => ask(pStart(t, model, again, startsWithout.get(t.id)), { label: `${t.id} · start`, agentType: AG('clerk'), model: 'haiku', schema: CLERK_S }))
+const noteStart = (t, model) => byClerk(t, 'worker', 'start', again => ask(pStart(t, model, again, startsWithout.get(t.id)), { label: `${t.id} · start`, agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: CLERK_S }))
 
 // Challenge of a task marked challenge: true (0.22.0, D9), after a successful evaluation. Returns the gaps: one per mutation
 // that no verification command detected, among the first MUTATIONS_MAX; a mutation of a test file is not counted, the
@@ -898,9 +915,9 @@ const TEST_PATH = /test|spec/i
 const where = m => `${m.file}${Number.isInteger(m.line) ? `:${m.line}` : ''}`
 const equivalentOf = m => m.detected === false && m.equivalent === true && typeof m.reason === 'string' && oneLine(m.reason) !== ''
 async function challenge(t, r, trace) {
-  await byClerk(t, 'challenge', 'challenge step', again => ask(pChallengeStep(t, again), { label: `${t.id} · challenge · start`, agentType: AG('clerk'), model: 'haiku', schema: CLERK_S }))
+  await byClerk(t, 'challenge', 'challenge step', again => ask(pChallengeStep(t, again), { label: `${t.id} · challenge · start`, agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: CLERK_S }))
   const cmds = (t.verification || []).filter(c => !trace.forbidden.includes(c))
-  const c = await ask(pChallenge(t, r, cmds, trace.tried), { label: `${t.id} · challenge`, agentType: AG('challenger'), model: 'sonnet', schema: CHALLENGE_S, isolation: 'worktree' })
+  const c = await ask(pChallenge(t, r, cmds, trace.tried), { label: `${t.id} · challenge`, agentType: AG('challenger'), model: 'sonnet', effort: EFFORT.challenger, schema: CHALLENGE_S, isolation: 'worktree' })
   if (!c || c.ok !== true || !Array.isArray(c.mutations)) {
     trace.challengeBlind = `challenge of ${t.id} not done: ${c ? `challenger could not run its pass (${short(c.detail || 'no detail', 300)})` : 'challenger without an answer'}; the tests of its branch were not challenged by mutations`
     log(`${t.id}: ${trace.challengeBlind}`)
@@ -926,7 +943,7 @@ async function challenge(t, r, trace) {
 const waitOut = (x, t) => (x && typeof x === 'object' && x.task === t.id && ['settled', 'released', 'timeout'].every(k => Array.isArray(x[k])) && typeof x.again === 'boolean' && typeof x.digest === 'string' && x.digest === payloadDigest(x, 'digest') ? x : null)
 // The calls of a wait: { out } once it is over, { why } when it failed, null on the circuit breaker
 async function waitRuns(t, ids) {
-  const call = again => ask(pWait(t, ids, again), { label: `${t.id} · wait`, agentType: AG('clerk'), model: 'haiku', schema: WAIT_S })
+  const call = again => ask(pWait(t, ids, again), { label: `${t.id} · wait`, agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: WAIT_S })
   let out = null, why = null
   try {
     for (;;) {
@@ -982,7 +999,7 @@ async function runApply() {
   const ruledBefore = new Map(ruledFor)
   ruledFor.clear()
   let a
-  try { a = await exclusive(() => ask(pApplyRun(), { label: 'rulings · apply', agentType: AG('clerk'), model: 'haiku', schema: APPLY_RUN_S })) } catch (err) { a = err === INTERRUPT ? INTERRUPT : { progress_ok: false, progress_error: `clerk failed: ${String(err)}` } }
+  try { a = await exclusive(() => ask(pApplyRun(), { label: 'rulings · apply', agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: APPLY_RUN_S })) } catch (err) { a = err === INTERRUPT ? INTERRUPT : { progress_ok: false, progress_error: `clerk failed: ${String(err)}` } }
   if (a === INTERRUPT) return
   noteProgress(null, 'apply', a || { progress_ok: false, progress_error: 'clerk without an answer' })
   if (!a || a.progress_ok !== true) return stopOn(humanIssue(by, 'Rulings not applied during the run', `progress.mjs apply ${a ? `failed: ${a.progress_error || 'result not reported'}` : 'without an answer (clerk)'}. Nothing of it is written; the rulings stay recorded: the next run applies them.`))
@@ -1026,17 +1043,19 @@ async function runTask(t, isolated) {
     const workerModel = t.model || 'sonnet'
     // In a worktree, the clerk notes the start first: the worker itself would be refused the command (noteStart)
     if (isolated) await noteStart(t, workerModel)
-    let r = await ask(pWorker(t, isolated, workerModel, startsWithout.get(t.id)), { label: `${t.id} · worker`, agentType: AG(isolated ? 'isolated-worker' : 'worker'), model: workerModel, schema: isolated ? REPORT_ISOLATED_S : REPORT_S, ...(isolated ? { isolation: 'worktree' } : {}), ...effort(t) })
+    // The task's effort, that of the table without one (0.25.0)
+    const workerAgent = isolated ? 'isolated-worker' : 'worker', workerEffort = taskEffort(t, workerAgent)
+    let r = await ask(pWorker(t, isolated, workerModel, startsWithout.get(t.id)), { label: `${t.id} · worker`, agentType: AG(workerAgent), model: workerModel, schema: isolated ? REPORT_ISOLATED_S : REPORT_S, ...(isolated ? { isolation: 'worktree' } : {}), effort: workerEffort })
     if (!isolated) noteProgress(t.id, 'worker', r)
-    // Model of each attempt, in order: the worker, then each fix
-    const models = [workerModel]
+    // Model and effort of each attempt, in order: the worker, then each fix
+    const models = [workerModel], efforts = [workerEffort]
     let attempts = 1
     const trace = { flaky: [], rejections: [], unverifiable: [], unreadable: [], forbidden: [], issues: [], tried: [] }
     for (;;) {
       if (!r) return await closeTask(t, 'failed', attempts, null, ['worker without an answer (usage limit or API error)'], trace)
       if (r.status === 'blocked') return await closeTask(t, 'blocked', attempts, r, [r.blocker || 'blocked by the worker'], trace)
       let gaps = [], by = 'verification'
-      const v = await ask(pVerif(t, r), { label: `${t.id} · verification`, agentType: AG('verifier'), model: 'sonnet', schema: VERIF_S })
+      const v = await ask(pVerif(t, r), { label: `${t.id} · verification`, agentType: AG('verifier'), model: 'sonnet', effort: EFFORT.verifier, schema: VERIF_S })
       noteProgress(t.id, 'verification', v)
       if (v && (v.flaky || []).length) trace.flaky.push(...v.flaky)
       if (v && (v.uncommitted || []).length) log(`${t.id}: uncommitted in ${r.path}, outside the task's files: ${short(v.uncommitted.join(', '), 300)}`)
@@ -1051,7 +1070,7 @@ async function runTask(t, isolated) {
       trace.scopeUnread = null
       if (v && !scope && v.ok && !unknown.length) {
         log(`${t.id}: copy of plan-lint --scope that does not match its digest; second reading`)
-        scope = scopeOf(await ask(pScope(t, r), { label: `${t.id} · scope · second reading`, agentType: AG('plan-reader'), model: 'haiku', schema: SCOPE_S }), t, r)
+        scope = scopeOf(await ask(pScope(t, r), { label: `${t.id} · scope · second reading`, agentType: AG('plan-reader'), model: 'haiku', effort: EFFORT['plan-reader'], schema: SCOPE_S }), t, r)
         if (!scope) {
           trace.scopeUnread = `scope of ${t.id} not checked: two copies of plan-lint --scope that do not match its digest (verifier, plan-reader); the files outside owned_files and the tests removed or skipped were left to the evaluator, from the diff`
           log(`${t.id}: ${trace.scopeUnread}`)
@@ -1069,7 +1088,7 @@ async function runTask(t, isolated) {
         const challenged = trace.rejections.filter(x => x.by === 'challenge').flatMap(x => x.gaps)
         // The gaps of the earlier rejections by the evaluation (0.24.0): the evaluator checks them first
         const earlier = trace.rejections.filter(x => x.by === 'evaluation')
-        let e = await ask(pEval(t, r, facts, scope, null, challenged, earlier), { label: `${t.id} · evaluation`, agentType: AG('evaluator'), model: 'opus', schema: EVAL_S })
+        let e = await ask(pEval(t, r, facts, scope, null, challenged, earlier), { label: `${t.id} · evaluation`, agentType: AG('evaluator'), model: 'opus', effort: EFFORT.evaluator, schema: EVAL_S })
         noteProgress(t.id, 'evaluation', e)
         // Proof contract (0.19.0): a pass without valid proofs is sent back once, with the reason; invalid again, it counts as an
         // evaluation without an answer
@@ -1077,7 +1096,7 @@ async function runTask(t, isolated) {
         let invalid = null
         if (refusal) {
           log(`${t.id}: pass refused, ${refusal}; evaluation sent back`)
-          const again = await ask(pEval(t, r, facts, scope, refusal, challenged, earlier), { label: `${t.id} · evaluation · proofs`, agentType: AG('evaluator'), model: 'opus', schema: EVAL_S })
+          const again = await ask(pEval(t, r, facts, scope, refusal, challenged, earlier), { label: `${t.id} · evaluation · proofs`, agentType: AG('evaluator'), model: 'opus', effort: EFFORT.evaluator, schema: EVAL_S })
           invalid = again && proofsRefused(again, v, r.path)
           e = invalid ? null : again
         }
@@ -1096,12 +1115,13 @@ async function runTask(t, isolated) {
       const attemptRejection = { attempt: attempts, by, gaps }
       const rejectedBefore = trace.rejections.slice()
       trace.rejections.push(attemptRejection)
-      const choice = await chooseModel(t, attemptRejection, models, rejectedBefore)
-      // Every choice to the log, model change or not: a choice raised to the floor, equal to the previous attempt, has no other trace
-      log(`${t.id}: fix ${attempts} on ${choice.model}${choice.change ? ` (instead of ${choice.change.from})` : ''}: ${choice.reason}`)
-      const c = await ask(pFix(t, r, gaps, attemptRejection, choice, rejectedBefore), { label: `${t.id} · fix ${attempts}`, agentType: AG('worker'), model: choice.model, schema: REPORT_S, ...effort(t) })
+      const choice = await chooseModel(t, attemptRejection, models, efforts, rejectedBefore)
+      // Every choice to the log, model change or not: a choice raised to the floor, equal to the previous attempt, has no other trace.
+      // The effort of the fix only goes there (0.25.0): the JSON of its step keeps the keys of 0.24.0
+      log(`${t.id}: fix ${attempts} on ${choice.model}${choice.change ? ` (instead of ${choice.change.from})` : ''}, effort ${choice.effort}: ${choice.reason}`)
+      const c = await ask(pFix(t, r, gaps, attemptRejection, choice, rejectedBefore), { label: `${t.id} · fix ${attempts}`, agentType: AG('worker'), model: choice.model, schema: REPORT_S, effort: choice.effort })
       noteProgress(t.id, 'fix', c)
-      models.push(choice.model)
+      models.push(choice.model); efforts.push(choice.effort)
       attempts++
       // Fix without an answer: we keep the report of the earlier attempts (deviations, reviews, branch)
       if (!c) return await closeTask(t, 'failed', attempts, r, ['fix without an answer (usage limit or API error)'], trace)
@@ -1114,7 +1134,7 @@ async function runTask(t, isolated) {
     // breaker at a later call of the task, or no breaker at all), besides interrupted if the breaker tripped. Not when the
     // breaker had latched before the call: no integrator was launched, the merge did not run
     let launched = false
-    const i = await exclusive(() => { launched = !breaker; return ask(pMerge(t, r, isolated, check), { label: `${t.id} · merge`, agentType: AG('integrator'), model: 'sonnet', schema: INTEG_S }) })
+    const i = await exclusive(() => { launched = !breaker; return ask(pMerge(t, r, isolated, check), { label: `${t.id} · merge`, agentType: AG('integrator'), model: 'sonnet', effort: EFFORT.integrator, schema: INTEG_S }) })
       .catch(err => { if (launched) unclosedOf(t, r, trace, reviewsOf(r, trace), [], true); throw err })
     noteProgress(t.id, 'merge', i)
     if (!i) { unclosedOf(t, r, trace, reviewsOf(r, trace), [], true); return await closeTask(t, 'blocked', attempts, r, ['integrator without an answer'], trace) }

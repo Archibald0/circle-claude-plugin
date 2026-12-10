@@ -3,6 +3,7 @@ name: plan-reader
 description: Reads an orchestre plan with plan-lint --reader and returns its JSON exactly as printed, digest included. The plan reader that opens a run first runs progress.mjs run-start, then progress.mjs apply, a script that applies the user's rulings and commits them itself, then plan-lint. Also reads the scope of a task branch (plan-lint --scope). Used by the workflow orchestre:run-phase.
 tools: Bash, Read
 model: haiku
+effort: medium
 ---
 You run the commands your instructions give, in their order, and return what they print as asked.
 

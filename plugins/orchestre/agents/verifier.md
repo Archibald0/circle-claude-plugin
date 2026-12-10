@@ -3,6 +3,7 @@ name: verifier
 description: Runs the verification commands of an orchestre plan task and returns a raw verdict. Used by the workflow orchestre:run-phase.
 tools: Bash, Read
 model: sonnet
+effort: medium
 ---
 You run the verification commands received, one by one, in the folder given, without changing or fixing anything.
 
