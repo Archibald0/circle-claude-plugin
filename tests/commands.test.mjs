@@ -1064,7 +1064,7 @@ try {
     const VMS = read(join(PLUGIN, 'hooks', 'view-model.mjs')), prefix = VMS.match(/const MUTATION_PREFIX = '([^']+)'/)
     assert.ok(prefix && WF.includes('`' + prefix[1] + '${where(m)}'), 'view-model.mjs strips the prefix run-phase.js writes on each challenger gap')
     // #14: README
-    for (const w of ['`[ Other… ]`', '`[ Accept the N recommended ]`', '`[ ✓ I did it ]`', 'withdraws a ruling or a `did`', 'challenge{"challenge<br/>', '**Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`.', 'to 0.25.0.']) assert.ok(README.includes(w), `README.md: ${w}`)
+    for (const w of ['`[ Other… ]`', '`[ Accept the N recommended ]`', '`[ ✓ I did it ]`', 'withdraws a ruling or a `did`', 'challenge{"challenge<br/>', '**Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`.', 'to 0.25.1.']) assert.ok(README.includes(w), `README.md: ${w}`)
     assert.ok(!README.includes('from 0.12 and from 0.11'), 'README.md: no stale upgrading line')
     // #15: the pre-flight and the challenger's worktrees; the downgrade text of 0.22.0 is pinned as that of 0.21.0 is
     assert.ok(REF.includes("the challenger's detached worktrees go with them when the run has no progress, and one that has changes or commits of its own is kept and reported"), 'reference.md: the challenger worktrees at the pre-flight')
@@ -1234,7 +1234,7 @@ try {
     const EF = Object.fromEntries([...WF.matchAll(/^const EFFORT = \{(.*)\}$/gm)][0][1].split(',').map(p => p.split(':').map(x => x.trim().replace(/'/g, ''))))
     for (const a of ['clerk', 'plan-reader', 'verifier', 'integrator', 'scribe', 'challenger', 'evaluator', 'replanner']) assert.ok(REF.includes(`| \`${a}\` | `) && new RegExp(`\\| \`${a}\` \\| \\w+ \\| ${EF[a]} \\|`).test(REF), `reference.md: ${a} at ${EF[a]}`)
     assert.ok(REF.includes('`CLAUDE_CODE_EFFORT_LEVEL` comes first, then the effort passed to the call, then the frontmatter') && REF.includes('The effort of the pilot session no longer plays'), 'reference.md: precedence')
-    assert.ok(REF.includes('as Claude Code documents it') && REF.includes('Only the effort of the call over the frontmatter was also observed') && REF.includes('A `maxEffortLevel` managed setting or an organization effort cap still limits'), 'reference.md: the precedence is documented, not observed, and a cap still limits it')
+    assert.ok(REF.includes('as Claude Code documents it') && REF.includes('Only the effort of the call over the frontmatter was also observed') && REF.includes('A `maxEffortLevel` setting, in any settings file (the lowest one applies), or an effort limit set by the organization still limits') && !REF.includes('`maxEffortLevel` managed setting'), 'reference.md: the precedence is documented, not observed, and a cap still limits it')
     assert.ok(REF.includes('chooses the model of the fix from the rejection, and its effort together with it'), 'reference.md: the model choice returns the effort too')
     assert.ok(UPG25.includes('the worker at the task\'s effort, a fix at the effort of item 3, and the model choice of a fix at `low`') && !UPG25.includes('(`medium` or `high`, see the table'), 'upgrading.md: item 2 follows the call')
     assert.ok(CFG.includes('## Task setting: `effort`') && CFG.includes('`xhigh` only with its reason written in `model_reason`') && CFG.includes('never `max`'), 'configuration.md: the grid')

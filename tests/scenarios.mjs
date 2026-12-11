@@ -1275,6 +1275,8 @@ await test('M7: effort of a fix (0.25.0) — the model choice\'s, raised to the 
     ['below the floor', TM('sonnet', { effort: 'medium' }), { model: 'sonnet', effort: 'low', reason: 'r' }, 'medium', "T05: effort low of the model choice raised to the task's effort (medium)"],
     ['max', TM('sonnet', { effort: 'medium' }), { model: 'opus', effort: 'max', reason: 'r' }, 'medium', "T05: invalid effort in the model choice (max): the fix keeps the task's effort (medium)"],
     ['unknown', TM('haiku', { effort: 'low' }), { model: 'sonnet', effort: 'highest', reason: 'r' }, 'low', "T05: invalid effort in the model choice (highest): the fix keeps the task's effort (low)"],
+    // An invalid model does not drop a valid effort: the model follows the ladder, the effort is kept (#38)
+    ['invalid model, valid effort', TM('sonnet', { effort: 'medium' }), { model: 'gpt-5', effort: 'xhigh', reason: 'r' }, 'xhigh', null],
     ['absent', TM('sonnet', { effort: 'medium' }), { model: 'sonnet', reason: 'r' }, 'medium', "T05: model choice without an effort: the fix keeps the task's effort (medium)"],
     ['no answer', TM('sonnet', { effort: 'xhigh' }), null, 'xhigh', null],
     ['task without effort', TM('sonnet'), { model: 'sonnet', effort: 'medium', reason: 'r' }, 'high', "T05: effort medium of the model choice raised to the task's effort (high)"],
@@ -1289,6 +1291,7 @@ await test('M7: effort of a fix (0.25.0) — the model choice\'s, raised to the 
     assert.deepEqual([res.status, res.tasks[0].attempts], ['finished', 2], name)
     assert.equal(byLabel(calls, 'T05 · worker')[0].opts.effort, task.effort || 'high', name + ': effort of the worker')
     assert.equal(byLabel(calls, 'T05 · fix 1')[0].opts.effort, e, name + ': effort of the fix')
+    if (name === 'invalid model, valid effort') assert.equal(byLabel(calls, 'T05 · fix 1')[0].opts.model, 'sonnet', name + ': the fix follows the escalation ladder')
     assert.ok(logs.some(l => l.startsWith('T05: fix 1 on ') && l.includes(`, effort ${e}: `)), name + ': the log line of the fix: ' + logs.join(' | '))
     assert.deepEqual(logs.filter(l => EFFORT_LOG.test(l)), line ? [line] : [], name + ': ' + logs.join(' | '))
     // The effort of a fix goes neither into the JSON of its step nor into progress

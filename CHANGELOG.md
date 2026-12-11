@@ -2,6 +2,17 @@
 
 Jusqu'à la 0.5, chaque version vient du pilote SPACE-Platform (plan `acces-par-metier`, 15 tâches, 4 phases). La 0.6.0 change l'empaquetage ; les suivantes viennent du premier projet mené avec le plugin (plan `mr-review-recall`).
 
+## 0.25.1 — 2026-12-11: the tickets after 0.25.0
+
+`progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.25.1 changes no behavior (only a comment of `plan-lint`, `docs/reference.md` and the tests), so going back to 0.25.0 is supported. See [`docs/upgrading.md`](docs/upgrading.md).
+
+- Tests. Scenario M7 covers a model choice with an invalid model and a valid effort: the fix follows the escalation ladder and keeps the effort returned. A mutation that dropped that effort whenever the model was invalid survived every test.
+- Texts corrected against the code and the Claude Code docs. The header of `plan-lint.mjs` lists the checks of the effort: an unknown effort is an error, `max` on a remaining task a warning. `docs/reference.md` says that `maxEffortLevel` caps the effort from any settings file, not only from managed settings, the lowest one applying, and calls the organization's cap an effort limit, as Claude Code does.
+
+Fixes #38.
+Fixes #39.
+Fixes #40.
+
 ## 0.25.0 — 2026-12-10: the effort of every agent is set at its call, and plan-lint checks the effort of a task
 
 `progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.25.0 changes one script (`plan-lint` now refuses an unknown `effort`, so a plan that carries one must be fixed), the workflow, the agents and the skills `prepare`, `run` and `ready`. Going back to 0.24.0 is supported. See [`docs/upgrading.md`](docs/upgrading.md).
