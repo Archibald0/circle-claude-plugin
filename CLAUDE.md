@@ -12,7 +12,7 @@ Repository of the `circle` marketplace and of the `orchestre` plugin (`plugins/o
 ## Pins
 
 - `tests/commands.test.mjs` pins literal sentences of the skills, the agents, `skills/prepare/format.md`, the docs, the README and the CHANGELOG. When you change a sentence it cites, change its assertion in the same commit.
-- The README line on `docs/upgrading.md` ("0.11 to <version>.") and the counts of the tests in `docs/reference.md` follow each version.
+- The README line on `docs/upgrading.md` ("0.11 to <version>.", pinned as a literal in `tests/commands.test.mjs`) and the counts of the tests in `docs/reference.md` follow each version.
 - `planDigest` is written twice, in `scripts/plan-lint.mjs` and in `workflows/run-phase.js`: change both.
 
 ## Texts

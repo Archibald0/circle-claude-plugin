@@ -13,7 +13,8 @@
 // when an open one that blocks a task has none.
 // Warnings (block nothing): compound verification or setup commands, which an agent isolated in a worktree would be refused
 // by Claude Code's isolation guard; shared setup resource that no task declares; remaining task without model or
-// model_reason. A model outside MODELS is an error; the choice itself is never judged.
+// model_reason. A model outside MODELS is an error; the choice itself is never judged. An effort outside EFFORTS is an
+// error, and `max` on a remaining task a warning (0.25.0).
 // Fable: orchestre.config.json says whether the user allows it ("fable": true or false, asked by /orchestre:prepare).
 // A remaining task on fable, or an escalation that contains it: error with fable: false, warning without the setting.
 // orchestre.config.json (optional): setup, a list of commands; shared_setup, { resource: [commands] }; language, the language

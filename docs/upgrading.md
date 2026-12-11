@@ -2,6 +2,13 @@
 
 Update the plugin between two runs, never during one: `/plugin marketplace update circle`, then `/reload-plugins` ([Update](reference.md#update)). Version history: [`CHANGELOG.md`](../CHANGELOG.md). Back to the [README](../README.md).
 
+## From 0.25.0 to 0.25.1
+
+`progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.25.1 changes no behavior (only a comment of `plan-lint`, `docs/reference.md` and the tests), so going back to 0.25.0 is supported. Update between two runs, never during one, then `/reload-plugins`, or a new session.
+
+1. Nothing to migrate or to add.
+2. A `maxEffortLevel` in any of your settings files, not only in managed settings, caps the effort of the agents: the lowest one applies.
+
 ## From 0.24.0 to 0.25.0
 
 `progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.25.0 changes one script (`plan-lint`), the workflow, the agents and the skills `prepare`, `run` and `ready`, so going back to 0.24.0 is supported. Update between two runs, never during one, then `/reload-plugins`, or a new session.
