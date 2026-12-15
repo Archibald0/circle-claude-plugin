@@ -735,9 +735,15 @@ const WHERE = {
 //   prerequisite that holds back no task left ........................ before the next (first) run, rank 98
 //   review of a task of phase k ..................................... after phase k, rank k
 //   auto-decision of a task of phase k ............................... before phase k + 1, rank k + 0.5
+//   auto-decision of a task of phase k, once phase k + 1 has started .. overdue, rank 0.1 (1.0.0, D1)
 //   auto-decision of the last phase; review or auto-decision of the
 //   source plan, or of a plan all merged ............................. before the PR, rank 99
-// Only `now` items count in the title, the header badge and the banner: `at run stop` ones wait for the run to stop.
+// Only `now` items count in the title, the header badge and the banner: `at run stop` and `overdue` ones do not. `overdue`
+// says that the moment to reverse an auto-decision before the next phase builds on it is past: the next phase has started,
+// or is finished. "Started" is read from progress.json alone (`phaseStarted`): a run began on that phase or a later one, or a
+// task of that phase or a later one left `todo` (merged, blocked, failed, needs-human) or has a step noted (it is running); a
+// cancelled task, or one still `todo` or `added`, does not start anything. Its rank, 0.1, puts it under the line `── later`
+// at the head of the group: before `at run stop` (0.2) and everything dated.
 /** @typedef {{ moment: string, rank: number }} Moment */
 /** @type {Moment} */
 const NOW = { moment: 'now', rank: 0 }
@@ -746,6 +752,8 @@ const AT_RUN_STOP = { moment: 'at run stop', rank: 0.2 }
 /** @type {Moment} */
 const BEFORE_THE_PR = { moment: 'before the PR', rank: 99 }
 const IDLE_RANK = 98
+/** @type {Moment} */
+const OVERDUE = { moment: 'overdue', rank: 0.1 }
 /** @param {number} k @returns {Moment} */
 const afterPhase = k => ({ moment: `after phase ${k}`, rank: k })
 /** @param {number} k @returns {Moment} */
@@ -864,6 +872,12 @@ export function waitingBehind(inst, blocks) {
   return `${phases.length > 1 ? 'phases' : 'phase'} ${names} (${plural(behind.length, 'task')}) ${phases.length > 1 ? 'wait' : 'waits'} behind it`
 }
 
+/**
+ * Phase `k`, or a later one, has started: a run began on it, or a task of it left `todo` (it merged, blocked, failed, waits for a
+ * human) or runs (a step is noted). Read from progress.json alone; a cancelled task never counts. @param {Snapshot} inst @param {number} k
+ */
+const phaseStarted = (inst, k) => inst.runs.some(r => r.phase >= k) || inst.tasks.some(t => t.phase >= k && t.status !== 'cancelled' && (t.step != null || (t.status !== 'todo' && t.status !== 'added')))
+
 // What a prerequisite is, in the title of its detail card
 const PREREQUISITE_KINDS = /** @type {Record<string, string>} */ ({ decision: 'decision to take', manual: 'manual action', environment: 'environment to set up' })
 
@@ -942,9 +956,9 @@ export function yourTurnItems(inst, now) {
   }
   for (const d of inst.decisions) {
     const original = `${d.title}: ${d.option}${d.description ? ` (${d.description})` : ''}`, shown = d.label ?? original
-    // To reverse it, before the next phase builds on it; in the last phase, before the PR
+    // To reverse it, before the next phase builds on it; once that phase has started, overdue; in the last phase, before the PR
     const phase = phaseOf(d.task)
-    const at = s.allMerged || phase == null || phase >= s.maxPhase ? BEFORE_THE_PR : beforePhase(phase + 1)
+    const at = s.allMerged || phase == null || phase >= s.maxPhase ? BEFORE_THE_PR : phaseStarted(inst, phase + 1) ? OVERDUE : beforePhase(phase + 1)
     items.push({ key: '', group: 'decision', ack: done('decision', d.task, d.title), toTicket: done('decision', d.task, d.title, true), ref: { kind: 'decision', task: d.task, text: d.title, shown, original, edited: d.label != null }, task: d.task, g: { t: '⇒', c: 'merged' }, text: `${d.task} · ${shown}`, prompt: `Go over the auto-decision for ${d.task} with me${THEN_CLOSE}: "${d.title}", option ${d.option}${d.description ? ` (${d.description})` : ''}.`, help: 'go over', kind: 'auto-decision', what: shown, ...at, where: WHERE.autoDecision })
   }
   // The key: the group and the text; the same text twice gets its rank
@@ -1011,6 +1025,32 @@ export const PAGE_SIZE = 9
 export const pageOf = (count, page) => Math.max(0, Math.min(Math.floor(page) || 0, Math.ceil(count / PAGE_SIZE) - 1))
 
 /**
+ * The lines of "Your turn" as the card shows them (1.0.0, Q4): from two open auto-decisions on, they are folded into one line
+ * that comes last, after the points to settle and the reviews, unless the list is unfolded ([ Show the N ]). `rows` are the
+ * items that keep their own line, `decisions` every open auto-decision, `fold` whether they are folded. The pages and the keys
+ * 1 to 9 count `rows` and that line, so they bear on what is shown, folded or not.
+ * @param {YourTurnItem[]} items @param {boolean} [unfolded]
+ * @returns {{ rows: YourTurnItem[], decisions: YourTurnItem[], fold: boolean, count: number }}
+ */
+export function yourTurnRows(items, unfolded = false) {
+  const decisions = items.filter(it => it.group === 'decision')
+  const fold = !unfolded && decisions.length >= 2
+  const rows = fold ? items.filter(it => it.group !== 'decision') : items
+  return { rows, decisions, fold, count: rows.length + (fold ? 1 : 0) }
+}
+
+/**
+ * The right-hand label of the folded line: how many auto-decisions are `overdue`, then the others by moment ("10 before the
+ * PR"), or "N later" when they have several moments. @param {YourTurnItem[]} decisions
+ */
+function foldedMoment(decisions) {
+  const overdue = decisions.filter(it => it.moment === OVERDUE.moment).length
+  const others = decisions.filter(it => it.moment !== OVERDUE.moment)
+  const moments = [...new Set(others.map(it => it.moment))]
+  return [overdue ? `${overdue} overdue` : '', others.length ? `${others.length} ${moments.length === 1 ? moments[0] : 'later'}` : ''].filter(Boolean).join(' · ')
+}
+
+/**
  * Under an issue that holds tasks (0.21.0), in grey like the blocker: "     holds AH04 · starts without it in 14:47" (the time in
  * warning, from `until`, 0:00 at the least) while the run goes on; "     AH04 started without it: its amendment may come too
  * late" for the tasks that left without its ruling. @param {Snapshot} inst @param {number} now @param {IssueView} p @param {number} inner @returns {Line[]}
@@ -1040,18 +1080,24 @@ function heldLines(inst, now, p, inner) {
  * the detail card). The selected line has ▸ and its text in bold. Under the lines, the page and its button, then the last
  * action of the pane and its Undo button. null if there is nothing, neither item nor last action.
  * @param {Snapshot} inst @param {number} now @param {number} columns @param {string | null} [selected]
- * @param {{ page?: number, last?: LastAction | null }} [o]
+ * 1.0.0 (Q4): from two open auto-decisions on they share one line, the last, with its three buttons under it, unless `unfolded`
+ * (then [ Fold ] goes back); see yourTurnRows.
+ * @param {{ page?: number, last?: LastAction | null, unfolded?: boolean }} [o]
  * @returns {(Card & { urgent: number }) | null}
  */
-export function yourTurnCard(inst, now, columns, selected = null, { page = 0, last = null } = {}) {
+export function yourTurnCard(inst, now, columns, selected = null, { page = 0, last = null, unfolded = false } = {}) {
   const { items, urgent, settle } = yourTurnItems(inst, now)
   const shownLast = lastLine(inst, last)
   if (!items.length && !shownLast) return null
   const inner = columns - 4
-  const p = pageOf(items.length, page), pages = Math.max(1, Math.ceil(items.length / PAGE_SIZE))
+  const { rows, decisions, fold, count } = yourTurnRows(items, unfolded)
+  const p = pageOf(count, page), pages = Math.max(1, Math.ceil(count / PAGE_SIZE))
   /** @type {Line[]} */
   const lines = []
-  const shownItems = items.slice(p * PAGE_SIZE, (p + 1) * PAGE_SIZE)
+  const shownItems = rows.slice(p * PAGE_SIZE, (p + 1) * PAGE_SIZE)
+  // The folded line takes the place after the last row, so it is on the page where the rows end
+  const foldShown = fold && rows.length >= p * PAGE_SIZE && rows.length < (p + 1) * PAGE_SIZE
+  const foldMoment = foldShown ? foldedMoment(decisions) : ''
   // The labels are aligned on the right edge; the text of a line is cut to leave them their room (0.19.0)
   const labelRoom = Math.max(0, ...shownItems.map(it => [...it.moment].length))
   let later = false
@@ -1066,34 +1112,63 @@ export function yourTurnCard(inst, now, columns, selected = null, { page = 0, la
     if (it.detail) lines.push([{ t: `     ${cut(it.detail, Math.max(16, inner - 6))}`, d: true }])
     if (it.issue) lines.push(...heldLines(inst, now, it.issue, inner))
   })
+  if (foldShown) {
+    const hotkey = String(rows.length - p * PAGE_SIZE + 1), n = decisions.length
+    if (!later) { later = true; lines.push([{ t: `  ── later ${'─'.repeat(Math.max(3, inner - 11))}`, d: true }]) }
+    // Its label, longer than the others, keeps the right edge without taking room from their text; in a short width the
+    // text drops "to go over" before it is cut
+    const labelLength = [...foldMoment].length, room = Math.max(16, inner - 5 - labelLength - 2)
+    const full = `${n} auto-decisions to go over`, text = [...full].length <= room ? full : cut(`${n} auto-decisions`, room)
+    const gap = ' '.repeat(room - [...text].length + 2)
+    // The key of the line shows the list, as [ Show the N ] does; the three buttons under it, one line each when the width is short
+    lines.push([{ t: '⇒', c: 'merged' }, { t: ' ' }, { t: text, x: { hotkey, prompt: '', help: 'show the auto-decisions', op: 'unfold' } }, { t: gap }, { t: foldMoment, d: true }])
+    const goOver = `Go over the ${n} open auto-decisions with me, then close each one with /orchestre:done once I say it is dealt with:\n${decisions.map((it, k) => `${k + 1}. ${it.task} · ${it.what}`).join('\n')}`
+    lines.push(...buttonLines([
+      { t: bracketed('Go over with Claude'), x: { hotkey: null, prompt: goOver, help: 'go over the auto-decisions', op: 'goOver', bracket: true } },
+      { t: bracketed(ALL_DONE_LABEL), x: { hotkey: null, prompt: '', help: `mark the ${n} auto-decisions done`, op: 'doneAll', refs: decisions.flatMap(it => (it.ref ? [it.ref] : [])), bracket: true } },
+      { t: bracketed(`Show the ${n}`), x: { hotkey: null, prompt: '', help: 'show the auto-decisions', op: 'unfold', bracket: true } },
+    ], Math.max(16, inner - 5)).map(l => [{ t: '     ' }, ...l]))
+  }
+  // [ Fold ]: back to the one line, while the list is shown whole
+  if (unfolded && decisions.length >= 2) lines.push([{ t: '  ' }, { t: bracketed('Fold'), x: { hotkey: null, prompt: '', help: 'fold the auto-decisions', op: 'fold', bracket: true } }])
   // From two open issues with a recommended option the pane can record (0.21.0): all of them in one write, before the page line
   const recommended = acceptable(inst)
   if (recommended.length >= 2) lines.push([{ t: '  ' }, { t: bracketed(`Accept the ${recommended.length} recommended`), x: { hotkey: null, prompt: '', help: 'accept the recommended options', op: 'acceptAll', rulings: recommended, bracket: true } }])
   if (pages > 1) {
-    const rest = items.length - (p + 1) * PAGE_SIZE
+    const rest = count - (p + 1) * PAGE_SIZE
     lines.push([{ t: `  page ${p + 1}/${pages}  `, d: true }, { t: bracketed(rest > 0 ? `Next ${Math.min(rest, PAGE_SIZE)} ›` : `‹ First ${PAGE_SIZE}`), x: { hotkey: null, prompt: '', help: 'other page', op: 'page', page: rest > 0 ? p + 1 : 0, bracket: true } }])
   }
   if (shownLast) lines.push([{ t: '  last: ', d: true }, { t: cut(shownLast.text, Math.max(12, inner - 20)), c: last?.kind === 'ticket' ? 'suggestion' : last?.kind === 'edit' ? undefined : 'success' }, ...(shownLast.undo ? [{ t: '  ' }, { t: bracketed(UNDO_LABEL), x: { hotkey: null, prompt: '', help: 'undo', op: /** @type {const} */ ('undo'), bracket: /** @type {const} */ (true) } }] : [])])
   const tickets = (inst.closed ?? []).filter(c => c.as === 'ticket').length, reviews = distinctReviews(inst.reviews).length
-  const count = [
+  const counters = [
     urgent ? `${urgent} now` : '',
     settle ? `${settle} to settle` : '',
     reviews ? plural(reviews, 'review') : '',
     inst.decisions.length ? plural(inst.decisions.length, 'auto-decision') : '',
     tickets ? `${tickets} moved to tickets` : '',
-  ].filter(Boolean).join(' · ')
+  ].filter(Boolean)
+  // 1.0.0: the title stands alone on the first line and the counters under it, in the order of the sort, never cut: a side
+  // pane (about 58 columns) cut them to "…3 to settle · 2 reviews · 12 auto-deci…". A long list goes on to a second line
+  /** @type {Line[]} */
+  const head = []
+  let row = ''
+  for (const c of counters) {
+    const next = row ? `${row} · ${c}` : c
+    if (row && [...next].length > inner - 2) { head.push([{ t: `  ${row}`, d: true }]); row = c } else row = next
+  }
+  if (row) head.push([{ t: `  ${row}`, d: true }])
   return {
     id: 'yourTurn', color: !items.length ? 'success' : urgent ? 'warning' : 'subtle', urgent,
     title: [!items.length ? { t: '✓ Nothing left to review', c: 'success', b: true } : urgent ? { t: '⚠ Your turn', c: 'warning', b: true } : { t: '✓ Nothing waits for you now', c: 'success', b: true }],
-    meta: [{ t: count, d: true }],
-    lines,
+    meta: [],
+    lines: [...head, ...lines],
   }
 }
 
 // The button that closes the detail card (key x), on its top line
 export const CLOSE_LABEL = '✕ Close'
 // The buttons of the pane (0.16.0): drawn in brackets by Claude Code, "[ ✓ Done ]", without a key
-export const DONE_LABEL = '✓ Done', TICKET_LABEL = '→ Ticket', EDIT_LABEL = '✎ Edit text', SAVE_LABEL = 'Save', CANCEL_LABEL = 'Cancel', UNDO_LABEL = 'Undo'
+export const DONE_LABEL = '✓ Done', ALL_DONE_LABEL = '✓ All done', TICKET_LABEL = '→ Ticket', EDIT_LABEL = '✎ Edit text', SAVE_LABEL = 'Save', CANCEL_LABEL = 'Cancel', UNDO_LABEL = 'Undo'
 // The plan closed by the pilot (0.16.1)
 export const CLOSE_PLAN_LABEL = 'Close the plan', REOPEN_LABEL = 'Reopen'
 // Answering an issue, and a manual action done (0.21.0)
@@ -1101,6 +1176,8 @@ export const OTHER_LABEL = 'Other…', ASK_LABEL = 'Ask Claude', LATER_LABEL = '
 // The room of the labels of the detail card ("when     ", "where    "), as in the run card; the indent of what goes under
 // its text (blocker, steps, check, command)
 const FIELD = 9, INDENT = '  '
+// The text of the compact detail card (1.0.0): 3 lines at most, then [ more ]
+const MAX_TEXT_LINES = 3
 // What the first button of the detail card says: the action of the item, with a capital
 const capital = /** @param {string} s */ s => s.charAt(0).toUpperCase() + s.slice(1)
 /** The label of a button as Claude Code draws it in the terminal: "[ label ]". @param {string} label */
@@ -1114,16 +1191,19 @@ export const bracketed = label => `[ ${label} ]`
  * the prompt; for a review or an auto-decision, Done, Ticket and Edit text, which apply at once; and a one-line note.
  * While the text is edited, a field and Save, Cancel. null if nothing is selected or if the item is gone (settled, merged).
  * @param {Snapshot} inst @param {number} now @param {number} columns @param {string | null} selected
- * @param {{ page?: number, editing?: boolean, draft?: string | null }} [o] draft: the text typed in the field so far
+ * @param {{ page?: number, editing?: boolean, draft?: string | null, unfolded?: boolean, expanded?: boolean, helpSeen?: boolean }} [o] draft: the text typed in the field so far;
+ * unfolded: the auto-decisions have their own lines (an item folded away has no key); 1.0.0: expanded: the whole card, otherwise it is
+ * compact (when and where on one line, the text bounded to 3 lines and [ more ], the buttons on one line); helpSeen: a button of the
+ * card was used once, the help note no longer shows
  * @returns {Card | null}
  */
-export function detailCard(inst, now, columns, selected, { page = 0, editing = false, draft = null } = {}) {
+export function detailCard(inst, now, columns, selected, { page = 0, editing = false, draft = null, unfolded = false, expanded = false, helpSeen = false } = {}) {
   if (!selected) return null
   const { items } = yourTurnItems(inst, now)
-  const i = items.findIndex(it => it.key === selected)
-  if (i < 0) return null
-  const it = items[i], p = pageOf(items.length, page)
-  const hotkey = Math.floor(i / PAGE_SIZE) === p ? String(i - p * PAGE_SIZE + 1) : null
+  const it = items.find(x => x.key === selected)
+  if (!it) return null
+  const { rows, count } = yourTurnRows(items, unfolded), i = rows.indexOf(it), p = pageOf(count, page)
+  const hotkey = i >= 0 && Math.floor(i / PAGE_SIZE) === p ? String(i - p * PAGE_SIZE + 1) : null
   // Border and padding take 4 columns, as for the other cards
   const inner = Math.max(24, columns - 4)
   /** @param {string} s @returns {Line[]} */
@@ -1144,21 +1224,44 @@ export function detailCard(inst, now, columns, selected, { page = 0, editing = f
     // When and where first, in the color of what waits for you, a blank line between them and before the rule (0.17.0)
     /** @param {string} label @param {string} value @returns {Line[]} */
     const band = (label, value) => wrap(value, inner - FIELD).map((t, j) => [{ t: (j ? '' : label).padEnd(FIELD), c: 'suggestion', b: true }, { t, c: 'suggestion' }])
-    lines.push(...band('when', it.when), [], ...band('where', it.where), [], [{ t: '─'.repeat(inner), d: true }])
+    // 1.0.0: an issue keeps its card whole; any other item is compact until [ more ]
+    const compact = !issue && !expanded
+    if (compact) lines.push([{ t: cut(`${it.when} · ${it.where}`, inner), c: 'suggestion' }])
+    else lines.push(...band('when', it.when), [], ...band('where', it.where), [], [{ t: '─'.repeat(inner), d: true }])
     // What it is: in bold when it holds on two lines, a long review stays in normal weight
     const what = wrap(it.what, inner)
-    lines.push(...what.map(t => [{ t, ...(what.length <= 2 ? { b: true } : {}) }]))
+    /** What is under the text: the original, the blocker, what it holds back, the steps and the check of a prerequisite. @type {Line[]} */
+    const extra = []
     /** Dim, under the text: two spaces, then the words wrapped below them. @param {string} s @returns {Line[]} */
     const under = s => wrap(s, inner - INDENT.length).map(t => [{ t: INDENT + t, d: true }])
-    if (ref?.edited) lines.push(...under(`original: ${ref.original}`))
-    if (it.detail) lines.push(...under(`blocker: ${it.detail}`))
-    if (it.blocks?.length) { const behind = waitingBehind(inst, it.blocks); lines.push(...under(`blocks ${it.blocks.join(', ')}${behind ? `; ${behind}` : ''}`)) }
+    if (ref?.edited) extra.push(...under(`original: ${ref.original}`))
+    if (it.detail) extra.push(...under(`blocker: ${it.detail}`))
+    if (it.blocks?.length) { const behind = waitingBehind(inst, it.blocks); extra.push(...under(`blocks ${it.blocks.join(', ')}${behind ? `; ${behind}` : ''}`)) }
     // The steps of a prerequisite, numbered, the words of a step wrapped under its first word
     for (const [i, step] of (it.how ?? []).entries()) {
       const mark = `${INDENT}${i + 1}. `
-      lines.push(...wrap(step, inner - mark.length).map((t, j) => [{ t: j ? ' '.repeat(mark.length) : mark, d: true }, { t }]))
+      extra.push(...wrap(step, inner - mark.length).map((t, j) => [{ t: j ? ' '.repeat(mark.length) : mark, d: true }, { t }]))
     }
-    if (it.check) { const label = `${INDENT}check  `; lines.push(...wrap(it.check, inner - label.length).map((t, j) => [{ t: j ? ' '.repeat(label.length) : label, d: true }, { t, d: true }])) }
+    if (it.check) { const label = `${INDENT}check  `; extra.push(...wrap(it.check, inner - label.length).map((t, j) => [{ t: j ? ' '.repeat(label.length) : label, d: true }, { t, d: true }])) }
+    // The command the first button prepares, only when it is a command: a review's would repeat its text
+    const command = !issue && it.prompt.startsWith('/') ? wrap(it.prompt, inner - INDENT.length - 2).map((t, j) => [{ t: j ? `${INDENT}  ` : `${INDENT}› `, d: true }, { t, d: true }]) : []
+    // The command alone does not call for [ more ]: it only repeats the label of the first button
+    const MORE = bracketed('more'), moreRoom = inner - [...MORE].length - 1
+    const hidden = what.length > MAX_TEXT_LINES || extra.length > 0
+    if (compact) {
+      // The text bounded to 3 lines by the view model, [ more ] at the end of the last one; nothing hides, no button
+      const shown = what.slice(0, MAX_TEXT_LINES).map(t => [{ t, ...(what.length <= 2 ? { b: true } : {}) }])
+      if (hidden) {
+        const last = what.length > MAX_TEXT_LINES ? what.slice(MAX_TEXT_LINES - 1).join(' ') : what[what.length - 1] ?? ''
+        const room = [...last].length > moreRoom || what.length > MAX_TEXT_LINES
+        const tail = { t: room ? cut(last, moreRoom) : last, ...(what.length <= 2 ? { b: true } : {}) }
+        shown[shown.length - 1] = [tail, { t: ' ' }, { t: MORE, c: 'suggestion', x: { hotkey: null, prompt: '', help: 'show the whole card', key: it.key, op: 'more', bracket: true } }]
+      }
+      lines.push(...shown)
+    } else {
+      lines.push(...what.map(t => [{ t, ...(what.length <= 2 ? { b: true } : {}) }]))
+      lines.push(...extra)
+    }
     if (issue) {
       // An issue (0.21.0): what its recommended option does, in grey; its options, the recommended one marked; an option that
       // rule refuses (dry run, inherited from /3, no entry in ISSUES.json) in grey, its reason under it, without a button
@@ -1182,9 +1285,7 @@ export function detailCard(inst, now, columns, selected, { page = 0, editing = f
       lines.push(...buttonLines(buttons, inner))
       lines.push(...note(`${ok.length ? ok.map(o => o.id).join(', ') : OTHER_LABEL}: recorded at once, applied before the next task starts. Ask Claude: fills the prompt.`))
     } else {
-      // The text the first button prepares, only when it is a command: a review's would repeat its text
-      if (it.prompt.startsWith('/')) lines.push(...wrap(it.prompt, inner - INDENT.length - 2).map((t, j) => [{ t: j ? `${INDENT}  ` : `${INDENT}› `, d: true }, { t, d: true }]))
-      lines.push([])
+      if (!compact) lines.push(...command, [])
       const ask = ref ? (ref.kind === 'review' ? 'Review with Claude' : 'Go over with Claude') : capital(it.help)
       /** @type {Line} */
       const buttons = [{ t: bracketed(ask), c: 'claude', x: { hotkey: null, prompt: it.prompt, help: it.help, key: it.key, bracket: true } }]
@@ -1196,8 +1297,12 @@ export function detailCard(inst, now, columns, selected, { page = 0, editing = f
       // A manual action or an environment, not noted done yet (0.21.0): did records it, apply writes PREREQUISITES.md
       const did = it.did && !(inst.pendingDone ?? []).some(x => x.prerequisite === it.task)
       if (did) buttons.push({ t: bracketed(DID_LABEL), c: 'success', x: { hotkey: null, prompt: '', help: 'note it done', key: it.key, op: 'did', prerequisite: it.task, bracket: true } })
-      lines.push(...buttonLines(buttons, inner))
-      lines.push(...note(ref ? 'First button: fills the prompt, sends nothing. Others: apply at once.' : did ? 'First button: fills the prompt, sends nothing. I did it: recorded at once, PREREQUISITES.md at the next apply.' : 'The button fills the prompt; nothing is sent.'))
+      if (expanded && hidden) buttons.push({ t: bracketed('less'), c: 'suggestion', x: { hotkey: null, prompt: '', help: 'fold the card', key: it.key, op: 'less', bracket: true } })
+      let rows = buttonLines(buttons, inner)
+      // Compact: the buttons on one line, the first one shortened when the width needs it
+      if (compact && rows.length > 1) { buttons[0] = { ...buttons[0], t: bracketed(ref?.kind === 'review' ? 'Review' : 'Go over') }; rows = buttonLines(buttons, inner) }
+      lines.push(...rows)
+      if (!helpSeen) lines.push(...note(ref ? 'First button: fills the prompt, sends nothing. Others: apply at once.' : did ? 'First button: fills the prompt, sends nothing. I did it: recorded at once, PREREQUISITES.md at the next apply.' : 'The button fills the prompt; nothing is sent.'))
     }
   }
   return {
@@ -1251,6 +1356,31 @@ export function wrap(s, n) {
   return out.length ? out : ['']
 }
 
+const NATURES = ['code', 'test', 'text', 'report', 'other']
+/**
+ * The summary of a finished plan (1.0.0), in place of the lines of a run: cumulated time of the runs, phases, extra attempts per
+ * task, rejections by nature (the gaps that start with [code], [test], [text], [report] or [other]; no line if none does).
+ * @param {Snapshot} inst @param {ReturnType<typeof summarize>} s @param {number} inner @returns {Line[]}
+ */
+function summaryLines(inst, s, inner) {
+  const active = inst.tasks.filter(t => t.status !== 'cancelled')
+  const timed = inst.runs.filter(r => r.start != null && r.end != null)
+  const ms = timed.reduce((k, r) => k + Math.max(0, /** @type {number} */ (r.end) - /** @type {number} */ (r.start)), 0)
+  const parallel = Math.max(0, ...inst.runs.map(r => r.parallelism || 0))
+  const retries = active.filter(t => t.attempts > 1).sort((a, b) => b.attempts - a.attempts).map(t => ({ id: t.id, attempts: t.attempts }))
+  const extra = retries.reduce((k, t) => k + t.attempts - 1, 0)
+  /** @type {Record<string, number>} */
+  const natures = {}
+  for (const t of inst.tasks) for (const r of t.rejections) for (const g of r.gaps) { const m = g.match(/^\[(code|test|text|report|other)\]/); if (m) natures[m[1]] = (natures[m[1]] ?? 0) + 1 }
+  /** @type {Line[]} */
+  const lines = [[{ t: 'time     ', d: true }, { t: `${duration(ms)} of runs` }, { t: ` · ${plural(s.phases.length, 'phase')}`, d: true }, ...(parallel ? [{ t: ` · ${parallel} in parallel`, d: true }] : [])]]
+  const list = retries.length ? retriesText(retries, Math.max(8, inner - 20), retries.length) : ''
+  lines.push([{ t: 'attempts ', d: true }, ...(retries.length ? [{ t: `${extra} more` }, ...(list ? [{ t: ` · ${list}`, d: true }] : [])] : [{ t: 'none more' }])])
+  const rejected = NATURES.filter(k => natures[k])
+  if (rejected.length) lines.push([{ t: 'rejected ', d: true }, { t: rejected.map(k => `[${k}] ${natures[k]}`).join(' · ') }])
+  return lines
+}
+
 /**
  * The last run: phases as a timeline, bar by status with its counts, duration, time per step, and what comes next when it
  * is finished (resume, or the PR draft when the plan is finished).
@@ -1271,26 +1401,28 @@ export function runCard(inst, now, columns, animated) {
   // The time of the run; the parallelism goes first when the card lacks room (0.13.1)
   /** @param {boolean} parallel @returns {Line} */
   const timeLine = parallel => [{ t: 'time    ', d: true }, { t: duration(s.duration) }, ...(parallel && r.parallelism ? [{ t: ` · ${r.parallelism} in parallel`, d: true }] : []), ...(retries ? [{ t: ' · ', d: true }, { t: `${retries} more ${retries > 1 ? 'attempts' : 'attempt'}` }] : []), ...(autoCount ? [{ t: ' · ', d: true }, { t: plural(autoCount, 'auto-decision') }] : [])]
+  // A finished plan (1.0.0): the summary, in place of the lines of the run
+  const finished = s.allMerged && !runLive
   /** @type {Line[]} */
-  const lines = [
+  const lines = finished ? summaryLines(inst, s, inner) : [
     [{ t: 'phases  ', d: true }, ...phaseTimeline(s.phases, cur, Math.max(8, Math.min(40, inner - 24))), ...(s.phases.length <= 10 ? [{ t: `   phase ${cur}/${s.maxPhase}`, d: true }] : [])],
     [{ t: 'tasks   ', d: true }, ...classBar(activeTasks, classOf, Math.max(8, Math.min(30, inner - 36)), now, animated), { t: `  ${s.done}/${s.total}`, b: true },
       ...n.flatMap((k, i) => (k ? [{ t: '   ■', c: /** @type {typeof CLASSES[number]} */ (CLASSES[i]).c }, { t: ` ${k}` }] : []))],
     width(timeLine(true)) <= inner ? timeLine(true) : timeLine(false),
   ]
-  const steps = timePerStep(inst, now)
+  const steps = finished ? [] : timePerStep(inst, now)
   if (steps.length) lines.push(...stepLines(steps.map(([e, ms]) => [{ t: `${SHORT_STEP[e] || e} ${chrono(ms)}`, c: STEP_COLOR[e] || 'subtle' }]), inner - 8).map((l, i) => [{ t: i ? '        ' : 'steps   ', d: true }, ...l]))
-  if (!runLive && r.detail) lines.push([{ t: 'detail  ', d: true }, { t: cut(r.detail, Math.max(16, inner - 10)) }])
+  if (!runLive && !finished && r.detail) lines.push([{ t: 'detail  ', d: true }, { t: cut(r.detail, Math.max(16, inner - 10)) }])
   if (!runLive) {
     // A button, without a key (0.16.0); after it the resume command, dim, cut when the card lacks room: the prompt keeps it
     // whole
-    const resume = `/orchestre:run ${dir} --resume`, room = inner - 8
+    const resume = `/orchestre:run ${dir} --resume`, pad = finished ? 9 : 8, room = inner - pad
     const button = bracketed(s.allMerged ? 'PR draft in the prompt' : 'Resume command in the prompt'), left = room - [...button].length - 2
     // Plan finished, not closed yet: [ Close the plan ] next to the PR draft (0.16.1), over two lines when the card lacks room
     /** @type {Line} */
     const buttons = [{ t: button, x: { hotkey: null, prompt: prText(inst, now), help: 'prepare the PR', bracket: true } }]
     if (inst.planClosed == null) buttons.push({ t: bracketed(CLOSE_PLAN_LABEL), x: { hotkey: null, prompt: '', help: 'close the plan', op: 'closePlan', bracket: true } })
-    if (s.allMerged) buttonLines(buttons, room).forEach((l, i) => lines.push([{ t: i ? '        ' : 'next    ', d: true }, ...l]))
+    if (s.allMerged) buttonLines(buttons, room).forEach((l, i) => lines.push([{ t: i ? ' '.repeat(pad) : 'next'.padEnd(pad), d: true }, ...l]))
     else lines.push([{ t: 'next    ', d: true }, { t: button, x: { hotkey: null, prompt: resume, help: 'resume the run', bracket: true } }, ...(left >= 12 ? [{ t: `  ${cut(resume, left)}`, d: true }] : [])])
   }
   const marker = runLive ? '' : r.status === 'finished' ? '✓ ' : r.status === 'error' ? '✗ ' : '■ '
@@ -1298,8 +1430,8 @@ export function runCard(inst, now, columns, animated) {
   const waiting = rulingWaits(inst, now), stops = runWaits(inst, now).length > 0
   return {
     id: 'run', color,
-    title: [{ t: `${marker}Run ${r.number} · ${phasesLabel(r.phase, cur ?? r.phase)} · ${MODES[r.mode] || r.mode}`, c: color, b: true }],
-    meta: runLive
+    title: [{ t: finished ? `✓ Plan finished · ${s.done}/${s.total} merged · ${plural(inst.runs.length, 'run')}` : `${marker}Run ${r.number} · ${phasesLabel(r.phase, cur ?? r.phase)} · ${MODES[r.mode] || r.mode}`, c: color, b: true }],
+    meta: finished ? [] : runLive
       ? (s.silent ? [{ t: `◌ no news for ${duration(now - /** @type {number} */ (inst.updated))}`, c: 'warning' }] : [...(stops ? [{ t: '‖ run waits for you', c: 'warning', b: true }, { t: '  ' }] : []), ...(waiting.length ? [{ t: `‖ ${waiting.length} ${waiting.length > 1 ? 'wait' : 'waits'} for you`, c: 'warning', b: true }, { t: '  ' }] : []), { t: `◐ ${s.inProgress.length} in progress`, c: 'suggestion' }])
       : [{ t: r.status, c: color, b: true }],
     lines,
@@ -1356,11 +1488,11 @@ export function titleCell(s, n) {
 /**
  * The tasks of a phase that needed retries, "AH02 ×3, AH02B ×2…": three entries at most, fewer when the room lacks, never
  * an entry cut in the middle; empty when not even the first fits.
- * @param {{ id: string, attempts: number }[]} retries @param {number} n
+ * @param {{ id: string, attempts: number }[]} retries @param {number} n @param {number} [max] how many entries at most
  */
-function retriesText(retries, n) {
+function retriesText(retries, n, max = 3) {
   const all = retries.map(r => `${r.id} ×${r.attempts}`)
-  for (let k = Math.min(3, all.length); k > 0; k--) {
+  for (let k = Math.min(max, all.length); k > 0; k--) {
     const s = `${all.slice(0, k).join(', ')}${k < all.length ? '…' : ''}`
     if ([...s].length <= n) return s
   }
@@ -1529,15 +1661,46 @@ function logText(inst, j) {
   const m = j.kind === 'rejection' ? j.text.match(/^(\S+): attempt (\d+) rejected \(([^)]+)\)/) : null
   return (m && challenged(inst, /** @type {string} */ (m[1]), /** @type {string} */ (m[2]), /** @type {string} */ (m[3]))) || j.text
 }
-/** The log in columns: age, colored source, message; the last entries, or all of them with `full`. @param {Snapshot} inst @param {number} now @param {number} columns @param {boolean} full @returns {Card} */
+/**
+ * The log in groups (1.0.0): neighboring `pilot` entries whose text is the same but for the task id are one group (the entry shown is the last, the text has no id); any other entry is a group of one.
+ * @param {Snapshot['log']} js @returns {{ j: Snapshot['log'][number], ids: string[], size: number, text: string }[]}
+ */
+function logGroups(js) {
+  /** @type {{ j: Snapshot['log'][number], ids: string[], size: number, text: string }[]} */
+  const out = []
+  /** @type {string | null} */
+  let key = null
+  for (const j of js) {
+    const id = j.kind === 'pilot' && j.task != null ? j.task : null
+    const k = id == null ? null : j.text.split(id).join('\u0000')
+    const g = out.at(-1)
+    if (k != null && k === key && g) { g.j = j; g.ids.push(/** @type {string} */ (id)); g.size++; continue }
+    key = k
+    out.push({ j, ids: id == null ? [] : [id], size: 1, text: k == null ? j.text : k.replace(/ of \u0000/, '').replace(/\u0000/g, '') })
+  }
+  return out
+}
+/** The ids of a group, "SC01 SC05 SC11 ×2": each once, in order, with its count when it is more than one. @param {string[]} ids */
+function groupIds(ids) {
+  const n = new Map()
+  for (const id of ids) n.set(id, (n.get(id) ?? 0) + 1)
+  return [...n].map(([id, k]) => (k > 1 ? `${id} ×${k}` : id)).join(' ')
+}
+/** The log in columns: age, colored source, message; the last entries, or all of them with `full`; not grouped with `full`. @param {Snapshot} inst @param {number} now @param {number} columns @param {boolean} full @returns {Card} */
 export function logCard(inst, now, columns, full) {
   const inner = columns - 4
-  const js = inst.log.slice(-(full ? LONG_LOG : SHORT_LOG))
-  const lines = js.length
-    ? js.map(j => { const m = mark(j); return [{ t: age(j.at, now).padStart(6), d: true }, { t: '  ' }, { t: column(j.task ?? (j.kind === 'run' || j.kind === 'error' ? 'run' : 'plan'), 6), c: m.c, d: m.d, b: !m.d }, m, { t: ` ${cut(logText(inst, j), Math.max(16, inner - 18))}` }] })
+  const groups = (full ? inst.log.slice(-LONG_LOG).map(j => ({ j, ids: /** @type {string[]} */ ([]), size: 1, text: j.text })) : logGroups(inst.log.slice(-LONG_LOG)).slice(-SHORT_LOG))
+  const shown = groups.reduce((k, g) => k + g.size, 0)
+  const lines = groups.length
+    ? groups.map(g => {
+      const j = g.j, m = mark(j), room = Math.max(16, inner - 18)
+      if (g.size === 1) return [{ t: age(j.at, now).padStart(6), d: true }, { t: '  ' }, { t: column(j.task ?? (j.kind === 'run' || j.kind === 'error' ? 'run' : 'plan'), 6), c: m.c, d: m.d, b: !m.d }, m, { t: ` ${cut(logText(inst, j), room)}` }]
+      // Ids first, so that the cut takes the text
+      return [{ t: age(j.at, now).padStart(6), d: true }, { t: '  ' }, { t: column('plan', 6), c: m.c, d: m.d, b: !m.d }, m, { t: ` ${cut(`${groupIds(g.ids)} · ${g.size}× ${g.text}`, room)}` }]
+    })
     : [[{ t: 'Empty log.', d: true }]]
-  const rest = inst.log.length - js.length
-  return { id: 'log', color: 'subtle', title: [{ t: 'log', b: true }], meta: [{ t: full ? 'l: less' : rest > 0 ? `l: all (${inst.log.length})` : '', d: true }], lines }
+  const rest = inst.log.length - shown
+  return { id: 'log', color: 'subtle', title: [{ t: 'log', b: true }], meta: [{ t: full ? 'l: less' : rest > 0 || groups.some(g => g.size > 1) ? `l: all (${inst.log.length})` : '', d: true }], lines }
 }
 
 /**
@@ -1580,16 +1743,18 @@ export function since(inst, t0, now) {
  * The whole pane: a header (overall state, legend, legend of the demo, what changed since the last visit), then the
  * cards. Below BORDER_COLUMNS columns, the cards lose their border.
  * @param {Snapshot} inst @param {number} now @param {number} columns
- * @param {{ animated?: boolean, fullLog?: boolean, since?: number | null, selected?: string | null, page?: number, editing?: boolean, draft?: string | null, last?: LastAction | null }} [options]
+ * @param {{ animated?: boolean, fullLog?: boolean, since?: number | null, selected?: string | null, page?: number, editing?: boolean, draft?: string | null, last?: LastAction | null, unfolded?: boolean, expanded?: boolean, helpSeen?: boolean, version?: string | null }} [options]
  * page, editing, draft and last: the page of "Your turn", the text of the detail card being edited, what is typed in its
- * field, the last action of the pane (0.16.0)
+ * field, the last action of the pane (0.16.0); unfolded: the auto-decisions have their own lines (1.0.0); expanded, helpSeen: the whole
+ * detail card, no help note in it any more (1.0.0); version: the version of the plugin, after ORCHESTRE in the header (1.0.0), null
+ * when plugin.json cannot be read
  * @returns {{ header: Line[], cards: Card[], borders: boolean, selection: string | null }}
  */
-export function pane(inst, now, columns, { animated = false, fullLog = false, since: t0 = null, selected = null, page = 0, editing = false, draft = null, last = null } = {}) {
+export function pane(inst, now, columns, { animated = false, fullLog = false, since: t0 = null, selected = null, page = 0, editing = false, draft = null, last = null, unfolded = false, expanded = false, helpSeen = false, version = null } = {}) {
   const s = summarize(inst, now), r = inst.run
-  const yourTurn = yourTurnCard(inst, now, columns, selected, { page, last })
+  const yourTurn = yourTurnCard(inst, now, columns, selected, { page, last, unfolded })
   // The detail card of the selected item of "Your turn", right above it (0.14.0); its text being edited (0.16.0)
-  const detail = detailCard(inst, now, columns, selected, { page, editing, draft })
+  const detail = detailCard(inst, now, columns, selected, { page, editing, draft, unfolded, expanded, helpSeen })
   const closed = inst.planClosed != null
   /** @type {Piece} */
   const state = closed ? { t: 'PLAN CLOSED', c: 'success', b: true }
@@ -1604,7 +1769,7 @@ export function pane(inst, now, columns, { animated = false, fullLog = false, si
     : s.inProgress.length ? { t: `◐ ${s.inProgress.length} IN PROGRESS`, c: 'suggestion' } : null
   /** @type {Line[]} */
   const header = [
-    [...(inst.demo ? [{ t: ' DEMO ', c: 'inverseText', f: 'merged', b: true }, { t: ' ' }] : []), { t: 'ORCHESTRE', c: 'claude', b: true }, { t: ' · ', d: true }, { t: cut(inst.plan.toUpperCase(), 30), b: true }, { t: ' · ', d: true }, state, ...(endMark ? [{ t: ' · ', d: true }, endMark] : [])],
+    [...(inst.demo ? [{ t: ' DEMO ', c: 'inverseText', f: 'merged', b: true }, { t: ' ' }] : []), { t: 'ORCHESTRE', c: 'claude', b: true }, ...(version ? [{ t: ` ${version}`, d: true }] : []), { t: ' · ', d: true }, { t: cut(inst.plan.toUpperCase(), 30), b: true }, { t: ' · ', d: true }, state, ...(endMark ? [{ t: ' · ', d: true }, endMark] : [])],
     [{ t: '■', c: 'success' }, { t: ' merged  ', d: true }, { t: '■', c: 'suggestion' }, { t: ' in progress  ', d: true }, { t: '■', c: 'warning' }, { t: ' waits for a human  ', d: true }, { t: '■', c: 'error' }, { t: ' blocked  ', d: true }, { t: '░', c: 'subtle' }, { t: ' to do', d: true }],
   ]
   // The legend of the demo: the frame, then what to try
@@ -1657,11 +1822,11 @@ export function statusLine(inst, now) {
 /** A line as plain text. @param {Line} l */
 export const plainText = l => l.map(m => m.t).join('').replace(/\s+$/, '')
 
-/** The state as text, where nothing is drawn (`/progress text`, pane refused): the banner, then the cards. @param {Snapshot} inst @param {number} now */
-export function stateText(inst, now) {
+/** The state as text, where nothing is drawn (`/progress text`, pane refused): the version, the banner, then the cards. @param {Snapshot} inst @param {number} now @param {string | null} [version] */
+export function stateText(inst, now, version = null) {
   const b = banner(inst, now, 120)
-  const out = [b ? plainText(b) : inst.planClosed != null ? `${inst.plan}: plan closed` : `${inst.plan}: no run noted in progress.json`]
-  for (const c of pane(inst, now, 104).cards) {
+  const out = [...(version ? [`orchestre ${version}`] : []), b ? plainText(b) : inst.planClosed != null ? `${inst.plan}: plan closed` : `${inst.plan}: no run noted in progress.json`]
+  for (const c of pane(inst, now, 104, { version }).cards) {
     out.push('', plainText([...c.title, ...(c.meta.length ? [{ t: '   ' }, ...c.meta] : [])]))
     for (const l of c.lines) out.push(plainText(l))
   }

@@ -384,9 +384,10 @@ try {
     // Task template: keys and body sections
     const task = block('---\nid: T01')
     const keys = [...task.split('---')[1].matchAll(/^([a-z_]+):/gm)].map(m => m[1])
-    assert.deepEqual(sorted(keys), sorted(['id', 'phase', 'effort', 'verification', 'challenge', ...Object.values(LEGACY.taskKeys)]))
+    assert.deepEqual(sorted(keys), sorted(['id', 'phase', 'effort', 'verification', 'challenge', ...Object.values(LEGACY.taskKeys).filter(k => !['context_budget', 'max_turns'].includes(k))]))
+    assert.ok(!/context_budget|max_turns/.test(FORMAT), 'format.md names no budget key that no script reads')
     assert.deepEqual([...task.matchAll(/^## (.+)$/gm)].map(m => m[1]), Object.values(LEGACY.taskSections))
-    assert.match(task, /on the branch task\/T01\./)
+    assert.match(task, /on the branch your instructions give \(task\/T01, or\na resumed branch\)\./)
     // PROGRESS.md: title, columns, legend
     const progress = block('# PROGRESS — <name>')
     const header = progress.split('\n').find(l => l.startsWith('| ID'))
@@ -883,7 +884,19 @@ try {
     both('A held task waits once its dependencies are done and no apply runs; when that apply settled its issue, it starts without a wait.')
     assert.ok(REF.includes('it shows in `rulings_applied`, and the pilot does not have it settled again') && text.run.includes('it shows in `rulings_applied`, and you do not have it settled again'), 'open_issues and rulings_applied')
     // T24-1, T24-3: mode deviation
-    assert.ok(text.run.includes('In mode `deviation`, an issue the run waits for that the user releases with `[ Decide later ]` stops the run as when its deadline passes, because a release is not a ruling (D3).') && REF.includes('In mode `deviation`, an issue the run waits for that you release with `[ Decide later ]` stops the run as when its deadline passes, because a release is not a ruling (D3).'), 'release in mode deviation')
+    assert.ok(text.run.includes('In mode `deviation`, an issue the run waits for that the user releases with `[ Decide later ]` stops the run as when its deadline passes, because a release is not a ruling.') && REF.includes('In mode `deviation`, an issue the run waits for that you release with `[ Decide later ]` stops the run as when its deadline passes, because a release is not a ruling.'), 'release in mode deviation')
+    // V06: mode announced, PROGRESS.md regenerated without a question, template branch
+    assert.ok(text.run.includes('When `orchestre.config.json` gives both `default_mode` (`auto`, `deviation` or `phase`) and `max_parallelism`, ask nothing: announce in one line the mode and the number of simultaneous tasks, say that they come from the configuration and how to change them, and go on.') && text.run.includes('Without these two keys, ask with the question tool for the mode'), 'run: mode announced from the config, question without it')
+    // V07F: one wording for the way to change the announced mode, in the skill, the docs, the README and the CHANGELOG
+    const CHANGE = 'To change them, edit \`default_mode\` and \`max_parallelism\` in \`orchestre.config.json\` and commit the file on the integration branch between two runs, or ask for another mode and the pilot edits and commits it; a run already launched is not interrupted, and the change holds from the next \`/orchestre:run\`.'
+    const CHANGE_DOCS = [['run', text.run], ['reference', REF], ['README', read(join(ROOT, 'README.md'))], ['CHANGELOG', read(join(ROOT, 'CHANGELOG.md'))], ['upgrading', read(join(ROOT, 'docs', 'upgrading.md'))], ['configuration', read(join(ROOT, 'docs', 'configuration.md'))]]
+    for (const [name, body] of CHANGE_DOCS) assert.ok(body.includes(CHANGE), `${name}: the way to change the announced mode`)
+    assert.ok(text.run.includes('Never interrupt a run already launched for this.') && !text.run.includes('the user interrupts, edits') && !REF.includes('(interrupt, edit the two keys'), 'run: no interruption to change the mode')
+    assert.ok(read(join(ROOT, 'docs', 'upgrading.md')).includes('is announced from the first `/orchestre:run` after the update') && read(join(ROOT, 'docs', 'upgrading.md')).includes('To be asked again, leave out one of the two keys'), 'upgrading: the announce holds for a plan that gives both keys')
+    assert.ok(REF.includes('for a review or an auto-decision, at 58 columns it holds in 7 lines at most') && REF.includes('the grouped log, the version in the header, the counters line and `overdue`') && REF.includes('The migration of a real plan of 0.11 has not been seen either.'), 'reference: compact card, not checked on screen')
+    assert.ok(text.run.includes('`git diff --ignore-all-space --quiet -- <plan>/PROGRESS.md`, exit code 0). If so, ask nothing: commit it alone on the integration branch') && text.run.includes('If a cell changes, show the rows that change other than by spaces, then commit it alone after agreement.'), 'run: PROGRESS.md regenerated, both cases')
+    assert.ok(FORMAT.includes('You carry out T01 on the branch your instructions give (task/T01, or\na resumed branch).') && !FORMAT.includes('on the branch task/T01'), 'format: launch prompt names no fixed branch')
+    assert.ok(!text.run.includes('(D3)') && !REF.includes('(D3)'), 'no plan reference (D3) in run or reference')
     assert.ok(text.run.includes('On a stop, `open_issues` can hold an issue already ruled during the run and not applied yet. Before asking the user, read `pending_rulings` in `progress.json`, do not ask again about an issue ruled there, and tell the user that the next run start applies it.'), 'run: a ruled issue on a stop')
     assert.ok(REF.includes('reads `pending_rulings` in `progress.json`, does not ask again about an issue ruled there') && REF.includes('the first issue still waiting becomes `stop_issue` when none is set and the others go to `open_issues`'), 'reference.md: a ruled issue on a stop')
     // T25-1 to T25-4: the pane
@@ -1064,7 +1077,7 @@ try {
     const VMS = read(join(PLUGIN, 'hooks', 'view-model.mjs')), prefix = VMS.match(/const MUTATION_PREFIX = '([^']+)'/)
     assert.ok(prefix && WF.includes('`' + prefix[1] + '${where(m)}'), 'view-model.mjs strips the prefix run-phase.js writes on each challenger gap')
     // #14: README
-    for (const w of ['`[ Other… ]`', '`[ Accept the N recommended ]`', '`[ ✓ I did it ]`', 'withdraws a ruling or a `did`', 'challenge{"challenge<br/>', '**Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`.', 'to 0.25.1.']) assert.ok(README.includes(w), `README.md: ${w}`)
+    for (const w of ['`[ Other… ]`', '`[ Accept the N recommended ]`', '`[ ✓ I did it ]`', 'withdraws a ruling or a `did`', 'challenge{"challenge<br/>', '**Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`.', 'to 0.26.0.']) assert.ok(README.includes(w), `README.md: ${w}`)
     assert.ok(!README.includes('from 0.12 and from 0.11'), 'README.md: no stale upgrading line')
     // #15: the pre-flight and the challenger's worktrees; the downgrade text of 0.22.0 is pinned as that of 0.21.0 is
     assert.ok(REF.includes("the challenger's detached worktrees go with them when the run has no progress, and one that has changes or commits of its own is kept and reported"), 'reference.md: the challenger worktrees at the pre-flight')
@@ -1242,6 +1255,16 @@ try {
     const sec = CL.slice(CL.indexOf('## 0.25.0 '), CL.indexOf('## 0.24.0 '))
     assert.ok(sec.includes('`progress.json` stays `orchestre-progress/4`') && sec.includes('Going back to 0.24.0 is supported') && sec.includes('must be fixed'), 'CHANGELOG.md: the 0.25.0 section')
     assert.ok(sec.includes('the rest of a gap follows the language of the instructions') && sec.includes('the scenario FL5'), 'CHANGELOG.md: the language of a gap and the scenario FL5')
+  })
+
+  test('docs of 0.26.0: the CHANGELOG section, the upgrade section and the pane and run docs say the same', () => {
+    const REF = read(join(ROOT, 'docs', 'reference.md')), UPG = read(join(ROOT, 'docs', 'upgrading.md')), CL = read(join(ROOT, 'CHANGELOG.md'))
+    const sec = CL.slice(CL.indexOf('## 0.26.0 '), CL.indexOf('## 0.25.1 '))
+    assert.ok(sec.includes('`progress.json` stays `orchestre-progress/4`') && sec.includes('`context_budget` or `max_turns` stays valid') && sec.includes('Going back to 0.25.1 is supported'), 'CHANGELOG.md: the 0.26.0 section')
+    assert.ok(UPG.includes('## From 0.25.1 to 0.26.0') && UPG.includes('`orchestre-progress/4`') && UPG.includes('`context_budget` or `max_turns` stays valid') && UPG.includes('going back to 0.25.1 is supported'), 'upgrading.md: the 0.26.0 section')
+    for (const w of ['`overdue`', 'Folded auto-decisions', 'compact Detail card', 'grouped log', 'end-of-plan summary', 'version of the plugin']) assert.ok(sec.toLowerCase().includes(w.toLowerCase()), `CHANGELOG.md: ${w}`)
+    for (const w of ['**`overdue`** (0.26.0)', '**Folded auto-decisions** (0.26.0)', '**The compact Detail card** (0.26.0)', '**The grouped log** (0.26.0)', '**The end-of-plan summary** (0.26.0)', '**The version** (0.26.0)', '**Your turn, title and counters** (0.26.0)', 'an auto-decision `overdue` (0.26.0', 'it asks nothing and announces them in one line']) assert.ok(REF.includes(w), `reference.md: ${w}`)
+    assert.ok(REF.includes('does not keep a run going') && !REF.includes('have not run for real yet'), 'reference.md: the known limits')
   })
 
 

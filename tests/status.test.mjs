@@ -183,7 +183,7 @@ try {
     const lines = ['Now', 'At run stop', 'Later'].filter(l => entries.some(e => e.line === l)).map(l => `**${l}**: ${cap(entries.filter(e => e.line === l).map(say)).join(' · ')}`)
     return lines.length ? lines : ['**Your turn**: nothing for now']
   }
-  // status.mjs on this progress.json, and the mod's reading of it: the same lines; the same again with the file in /4 (0.20.0);
+  // status.mjs on this progress.json, the mod's reading of it, and `progress.mjs status`: the same lines; the same again with the file in /4 (0.20.0);
   // returns them
   const same = (label, raw) => {
     let got = null
@@ -192,6 +192,8 @@ try {
       const r = status(['plans/eq'], eq)
       const lines = r.out.split('\n').filter(l => /^\*\*(Now|At run stop|Later|Your turn)\*\*/.test(l))
       assert.deepEqual(lines, expectedLines(file), `${label}, ${file.format}\n${r.out}`)
+      const viaProgress = spawnSync('node', [join(dirname(STATUS), 'progress.mjs'), 'status', 'plans/eq'], { cwd: eq, encoding: 'utf8' }).stdout.split('\n').filter(l => /^\*\*(Now|At run stop|Later|Your turn)\*\*/.test(l))
+      assert.deepEqual(viaProgress, lines, `${label}, ${file.format}: status.mjs and progress.mjs status`)
       if (got) assert.deepEqual(lines, got, `${label}: /3 and /4 alike`)
       got = lines
     }
@@ -205,8 +207,26 @@ try {
     // Nine groups wait for later: the line keeps five and counts the rest, as every line did before (6 at most)
     assert.deepEqual(got, [
       '**Now**: H1 (manual) blocks T02 · D1 (decision) blocks T02 · T02 waits for a human · T03 failed · 1 issue to settle',
-      '**Later**: 2 reviews after phase 1 · EV1 before phase 2 · D9 before phase 2 · 1 auto-decision before phase 2 · 1 review after phase 2 · +4',
+      '**Later**: 1 auto-decision overdue · 2 reviews after phase 1 · EV1 before phase 2 · D9 before phase 2 · 1 review after phase 2 · +4',
     ])
+  })
+  test('moments: an auto-decision of phase 1 is overdue once phase 3 runs, still "before phase 2" while phase 1 runs, and before the PR in the last phase (1.0.0, D1)', () => {
+    const only = { reviews: [], auto_decisions: [DECISIONS[0]] }
+    // Plan in phase 3: a run of phase 3, a task of phase 3 running
+    let got = same('plan in phase 3', doc({ steps: { T05: 'worker' }, over: { ...only, runs: [run('in-progress', { phase: 3 })] } }))
+    assert.ok(got.at(-1).startsWith('**Later**: 1 auto-decision overdue · '), got.at(-1))
+    assert.ok(!got.join('\n').includes('auto-decision before phase 2'), got.join('\n'))
+    // Phase 2 started through a task that left todo, without a run of that phase
+    got = same('task of phase 2 merged', doc({ statuses: { T03: 'merged' }, over: only }))
+    assert.ok(got.at(-1).startsWith('**Later**: 1 auto-decision overdue'), got.at(-1))
+    // Plan in phase 1: nothing of phase 2 has started (T06, cancelled, never starts anything)
+    got = same('plan in phase 1', doc({ over: { ...only, runs: [run('in-progress')] } }))
+    assert.ok(got.at(-1).includes('1 auto-decision before phase 2') && !got.join('\n').includes('overdue'), got.at(-1))
+    // The last phase, and a plan all merged: before the PR, as before
+    got = same('last phase', doc({ steps: { T05: 'worker' }, over: { reviews: [], auto_decisions: [DECISIONS[1]], runs: [run('in-progress', { phase: 3 })] } }))
+    assert.ok(got.at(-1).includes('1 auto-decision before the PR') && !got.join('\n').includes('overdue'), got.at(-1))
+    got = same('all merged', doc({ statuses: { T02: 'merged', T03: 'merged', T04: 'merged', T05: 'merged' }, over: only }))
+    assert.ok(got.at(-1).includes('1 auto-decision before the PR') && !got.join('\n').includes('overdue'), got.at(-1))
   })
   test('moments during a run: an issue and a decision to take wait for the run to stop; a waiting task without an issue stays now (row 17)', () => {
     const live = { runs: [run('in-progress')] }

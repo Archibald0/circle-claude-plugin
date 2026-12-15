@@ -23,6 +23,8 @@ const progress = (cmd, E) => {
 const rawFile = () => JSON.parse(readFileSync(join(d, 'progress.json'), 'utf8'))
 const readFile = () => M.normalize(rawFile())
 const text = lines => lines.map(M.plainText).join('\n')
+// 1.0.0: the counters of the "Your turn" card are the line under its title (`meta` stays empty); a long list takes two lines
+const counters = card => { if (!card) return ''; const i = card.lines.findIndex(l => l.some(m => m.x) || /^ {2}── later/.test(M.plainText(l))); return card.lines.slice(0, i < 0 ? undefined : i).map(l => M.plainText(l).trim()).join(' | ') }
 const EMPTY_SUMMARY = { open_issues: [], tasks: [], not_started: [], deferred: [], added_tasks: [], rulings_applied: [], auto_decisions: [], discarded_amendments: [], waiting: [], waiting_on_prerequisites: [] }
 const SECRET = { task: 'T02', title: 'Missing secret', context: '', human: true, options: [] }
 let n = 0
@@ -148,7 +150,7 @@ try {
   testCase('"Your turn" card: one line per thing, one action per type; run card, log, state as text and PR draft', () => {
     const yourTurn = M.yourTurnCard(B, tA, 100)
     // D2: during a run, what waits for the session is `at run stop`: nothing is for now, the card stays quiet
-    assert.equal(M.plainText(yourTurn.title), '✓ Nothing waits for you now'); assert.equal(M.plainText(yourTurn.meta), '1 to settle · 3 reviews · 1 auto-decision'); assert.equal(yourTurn.color, 'subtle')
+    assert.equal(M.plainText(yourTurn.title), '✓ Nothing waits for you now'); assert.equal(counters(yourTurn), '1 to settle · 3 reviews · 1 auto-decision'); assert.deepEqual(yourTurn.meta, []); assert.equal(yourTurn.color, 'subtle')
     assert.equal(yourTurn.urgent, 0)
     const tt = text(yourTurn.lines)
     // 0.16.0: a line only selects; what it does is a button of its detail card
@@ -187,7 +189,7 @@ try {
     const pr = M.prText(B, tA)
     assert.match(pr, /^- \[ \] T01: agents\/x\/\.env\.example: add MR_MAX$/m); assert.match(pr, /^- \[ \] T01, Retry threshold: option A, cap at 30 s$/m); assert.match(pr, /Not merged yet: T02 \(waits for a human\)/)
     const state = M.stateText(B, tA)
-    assert.match(state, /^▶ demo {2}◉○/); assert.match(state, /\n✓ Nothing waits for you now {3}1 to settle/); assert.match(state, /\nlog/)
+    assert.match(state, /^▶ demo {2}◉○/); assert.match(state, /\n✓ Nothing waits for you now\n {2}1 to settle/); assert.match(state, /\nlog/)
     const j = M.logCard(B, tA, 100, false)
     assert.equal(j.lines.length, M.SHORT_LOG); assert.match(text(j.lines), /⚑ /); assert.equal(M.plainText(j.meta), `l: all (${B.log.length})`)
     assert.equal(M.logCard(B, tA, 100, true).lines.length, B.log.length)
@@ -301,9 +303,9 @@ try {
     // Plan finished: what comes next is the PR draft; the status line stays as long as there are reviews
     const next = M.runCard(H, tE, 100, false).lines.flat().find(m => m.x)
     assert.deepEqual([next.x.hotkey, next.x.prompt], [null, M.prText(H, tE)])
-    assert.match(text(M.runCard(H, tE, 100, false).lines), /^next {4}\[ PR draft in the prompt \] {2}\[ Close the plan \]$/m)
+    assert.match(text(M.runCard(H, tE, 100, false).lines), /^next {5}\[ PR draft in the prompt \] {2}\[ Close the plan \]$/m)
     assert.deepEqual(M.runCard(H, tE, 100, false).lines.flat().filter(m => m.x?.op === 'closePlan').map(m => [m.x.hotkey, m.x.bracket]), [[null, true]], 'the plan finished can be closed (0.16.1)')
-    assert.match(text(M.runCard(H, tE, 40, false).lines), /^next {4}\[ PR draft in the prompt \]\n {8}\[ Close the plan \]$/m, 'narrow: over two lines')
+    assert.match(text(M.runCard(H, tE, 40, false).lines), /^next {5}\[ PR draft in the prompt \]\n {9}\[ Close the plan \]$/m, 'narrow: over two lines')
     // Phase 2 is the run's: its task to do says what it waits for
     assert.match(text(M.taskLines(G2, tE, 100)), /^ {2}○ T04 .* waits for T03$/m)
     assert.equal(M.statusLine(H, tE), 'orchestre ✓ 4/4 · ⚑ 3'); assert.equal(M.statusLine({ ...H, reviews: [] }, tE), null)
@@ -661,7 +663,7 @@ try {
     assert.deepEqual(M.pane(L, tA, 100).cards.map(c => c.id), ['yourTurn', 'run', 'tasks', 'log'])
     assert.ok(M.yourTurnCard(L, tA, 100).lines.flat().filter(m => m.x).every(m => m.x.mode === 'select' && m.x.key))
     for (const columns of [80, 120]) {
-      const p = M.pane(L, tA, columns, { selected: k })
+      const p = M.pane(L, tA, columns, { selected: k, expanded: true })
       assert.deepEqual(p.cards.map(c => c.id), ['detail', 'yourTurn', 'run', 'tasks', 'log'], 'the detail card right above "Your turn"')
       assert.equal(p.selection, k)
       const d = p.cards[0]
@@ -692,7 +694,7 @@ try {
       assert.match(line[2].t, /…$/)
     }
     // A blocker: under the text, dim (0.17.0)
-    const blocked = M.detailCard(B, tA, 60, M.yourTurnItems(B, tA).items[0].key)
+    const blocked = M.detailCard(B, tA, 60, M.yourTurnItems(B, tA).items[0].key, { expanded: true })
     assert.match(M.plainText(blocked.lines.find(l => /^ {2}blocker/.test(M.plainText(l)))), /^ {2}blocker: secret missing for the tests$/)
     assert.match(M.plainText(blocked.title), /^▸ Detail · 1 · T02 · waits for you$/)
     // The item is gone (review settled): no more detail card, no more selection
@@ -727,7 +729,7 @@ try {
     ])
     // The card: when, a blank line, where, a blank line, a rule; then what it is, in bold, and under it, dim and indented
     for (const columns of [80, 44]) {
-      const inner = columns - 4, d = M.detailCard(H, tA, columns, item('H1').key), L = d.lines.map(M.plainText)
+      const inner = columns - 4, d = M.detailCard(H, tA, columns, item('H1').key, { expanded: true }), L = d.lines.map(M.plainText)
       assert.equal(M.plainText(d.title), `▸ Detail · ${items.indexOf(item('H1')) + 1} · H1 · manual action`)
       for (const l of d.lines) assert.ok(M.width(l) <= inner, `${columns} columns: ${M.plainText(l)}`)
       const where = M.wrap(MANUAL, inner - 9)
@@ -744,11 +746,11 @@ try {
       assert.equal(L[places[5] - 1], '', 'a blank line before the buttons')
     }
     // A review: no prompt line (it repeats its text), the note of the buttons that apply at once
-    const r = M.detailCard(H, tA, 80, items.find(x => x.group === 'review').key).lines.map(M.plainText)
+    const r = M.detailCard(H, tA, 80, items.find(x => x.group === 'review').key, { expanded: true }).lines.map(M.plainText)
     assert.ok(!r.some(l => /^ {2}› /.test(l)), r.join('\n'))
     assert.equal(r.at(-1), 'First button: fills the prompt, sends nothing. Others: apply at once.')
     // 0.21.0: T02 carries an issue, answered from its card: no command line, the answer buttons
-    const t02 = M.detailCard(H, tA, 80, item('T02').key).lines.map(M.plainText)
+    const t02 = M.detailCard(H, tA, 80, item('T02').key, { expanded: true }).lines.map(M.plainText)
     assert.ok(!t02.some(l => /^ {2}› /.test(l)) && t02.includes('[ Other… ]  [ Ask Claude ]'), t02.join('\n'))
     // The run stopped: where and when change; no run yet; all merged; a review of the source plan; a decision of the last phase
     const stopped = { ...H, run: { ...H.run, status: 'awaiting-ruling' } }
@@ -765,6 +767,58 @@ try {
     // Read from progress.json: the text, the evidence and the steps of an open prerequisite
     const raw = rawFile()
     assert.deepEqual(M.normalize({ ...raw, prerequisites: [{ ...H1, status: 'open' }, { ...H1, id: 'H2', status: 'done' }] }).prerequisites, [{ id: 'H1', type: 'manual', text: H1.text, evidence: H1.evidence, how: H1.how, blocks: ['T04'] }])
+  })
+  testCase('detail card (1.0.0): compact until [ more ]; the text bounded to 3 lines by the view model; the help note until a button is used', () => {
+    // The text of the mockup (HW02): 7 lines at 58 columns, so "… 4 more lines …" are hidden by the compact card
+    const title = 'Hotel sites served only over plain http cannot be read, and one such site could fail a whole run'
+    const description = 'Keep the https-only reading as a documented limit, report the hotels that were skipped at the end of each run with one line each, and let the next run try them again over https before it counts them as lost, so that no hotel stays out'
+    const X = { ...B, reviews: [], decisions: [{ task: 'T01', title, option: 'A', description }] }
+    const item = M.yourTurnItems(X, tA).items.find(it => it.kind === 'auto-decision')
+    const whole = M.wrap(item.what, 54)
+    assert.equal(whole.length, 7, whole.join('\n'))
+    const at = (o = {}) => M.detailCard(X, tA, 58, item.key, o)
+    const compact = at(), rows = compact.lines.map(M.plainText)
+    // At 58 columns: 7 lines at most, when and where on one line, no empty line, 3 lines of text then [ more ], buttons on one line
+    assert.ok(rows.length <= 7, rows.join('\n'))
+    assert.ok(rows.every(l => l !== '' && !/^─+$/.test(l)), rows.join('\n'))
+    assert.equal(rows[0].startsWith('Before phase 2 · '), true)
+    assert.equal(rows.slice(1, 4).length, 3)
+    assert.match(rows[3], / \[ more \]$/)
+    assert.equal(rows.filter(l => l.includes('[ more ]')).length, 1)
+    for (const l of compact.lines) assert.ok(M.width(l) <= 54, M.plainText(l))
+    const buttons = compact.lines.filter(l => l.some(m => m.x && m.x.op !== 'more'))
+    assert.equal(buttons.length, 1, 'the buttons on one line')
+    assert.deepEqual(buttons[0].filter(m => m.x).map(m => m.x.op ?? null), [null, 'done', 'ticket', 'edit'])
+    assert.equal(rows.slice(1, 3).join(' '), whole.slice(0, 2).join(' '), 'the first lines are the text, word for word')
+    // [ more ]: the whole text and [ less ]; [ less ]: the bounded text again
+    const more = compact.lines.flat().find(m => m.x?.op === 'more')
+    assert.deepEqual([more.t, more.x.key, more.x.bracket], ['[ more ]', item.key, true])
+    const open = at({ expanded: true }), openRows = open.lines.map(M.plainText)
+    assert.equal(openRows.filter((l, i) => i > openRows.findIndex(x => /^─+$/.test(x)) && whole.includes(l)).join(' '), whole.join(' '))
+    assert.ok(!openRows.some(l => l.includes('[ more ]')))
+    assert.equal(open.lines.flat().filter(m => m.x?.op === 'less').length, 1)
+    assert.equal(M.pane(X, tA, 58, { selected: item.key, expanded: true }).cards[0].lines.map(M.plainText).join('\n'), openRows.join('\n'), 'pane passes expanded on')
+    assert.equal(M.pane(X, tA, 58, { selected: item.key }).cards[0].lines.map(M.plainText).join('\n'), rows.join('\n'))
+    // The help note shows until a button of the card is used
+    const NOTE = 'First button: fills the prompt, sends nothing. Others: apply at once.'
+    assert.ok(open.lines.map(M.plainText).join(' ').includes(NOTE))
+    assert.ok(rows.join(' ').includes('First button: fills the prompt, sends nothing.'))
+    const seen = at({ helpSeen: true }).lines.map(M.plainText)
+    assert.ok(!seen.join(' ').includes('First button'), seen.join('\n'))
+    assert.equal(seen.length, rows.length - 2)
+    // A text that holds in 3 lines and has nothing under it: no [ more ]
+    const S = { ...B, reviews: [], decisions: [{ task: 'T01', title: 'Retry threshold', option: 'A', description: '' }] }
+    const short = M.detailCard(S, tA, 58, M.yourTurnItems(S, tA).items.find(it => it.kind === 'auto-decision').key)
+    assert.ok(!short.lines.flat().some(m => m.x && (m.x.op === 'more' || m.x.op === 'less')))
+    // A prerequisite keeps its steps under [ more ]
+    const H1 = { id: 'H1', type: 'manual', text: 'API token', evidence: '`grep TOKEN .env`', how: ['Ask for a token.', 'Put it in .env.'], blocks: ['T04'] }
+    const P = { ...B, prerequisites: [H1] }
+    const pk = M.yourTurnItems(P, tA).items.find(x => x.task === 'H1').key
+    const pc = M.detailCard(P, tA, 58, pk).lines.map(M.plainText)
+    assert.ok(!pc.some(l => /Ask for a token|check /.test(l)), pc.join('\n'))
+    assert.ok(pc.some(l => l.includes('[ more ]')))
+    const po = M.detailCard(P, tA, 58, pk, { expanded: true }).lines.map(M.plainText)
+    assert.ok(po.some(l => /^ {2}1\. Ask for a token\.$/.test(l)) && po.some(l => /^ {2}check /.test(l)), po.join('\n'))
   })
 
   testCase('your turn by moment (0.19.0): label and rank, sorted, "later" line, counters, badge and banner, what waits behind, reviews in double', () => {
@@ -801,9 +855,9 @@ try {
     // The card: title, border, counter; the grey line goes before the first item that is not for now, and has no key
     const card = M.yourTurnCard(P, tA, 100), lines = card.lines.map(M.plainText)
     assert.deepEqual([M.plainText(card.title), card.color, card.title[0].c, card.urgent], ['⚠ Your turn', 'warning', 'warning', 2])
-    assert.equal(M.plainText(card.meta), '2 now · 4 to settle · 4 reviews · 1 auto-decision')
+    assert.equal(counters(card), '2 now · 4 to settle · 4 reviews · 1 auto-decision')
     const rule = lines.findIndex(l => /^ {2}── later ─+$/.test(l))
-    assert.equal(rule, 3, 'after T02 (and its blocker), E1')
+    assert.equal(rule, 4, 'after the counters, T02 (and its blocker), E1')
     assert.ok(!card.lines[rule].some(m => m.x) && card.lines[rule].every(m => m.d), 'grey, without a key')
     assert.equal(lines.filter(l => /── later/.test(l)).length, 1)
     assert.deepEqual(card.lines.flat().filter(m => m.x?.mode === 'select').map(m => m.x.hotkey), ['1', '2', '3', '4', '5', '6', '7', '8', '9'], 'the line has no key: the others keep 1 to 9')
@@ -818,9 +872,9 @@ try {
     // Only items of rank above 0: the page starts with the grey line; the card says nothing waits now, text in `success`, border `subtle`
     const only = { ...A, reviews: Array.from({ length: 10 }, (_, i) => ({ task: 'T01', phase: 1, text: `f${i}`, at: null })) }
     const o1 = M.yourTurnCard(only, tA, 100), o2 = M.yourTurnCard(only, tA, 100, null, { page: 1 })
-    assert.match(M.plainText(o1.lines[0]), /^ {2}── later ─+$/); assert.match(M.plainText(o2.lines[0]), /^ {2}── later ─+$/, 'the second page too')
+    assert.match(M.plainText(o1.lines[1]), /^ {2}── later ─+$/); assert.match(M.plainText(o2.lines[1]), /^ {2}── later ─+$/, 'the second page too')
     assert.deepEqual([M.plainText(o1.title), o1.title[0].c, o1.color, o1.urgent], ['✓ Nothing waits for you now', 'success', 'subtle', 0])
-    assert.equal(M.plainText(o1.meta), '10 reviews')
+    assert.equal(counters(o1), '10 reviews')
     // Nothing for later: no line; nothing at all: unchanged
     assert.ok(!M.yourTurnCard({ ...C, reviews: [], decisions: [] }, tA, 100).lines.map(M.plainText).some(l => /later/.test(l)))
     assert.equal(M.plainText(M.yourTurnCard({ ...A, reviews: [], decisions: [] }, tA, 100, null, { last: { text: 'x', kind: 'done' } }).title), '✓ Nothing left to review')
@@ -841,7 +895,7 @@ try {
     assert.equal(M.waitingBehind(W, ['T01']), '', 'merged: it holds nothing back')
     assert.equal(M.waitingBehind(W, ['T02', 'T06']), 'phases 2, 3 and 4 (4 tasks) wait behind it', 'from the first held back; a task held back is not behind itself')
     const itemOf = id => M.yourTurnItems(W, tA).items.find(x => x.task === id)
-    const behind = (id, columns = 100) => M.detailCard(W, tA, columns, itemOf(id).key).lines.map(M.plainText)
+    const behind = (id, columns = 100) => M.detailCard(W, tA, columns, itemOf(id).key, { expanded: true }).lines.map(M.plainText)
     assert.ok(behind('E1').includes('  blocks T02; phases 2, 3 and 4 (5 tasks) wait behind it'), behind('E1').join('\n'))
     assert.ok(behind('H1').includes('  blocks T04; phases 3 and 4 (3 tasks) wait behind it'))
     assert.ok(behind('E1', 60).join(' ').includes('blocks T02; phases 2, 3 and 4'))
@@ -858,7 +912,7 @@ try {
     assert.deepEqual(M.distinctReviews(reviewsIn).map(r => r.text), ['Check `.env.example`: add X', 'Check `.env.example`: add X', 'Check `b.md` first', 'No passage', 'No passage', 'See `plan.md`'])
     assert.equal(dup.reviews.length, 8)
     assert.equal(M.yourTurnItems(dup, tA).items.filter(x => x.group === 'review').length, 6)
-    assert.equal(M.plainText(M.yourTurnCard(dup, tA, 100).meta), '6 reviews'); assert.equal(M.summarize(dup, tA).reviews, 6)
+    assert.equal(counters(M.yourTurnCard(dup, tA, 100)), '6 reviews'); assert.equal(M.summarize(dup, tA).reviews, 6)
     assert.match(M.plainText(M.banner(dup, tA, 140)), /⚑ 6 to review/)
     const pr = M.prText(dup, tA)
     assert.equal(pr.split('\n').filter(l => /^- \[ \] /.test(l)).length, 6); assert.ok(!pr.includes('Again `.env.example`') && !pr.includes('Also `plan.md`'))
@@ -897,7 +951,156 @@ try {
     assert.deepEqual(at(lastReview(merged), 'review'), [['T03', 'before the PR', 99]])
     // During the run (B), nothing is for now: the card starts with the grey line, then T02 at run stop
     const during = M.yourTurnCard(B, tA, 100).lines.map(M.plainText)
-    assert.match(during[0], /^ {2}── later ─+$/); assert.match(during[1], /^⚑ T02 · .* at run stop$/)
+    assert.match(during[0], /^ {2}1 to settle/); assert.match(during[1], /^ {2}── later ─+$/); assert.match(during[2], /^⚑ T02 · .* at run stop$/)
+  })
+
+  testCase('your turn (1.0.0): the title alone on its line and the counters under it, never cut, at the width of a side pane', () => {
+    // 17 items: 3 to settle (prerequisites of phase 2), 2 reviews, 12 auto-decisions, nothing for now
+    const tk = (id, phase, status = 'todo') => ({ ...C.tasks[0], id, phase, status, step: null })
+    const seventeen = {
+      ...C, issues: [], tasks: [tk('T01', 1, 'merged'), tk('T02', 1), tk('T03', 2), tk('T04', 2)],
+      prerequisites: ['H1', 'H2', 'H3'].map(id => ({ id, type: 'manual', text: `Do ${id}`, blocks: ['T04'] })),
+      reviews: ['r1', 'r2'].map(x => ({ task: 'T01', phase: 1, text: x, at: null })),
+      decisions: Array.from({ length: 12 }, (_, i) => ({ task: 'T01', title: `Decision ${i}`, option: 'A', description: '' })),
+    }
+    const card = M.yourTurnCard(seventeen, tA, 58)
+    assert.equal(M.yourTurnItems(seventeen, tA).items.length, 17)
+    assert.equal(M.plainText(card.title), '✓ Nothing waits for you now'); assert.deepEqual(card.meta, [])
+    assert.equal(M.plainText(card.lines[0]), '  3 to settle · 2 reviews · 12 auto-decisions', 'the counters, in the order of the list, on the second line')
+    assert.ok(!card.lines[0].some(m => m.x), 'the line has no key')
+    for (const l of [card.title, ...card.lines]) assert.ok(M.width(l) <= 54, M.plainText(l))
+    assert.doesNotMatch(M.plainText(card.title), /…$/); assert.doesNotMatch(M.plainText(card.lines[0]), /…/)
+    // Every counter at once, at 58 columns: a second line, none cut
+    const full = M.yourTurnCard({ ...seventeen, tasks: seventeen.tasks.map(t => (t.id === 'T02' ? { ...t, status: 'needs-human' } : t)), closed: Array.from({ length: 12 }, () => ({ kind: 'review', task: 'T01', text: 'x', shown: 'x', as: 'ticket' })) }, tA, 58)
+    const head = full.lines.slice(0, full.lines.findIndex(l => l.some(m => m.x) || /── later/.test(M.plainText(l)))).map(M.plainText)
+    assert.deepEqual(head, ['  1 now · 4 to settle · 2 reviews · 12 auto-decisions', '  12 moved to tickets'])
+    // The state as text puts them under the title as well
+    assert.match(M.stateText(seventeen, tA), /\n✓ Nothing waits for you now\n {2}3 to settle · 2 reviews · 12 auto-decisions\n/)
+  })
+
+  testCase('your turn (1.0.0, D1): an auto-decision whose next phase has started is `overdue`, under "later", at the head of the group, and counts for nothing now', () => {
+    const tk = (id, phase, status = 'todo', step = null) => ({ ...C.tasks[0], id, phase, status, step })
+    const decision = task => ({ task, title: `Cap of ${task}`, option: 'A', description: '' })
+    const moment = I => M.yourTurnItems(I, tA).items.filter(x => x.group === 'decision').map(x => [x.task, x.moment, x.rank])
+    const base = { ...C, issues: [], reviews: [], prerequisites: [], decisions: [decision('T01')], runs: C.runs.slice(0, 1) }
+    // Plan in phase 3: phase 2 is finished, the decision of T01 can no longer be reversed before it
+    const phase3 = { ...base, tasks: [tk('T01', 1, 'merged'), tk('T02', 1, 'merged'), tk('T03', 2, 'merged'), tk('T04', 2, 'merged'), tk('T05', 3), tk('T06', 3)] }
+    assert.deepEqual(moment(phase3), [['T01', 'overdue', 0.1]])
+    // Plan in phase 1: phase 2 has not started, `before phase 2` stays
+    const phase1 = { ...base, tasks: [tk('T01', 1, 'merged'), tk('T02', 1), tk('T03', 2), tk('T04', 2), tk('T05', 3)] }
+    assert.deepEqual(moment(phase1), [['T01', 'before phase 2', 1.5]])
+    assert.deepEqual(moment({ ...phase1, decisions: [decision('T03')] }), [['T03', 'before phase 3', 2.5]], 'a decision of phase 2, phase 3 not started')
+    // What starts a phase, from progress.json alone: a task that left `todo`, a task running, a run on that phase or a later one
+    for (const [what, I] of [
+      ['a task of phase 2 blocked', { ...phase1, tasks: phase1.tasks.map(t => (t.id === 'T03' ? { ...t, status: 'blocked' } : t)) }],
+      ['a task of phase 2 running', { ...phase1, tasks: phase1.tasks.map(t => (t.id === 'T03' ? { ...t, step: 'worker' } : t)) }],
+      ['a task of phase 3 that left todo, phase 2 untouched', { ...phase1, tasks: phase1.tasks.map(t => (t.id === 'T05' ? { ...t, status: 'failed' } : t)) }],
+      ['a run of phase 2', { ...phase1, runs: [...phase1.runs, { ...C.runs[0], number: 2, phase: 2 }] }],
+    ]) assert.deepEqual(moment(I), [['T01', 'overdue', 0.1]], what)
+    // What does not: a task of phase 2 cancelled, or still `added`; a run of phase 1
+    assert.deepEqual(moment({ ...phase1, tasks: phase1.tasks.map(t => (t.id === 'T03' ? { ...t, status: 'cancelled' } : t.id === 'T04' ? { ...t, status: 'added' } : t)) }), [['T01', 'before phase 2', 1.5]])
+    assert.deepEqual(moment({ ...phase1, runs: [...phase1.runs, { ...C.runs[0], number: 2, phase: 1 }] }), [['T01', 'before phase 2', 1.5]])
+    // The last phase, or every task merged: before the PR, as before
+    assert.deepEqual(moment({ ...phase3, decisions: [decision('T05')] }), [['T05', 'before the PR', 99]])
+    assert.deepEqual(moment({ ...phase3, tasks: phase3.tasks.map(t => ({ ...t, status: 'merged' })) }), [['T01', 'before the PR', 99]])
+
+    // Under "── later", at the head of that group: before an item `at run stop` and a review of a later phase
+    const live = { ...phase3, run: { ...phase3.run, status: 'in-progress' }, issues: [{ ...C.issues[0], task: 'T05', human: false, options: [] }], reviews: [{ task: 'T05', phase: 3, text: 'look at T05', at: null }] }
+    const items = M.yourTurnItems(live, tA).items
+    assert.deepEqual(items.map(x => [x.task, x.moment]), [['T01', 'overdue'], ['T05', 'at run stop'], ['T05', 'after phase 3']], 'overdue, then at run stop, then dated')
+    const card = M.yourTurnCard(live, tA, 100)
+    const rows = card.lines.map(M.plainText), rule = rows.findIndex(l => /^ {2}── later ─+$/.test(l))
+    assert.match(rows[rule + 1], /^⇒ T01 · Cap of T01: A +overdue$/, 'the first line under "later"')
+    assert.ok(card.lines[rule + 1].at(-1).d && !card.lines[rule + 1].at(-1).b, 'grey, like the other moments that are not now')
+    // Its detail card says the same moment
+    const key = items.find(x => x.moment === 'overdue').key
+    assert.equal(M.yourTurnItems(live, tA).items.find(x => x.key === key).when, 'Overdue')
+    assert.equal(M.plainText(M.detailCard(live, tA, 100, key, { expanded: true }).lines[0]), 'when     Overdue')
+
+    // Only `now` counts: the counter of the title, the badge, the banner and the state line, with and without the overdue items
+    const without = { ...phase3, decisions: [] }
+    for (const [what, I, n] of [['nothing for now', phase3, 0], ['one task that waits', { ...phase3, tasks: phase3.tasks.map(t => (t.id === 'T05' ? { ...t, status: 'needs-human' } : t)) }, 1]]) {
+      const bare = { ...I, decisions: [] }
+      assert.equal(M.yourTurnItems(I, tA).urgent, n, what); assert.equal(M.yourTurnCard(I, tA, 58).urgent, n)
+      assert.equal(counters(M.yourTurnCard(I, tA, 58)).split(' · ').filter(x => x !== '1 auto-decision').join(' · '), counters(M.yourTurnCard(bare, tA, 58)), `${what}: the counter only adds the auto-decision`)
+      assert.equal(M.plainText(M.pane(I, tA, 100).header[0]).includes('YOUR TURN'), n > 0, what)
+      assert.equal(M.plainText(M.pane(I, tA, 100).header[0]).match(/(\d+) YOUR TURN/)?.[1] ?? null, M.plainText(M.pane(bare, tA, 100).header[0]).match(/(\d+) YOUR TURN/)?.[1] ?? null, `${what}: badge`)
+      assert.equal(/your turn/.test(M.plainText(M.banner(I, tA, 140))), n > 0, what)
+      assert.equal(M.plainText(M.banner(I, tA, 140)).match(/⚠ (\d+) your turn/)?.[1] ?? null, M.plainText(M.banner(bare, tA, 140)).match(/⚠ (\d+) your turn/)?.[1] ?? null, `${what}: banner`)
+      assert.equal(M.statusLine(I, tA)?.match(/⚠ (\d+)/)?.[1] ?? null, M.statusLine(bare, tA)?.match(/⚠ (\d+)/)?.[1] ?? null, `${what}: state line`)
+    }
+    assert.equal(M.yourTurnItems(without, tA).items.length, 0)
+  })
+
+  testCase('your turn (1.0.0, Q4): from two open auto-decisions, one folded line with three buttons; the pages and the keys bear on the lines shown, folded or not', () => {
+    const tk = (id, phase, status = 'todo') => ({ ...C.tasks[0], id, phase, status, step: null })
+    const decision = (task, i) => ({ task, title: `Decision ${i}`, option: 'A', description: '' })
+    // 3 prerequisites and 2 reviews; 12 auto-decisions: 2 of phase 1, overdue since phase 2 has started, 10 of phase 2, before phase 3
+    const plan = {
+      ...C, issues: [], runs: C.runs.slice(0, 1), tasks: [tk('T01', 1, 'merged'), tk('T02', 1, 'merged'), tk('T03', 2), tk('T04', 2, 'merged'), tk('T05', 3)],
+      prerequisites: ['H1', 'H2', 'H3'].map(id => ({ id, type: 'manual', text: `Do ${id}`, blocks: ['T05'] })),
+      reviews: ['r1', 'r2'].map(x => ({ task: 'T01', phase: 1, text: x, at: null })),
+      decisions: [...[0, 1].map(i => decision('T01', i)), ...Array.from({ length: 10 }, (_, i) => decision('T03', i + 2))],
+    }
+    const keyed = card => card.lines.flat().filter(m => m.x?.hotkey).map(m => m.x.hotkey)
+    const rowsOf = card => card.lines.map(M.plainText)
+    // Folded: 3 + 2 + the folded line, six numbered lines on one page, no pagination
+    const card = M.yourTurnCard(plan, tA, 100), rows = rowsOf(card)
+    assert.equal(M.yourTurnItems(plan, tA).items.length, 17)
+    assert.deepEqual(keyed(card), ['1', '2', '3', '4', '5', '6'])
+    assert.ok(!rows.some(l => /page \d/.test(l)), 'one page')
+    const at = rows.findIndex(l => /^⇒ 12 auto-decisions to go over/.test(l))
+    assert.match(rows[at], /^⇒ 12 auto-decisions to go over +2 overdue · 10 before phase 3$/)
+    assert.equal(rows[at + 1], '     [ Go over with Claude ]  [ ✓ All done ]  [ Show the 12 ]')
+    assert.equal(rows.length, at + 2, 'the folded line comes last, after the points to settle and the reviews')
+    assert.deepEqual(rows.slice(0, at).filter(l => /^⇒/.test(l)), [], 'no auto-decision of its own')
+    assert.equal(card.lines[at][2].x.hotkey, '6'); assert.equal(card.lines[at][2].x.op, 'unfold')
+    const rule = rows.findIndex(l => /^ {2}── later ─+$/.test(l))
+    assert.equal(rule, 1, 'nothing is for now: the grey line comes right under the counters, once')
+    assert.equal(rows.filter(l => /── later/.test(l)).length, 1)
+    assert.equal(counters(card), '3 to settle · 2 reviews · 12 auto-decisions', 'the counters do not fold')
+    // The buttons: Go over fills the prompt with every auto-decision and runs nothing; All done closes the 12; Show the 12 unfolds
+    const [goOver, allDone, show] = card.lines[at + 1].filter(m => m.x).map(m => m.x)
+    assert.equal(goOver.op, 'goOver'); assert.equal(goOver.key, undefined); assert.equal(goOver.bracket, true)
+    assert.match(goOver.prompt, /^Go over the 12 open auto-decisions with me, then close each one with \/orchestre:done once I say it is dealt with:\n1\. T01 · Decision 0: A\n2\. T01 · Decision 1: A\n3\. T03 · Decision 2: A\n/)
+    assert.equal(goOver.prompt.split('\n').length, 13)
+    assert.equal(allDone.op, 'doneAll'); assert.equal(allDone.refs.length, 12); assert.deepEqual(allDone.refs[0], { kind: 'decision', task: 'T01', text: 'Decision 0', shown: 'Decision 0: A', original: 'Decision 0: A', edited: false })
+    assert.equal(show.op, 'unfold')
+    // At the width of a side pane, the buttons go over two lines, none cut
+    const narrow = M.yourTurnCard(plan, tA, 58)
+    for (const l of [narrow.title, ...narrow.lines]) assert.ok(M.width(l) <= 54, M.plainText(l))
+    assert.ok(rowsOf(narrow).some(l => /^ {5}\[ Show the 12 \]$/.test(l)), rowsOf(narrow).join('\n'))
+    assert.ok(rowsOf(narrow).some(l => /^⇒ 12 auto-decisions +2 overdue · 10 before phase 3$/.test(l)), 'the text drops "to go over" before it is cut')
+    const widths = rowsOf(narrow).filter(l => /^[⇒⚑◇] /.test(l)).map(l => [...l].length)
+    assert.equal(new Set(widths).size, 1, `the right edges are aligned: ${widths}`)
+    // Q4: a single open auto-decision keeps its own line; the fold starts at two
+    const one = M.yourTurnCard({ ...plan, decisions: [plan.decisions[0]] }, tA, 100), oneRows = rowsOf(one)
+    assert.ok(oneRows.some(l => /^⇒ T01 · Decision 0: A +overdue$/.test(l))); assert.ok(!oneRows.some(l => /to go over/.test(l)))
+    assert.ok(!one.lines.flat().some(m => ['unfold', 'fold', 'doneAll'].includes(m.x?.op)))
+    const two = M.yourTurnCard({ ...plan, decisions: plan.decisions.slice(0, 2) }, tA, 100)
+    assert.ok(rowsOf(two).some(l => /^⇒ 2 auto-decisions to go over +2 overdue$/.test(l)))
+    assert.match(M.plainText(M.yourTurnCard({ ...plan, decisions: [plan.decisions[0], plan.decisions[2], { ...plan.decisions[2], title: 'Other' }] }, tA, 100).lines.find(l => /to go over/.test(M.plainText(l)))), /1 overdue · 2 before phase 3$/)
+    // Unfolded: the 17 lines and their pages of 9 are back, [ Fold ] goes back, the keys bear on the page
+    const open = M.yourTurnCard(plan, tA, 100, null, { unfolded: true })
+    assert.deepEqual(keyed(open), ['1', '2', '3', '4', '5', '6', '7', '8', '9'])
+    assert.match(text(open.lines), /^ {2}page 1\/2 {2}\[ Next 8 › \]$/m); assert.ok(!/to go over/.test(text(open.lines)))
+    assert.deepEqual(open.lines.flat().filter(m => m.x?.op === 'fold').map(m => [m.t, m.x.hotkey, m.x.bracket]), [['[ Fold ]', null, true]])
+    const open2 = M.yourTurnCard(plan, tA, 100, null, { unfolded: true, page: 1 })
+    assert.deepEqual(keyed(open2), ['1', '2', '3', '4', '5', '6', '7', '8']); assert.match(text(open2.lines), /^ {2}page 2\/2 {2}\[ ‹ First 9 \]$/m)
+    assert.equal(open2.lines.flat().filter(m => m.x?.op === 'fold').length, 1, 'Fold on every page')
+    assert.equal(M.yourTurnCard({ ...plan, decisions: [plan.decisions[0]] }, tA, 100, null, { unfolded: true }).lines.flat().filter(m => m.x?.op === 'fold').length, 0, 'nothing to fold under two')
+    // The key of the detail card follows the lines shown: the review is line 1 folded and unfolded alike, a decision has its own key only unfolded
+    const items = M.yourTurnItems(plan, tA).items, review = items.find(x => x.group === 'review'), dec = items.find(x => x.task === 'T03')
+    const keyOf = (it, o) => M.plainText(M.detailCard(plan, tA, 100, it.key, o).title).match(/Detail · (?:(\d) · )?/)[1] ?? null
+    assert.equal(keyOf(review, {}), '1'); assert.equal(keyOf(dec, {}), null, 'folded away: no key')
+    const lastDec = items.findLast(x => x.task === 'T03')
+    assert.equal(keyOf(dec, { unfolded: true }), String(items.indexOf(dec) + 1), 'on page 1')
+    assert.equal(keyOf(lastDec, { unfolded: true }), null, 'on page 2, shown on page 1: no key'); assert.equal(keyOf(lastDec, { unfolded: true, page: 1 }), String(items.indexOf(lastDec) - 8))
+    // pane() passes the choice on
+    assert.equal(text(M.pane(plan, tA, 100).cards.find(c => c.id === 'yourTurn').lines).includes('to go over'), true)
+    assert.equal(text(M.pane(plan, tA, 100, { unfolded: true }).cards.find(c => c.id === 'yourTurn').lines).includes('to go over'), false)
+    // `/progress text` says the same
+    assert.match(M.stateText(plan, tA), /\n⇒ 12 auto-decisions to go over +2 overdue · 10 before phase 3\n {5}\[ Go over with Claude \]/)
   })
 
   testCase('demo (0.19.0): the frame where run 1 stops has an item for now and items for later', () => {
@@ -920,7 +1123,7 @@ try {
     assert.equal(decision.ack, `/orchestre:done plans/demo decision ${decision.task} ${B.decisions[0].title}`)
     assert.equal(settle.ack, undefined)
     // No Done on an item to settle. An issue (0.21.0): no option (SECRET has none), Other… opens the text field, Ask Claude fills the prompt
-    const settleButtons = M.detailCard(B, tA, 100, settle.key).lines.flat().filter(m => m.x)
+    const settleButtons = M.detailCard(B, tA, 100, settle.key, { expanded: true }).lines.flat().filter(m => m.x)
     assert.deepEqual(settleButtons.map(m => [m.t, m.x.op ?? null, m.x.prompt]), [['[ Other… ]', 'other', ''], ['[ Ask Claude ]', null, 'Explain the issue of T02 ("Missing secret") and its options.']])
     // The source plan: "-"
     const source = { ...B, reviews: [{ task: null, phase: null, text: 'README: relire', at: null }] }
@@ -956,9 +1159,9 @@ try {
     assert.equal(review.key, M.yourTurnItems(B, tA).items.find(it => it.ref?.text === R0[2]).key, 'the same key, edited or not')
     assert.deepEqual([decision.ref.text, decision.ref.shown, decision.ref.original, decision.toTicket], ['Retry threshold', 'Retry threshold: A, kept', 'Retry threshold: A (cap at 30 s)', '/orchestre:done plans/demo ticket decision T01 Retry threshold'])
     assert.match(text(M.yourTurnCard(X, tA, 100).lines), new RegExp(`^⚑ T02 · ${R0[2].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(in GitHub\\) {2}✎ edited +before the PR$`, 'm'))
-    assert.equal(M.plainText(M.yourTurnCard(X, tA, 100).meta), '1 review · 1 auto-decision · 1 moved to tickets')
+    assert.equal(counters(M.yourTurnCard(X, tA, 100)), '1 review · 1 auto-decision · 1 moved to tickets')
     // The detail card of an edited item: its original text under it
-    const d = M.detailCard(X, tA, 100, review.key)
+    const d = M.detailCard(X, tA, 100, review.key, { expanded: true })
     assert.match(text(d.lines), new RegExp(`^ {2}original: ${R0[2].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'))
     // While the text is edited: a field with what is typed so far, Save and Cancel, the note on HANDOFF.md
     const e = M.detailCard(X, tA, 100, review.key, { editing: true, draft: 'new text' })
@@ -968,7 +1171,7 @@ try {
     assert.match(text(e.lines), /HANDOFF\.md keeps the original text/)
     assert.equal(M.detailCard(X, tA, 100, review.key, { editing: true }).lines.flat().find(m => m.in).in.value, `${R0[2]} (in GitHub)`, 'without a draft: the text shown')
     // Narrow: the buttons over two lines, none wider than the card
-    const narrow = M.detailCard(X, tA, 44, review.key)
+    const narrow = M.detailCard(X, tA, 44, review.key, { expanded: true })
     const rows = narrow.lines.filter(l => l.some(m => m.x))
     assert.ok(rows.length >= 2, `${rows.length} lines of buttons`)
     for (const l of narrow.lines) assert.ok(M.width(l) <= 40, M.plainText(l))
@@ -1040,7 +1243,7 @@ try {
     for (const expected of ['notification Run 2 started: phase 1, mode auto', 'notification ⚑ T03 waits for a human', 'notification Run stopped: T03, Test SMTP key', 'notification Phase 1 finished', 'notification Run 2 (phases 1 to 2): finished']) assert.ok(r.stdout.includes(expected), expected)
     assert.match(r.stdout, /^17\. .*\n +banner +▶ demo {2}●◉ /m)
     const Z = M.normalize(JSON.parse(readFileSync(join(repoRoot, 'demo', 'plans', 'demo', 'progress.json'), 'utf8')))
-    assert.deepEqual([Z.runs.length, Z.run.status, Z.tasks.filter(t => t.status === 'merged').length, Z.reviews.length, Z.decisions.length], [2, 'finished', 5, 3, 1])
+    assert.deepEqual([Z.runs.length, Z.run.status, Z.tasks.filter(t => t.status === 'merged').length, Z.reviews.length, Z.decisions.length], [2, 'finished', 5, 3, 2])
     const already = spawnSync(process.execPath, [resolve('tests/demo-progress.mjs'), join(repoRoot, 'demo')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
     assert.equal(already.status, 1, 'existing folder refused'); assert.match(already.stderr, /already exists/)
     const usage = spawnSync(process.execPath, [resolve('tests/demo-progress.mjs'), join(repoRoot, 'other'), '--frame', 'x'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
@@ -1066,7 +1269,7 @@ try {
     // Same log, entry for entry, except the build of the first progress.json
     const real = JSON.parse(readFileSync(join(repoRoot, 'demo', 'plans', 'demo', 'progress.json'), 'utf8')).log.filter(j => !/^progress\.json rebuilt/.test(j.text))
     assert.deepEqual(D.demoDoc(D.FRAME_COUNT - 1, T).log.map(j => `${j.kind} | ${j.text}`), real.map(j => `${j.kind} | ${j.text}`))
-    assert.deepEqual([before.runs.length, before.run.status, before.tasks.filter(t => t.status === 'merged').length, before.reviews.length, before.decisions.length], [2, 'finished', 5, 3, 1])
+    assert.deepEqual([before.runs.length, before.run.status, before.tasks.filter(t => t.status === 'merged').length, before.reviews.length, before.decisions.length], [2, 'finished', 5, 3, 2])
     // The banner says it is a demo
     const b = M.banner(D.demoSnapshot(3, T), D.frameInstant(3, T), 140)
     assert.match(M.plainText(b), /^▶ {2}DEMO {2}showcase-site {2}◉○ /); assert.ok(b.some(m => m.t === ' DEMO ' && m.f === 'merged'))
@@ -1108,7 +1311,7 @@ try {
     const sets = { live: { ...waiting(B), issues: B.issues }, liveNoIssue: waiting(B), stopped: waiting(C), stoppedIssue: C, noRun: { ...waiting(C), runs: [], run: null } }
     for (const [name, I] of Object.entries(sets)) {
       for (const it of M.yourTurnItems(I, tA).items) {
-        const d = M.detailCard(I, tA, 100, it.key).lines.map(M.plainText)
+        const d = M.detailCard(I, tA, 100, it.key, { expanded: true }).lines.map(M.plainText)
         assert.equal(d[0], `when     ${label(it.moment)}`, `${name}: ${it.task} ${it.moment}`)
         if (it.moment === 'now') assert.ok(!/once the run stops/.test(d.find(l => l.startsWith('where')) ?? ''), `${name}: ${it.task} is now, its where does not wait for a stop`)
       }
@@ -1134,8 +1337,8 @@ try {
   const withRun = (doc, status) => ({ ...doc, runs: [...doc.runs.slice(0, -1), { ...lastRun, status, end: status === 'in-progress' ? null : lastRun.end }] })
   const registerOf = (...ids) => ({ format: 'orchestre-issues/1', issues: ids.map(id => ({ id, status: 'open', ruling: null })) })
   const itemOf = (I, id) => M.yourTurnItems(I, tA).items.find(x => x.issue?.id === id)
-  const cardOf = (I, id, o) => M.detailCard(I, tA, 100, itemOf(I, id).key, o)
-  const buttonsOf = card => card.lines.flat().filter(m => m.x).map(m => [m.t, m.x.op ?? null, m.x.issue ?? null, m.x.option ?? null])
+  const cardOf = (I, id, o) => M.detailCard(I, tA, 100, itemOf(I, id).key, { expanded: true, ...o })
+  const buttonsOf = card => card.lines.flat().filter(m => m.x && m.x.op !== 'less').map(m => [m.t, m.x.op ?? null, m.x.issue ?? null, m.x.option ?? null])
 
   testCase('answer an issue (0.21.0): its options, the effect of the recommended one, the buttons; an option the dry run refuses in grey with its reason; Decide later only when it holds a task', () => {
     const doc = { ...rawC, issues: [issueOf('T01-1')], pending_rulings: [] }
@@ -1229,7 +1432,7 @@ try {
     for (const [status, where] of [['blocked', 'This session: ask the pilot, the run goes on meanwhile'], ['failed', 'This session: ask the pilot, the run goes on meanwhile'], ['needs-human', 'This session: do what it waits for, then resume the run with the others']]) {
       const I = M.normalize(withRun({ ...doc, issues: [], tasks: rawC.tasks.map(t => (t.id === 'T02' ? { ...t, status } : t)) }, 'in-progress'))
       const it = M.yourTurnItems(I, tA).items.find(x => x.task === 'T02')
-      assert.deepEqual([it.moment, it.where, M.plainText(M.detailCard(I, tA, 100, it.key).lines[2])], ['now', where, `where    ${where}`], status)
+      assert.deepEqual([it.moment, it.where, M.plainText(M.detailCard(I, tA, 100, it.key, { expanded: true }).lines[2])], ['now', where, `where    ${where}`], status)
     }
   })
 
@@ -1285,18 +1488,18 @@ try {
     const PRE = [{ id: 'H1', type: 'manual', status: 'open', text: 'API token', evidence: '—', how: [], blocks: ['T04'] }, { id: 'E1', type: 'environment', status: 'open', text: 'Docker', evidence: '—', how: [], blocks: ['T02'] }, { id: 'D5', type: 'decision', status: 'open', text: 'Pick', evidence: '—', how: [], blocks: ['T04'] }]
     const doc = { ...rawC, issues: [], prerequisites: PRE, pending_done: [] }
     const I = M.normalize(doc)
-    const card = id => M.detailCard(I, tA, 100, M.yourTurnItems(I, tA).items.find(x => x.task === id).key)
+    const card = id => M.detailCard(I, tA, 100, M.yourTurnItems(I, tA).items.find(x => x.task === id).key, { expanded: true })
     const H = card('H1'), HL = H.lines.map(M.plainText)
     assert.deepEqual(buttonsOf(H), [['[ Settle the prerequisites ]', null, null, null], ['[ ✓ I did it ]', 'did', null, null]])
     assert.equal(H.lines.flat().find(m => m.x?.op === 'did').x.prerequisite, 'H1')
-    assert.ok(HL.includes('[ Settle the prerequisites ]  [ ✓ I did it ]'), HL.join('\n'))
+    assert.ok(HL.includes('[ Settle the prerequisites ]  [ ✓ I did it ]  [ less ]'), HL.join('\n'))
     assert.equal(HL.slice(-2).join(' '), 'First button: fills the prompt, sends nothing. I did it: recorded at once, PREREQUISITES.md at the next apply.')
     assert.ok(buttonsOf(card('E1')).some(b => b[1] === 'did'), 'an environment too')
     assert.deepEqual(buttonsOf(card('D5')), [['[ Settle the prerequisites ]', null, null, null]], 'a decision: did refuses it')
     // Noted done: pendingDone; no second button; the last line, with Undo (undid)
     const noted = M.normalize({ ...doc, pending_done: [{ prerequisite: 'H1', at: '2026-11-18T10:00:00+01:00' }] })
     assert.deepEqual(noted.pendingDone, [{ prerequisite: 'H1', day: '2026-11-18' }])
-    assert.ok(!buttonsOf(M.detailCard(noted, tA, 100, M.yourTurnItems(noted, tA).items.find(x => x.task === 'H1').key)).some(b => b[1] === 'did'))
+    assert.ok(!buttonsOf(M.detailCard(noted, tA, 100, M.yourTurnItems(noted, tA).items.find(x => x.task === 'H1').key, { expanded: true })).some(b => b[1] === 'did'))
     const last = { text: 'H1 noted done on 2026-11-18', kind: 'did', did: { prerequisite: 'H1', day: '2026-11-18' } }
     const lastOf = (J, l) => M.yourTurnCard(J, tA, 100, null, { last: l }).lines.filter(x => M.plainText(x).startsWith('  last: '))
     const ln = lastOf(noted, last)
@@ -1316,7 +1519,7 @@ try {
   const waitDoc = (o = {}, status = 'in-progress') => ({ ...withRun(rawC, status), pending_rulings: [], issues: [issueOf('T01-1', { holds: ['T03'], waiting: ['T03'], until: UNTIL, ...o })] })
   const waitOf = (o, status) => M.normalize(waitDoc(o, status), registerOf('T01-1'))
   const taskLine = (I, id, now = tA, columns = 100) => M.taskLines(I, now, columns).find(l => !/Phase/.test(M.plainText(l)) && new RegExp(`^ {2}\\S ${id}\\b`).test(M.plainText(l)))
-  const whenOf2 = (I, now = tA) => M.detailCard(I, now, 100, itemOf(I, 'T01-1').key).lines.map(M.plainText)[0]
+  const whenOf2 = (I, now = tA) => M.detailCard(I, now, 100, itemOf(I, 'T01-1').key, { expanded: true }).lines.map(M.plainText)[0]
 
   testCase('wait for a ruling (0.21.0): what is read from progress.json; the time left comes from `until` and the clock, never below 0:00', () => {
     const I = waitOf()
@@ -1333,8 +1536,8 @@ try {
       assert.equal(whenOf2(stale), 'when     Now')
       assert.deepEqual(M.rulingWaits(stale, tA), [])
     }
-    assert.match(M.detailCard(I, tA, 100, itemOf(I, 'T01-1').key).lines.map(M.plainText)[2], /^where {4}Here, while the run goes on \(nothing is sent to the chat\)$/)
-    assert.match(M.detailCard(waitOf({}, 'awaiting-ruling'), tA, 100, itemOf(waitOf({}, 'awaiting-ruling'), 'T01-1').key).lines.map(M.plainText)[2], /^where {4}Here: applied when the next run starts$/)
+    assert.match(M.detailCard(I, tA, 100, itemOf(I, 'T01-1').key, { expanded: true }).lines.map(M.plainText)[2], /^where {4}Here, while the run goes on \(nothing is sent to the chat\)$/)
+    assert.match(M.detailCard(waitOf({}, 'awaiting-ruling'), tA, 100, itemOf(waitOf({}, 'awaiting-ruling'), 'T01-1').key, { expanded: true }).lines.map(M.plainText)[2], /^where {4}Here: applied when the next run starts$/)
     // The task started without it: it waits no more
     assert.deepEqual(M.rulingWaits(waitOf({ started_without: ['T03'] }), tA), [])
     assert.equal(whenOf2(waitOf({ started_without: ['T03'] })), 'when     Now')
@@ -1584,6 +1787,52 @@ try {
       const E = read(), at2 = E.log.findLast(j => j.kind === 'rejection').at
       assert.equal(M.news(E, at2 + 1000)?.text, 'T01: attempt 3 rejected (evaluation)')
     } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
+  testCase('log (1.0.0): neighboring pilot entries that differ only by the task id are one line, ids first; l gives them all', () => {
+    const ids = ['SC01', 'SC05', 'SC08', 'SC09', 'SC11', 'SC11']
+    const log = ids.map((id, i) => ({ at: tA - 1000 * (6 - i), kind: 'pilot', task: id, text: `auto-decision of ${id} done by the pilot: The sites` }))
+    const G = { ...H, log: [{ at: tA - 9000, kind: 'status', task: 'SC12', text: 'SC12: merged' }, ...log] }
+    const grouped = text(M.logCard(G, tA, 100, false).lines)
+    assert.equal(grouped.split('\n').length, 2, grouped)
+    assert.match(grouped, /SC01 SC05 SC08 SC09 SC11 ×2 · 6× auto-decision done by the pilot: The sites/)
+    assert.match(M.plainText(M.logCard(G, tA, 100, false).meta), /^l: all \(7\)$/)
+    const full = text(M.logCard(G, tA, 100, true).lines)
+    assert.equal(full.split('\n').length, 7, full)
+    assert.equal((full.match(/done by the pilot/g) ?? []).length, 6)
+    // A different text does not join the group
+    const D = { ...G, log: [...G.log, { at: tA, kind: 'pilot', task: 'SC02', text: 'review of SC02 done by the pilot: x' }] }
+    assert.equal(text(M.logCard(D, tA, 100, false).lines).split('\n').length, 3)
+  })
+
+  testCase('run card (1.0.0): a finished plan shows a summary, rejections by nature, then the PR draft and Close the plan', () => {
+    const rej = (attempt, ...gaps) => ({ attempt, by: 'evaluation', gaps })
+    const tasks = H.tasks.map((t, i) => (i === 0 ? { ...t, attempts: 3, rejections: [rej(1, '[code] a', '[text] b'), rej(2, '[test] c', '[text] d', '[other] e')] } : i === 1 ? { ...t, attempts: 2, rejections: [rej(1, '[report] f')] } : t))
+    const F = { ...H, tasks }
+    const card = M.runCard(F, tE, 100, false), body = text(card.lines)
+    assert.match(M.plainText(card.title), /^✓ Plan finished · 4\/4 merged · 2 runs$/)
+    assert.deepEqual(card.meta, [])
+    const total = F.runs.reduce((k, r) => k + (r.end - r.start), 0)
+    assert.ok(total > 0 && F.runs.every(r => total > r.end - r.start), 'the fixture runs give a sum larger than any single run')
+    assert.ok(body.split('\n').some(l => l.startsWith(`time     ${M.duration(total)} of runs · 2 phases`)), body)
+    assert.match(body, /^attempts 3 more · \S+ ×3, \S+ ×2$/m)
+    assert.match(body, /^rejected \[code\] 1 · \[test\] 1 · \[text\] 2 · \[report\] 1 · \[other\] 1$/m)
+    assert.match(body, /^next {5}\[ PR draft in the prompt \] {2}\[ Close the plan \]$/m)
+    assert.ok(!/^phases /m.test(body) && !/^tokens/m.test(body))
+    // Gaps without a nature: no line "rejected"
+    const plain = text(M.runCard({ ...H, tasks: tasks.map(t => ({ ...t, rejections: t.rejections.map(r => ({ ...r, gaps: ['no nature'] })) })) }, tE, 100, false).lines)
+    assert.ok(!/^rejected/m.test(plain), plain)
+    // A plan not finished keeps the card of the run
+    assert.match(M.plainText(M.runCard({ ...H, tasks: tasks.map((t, i) => (i === 0 ? { ...t, status: 'todo' } : t)) }, tE, 100, false).title), /^(✓ |■ )?Run \d/)
+  })
+
+  testCase('header (1.0.0): the version of plugin.json follows ORCHESTRE in the pane and in /progress text; without it, the header of 0.25.1', () => {
+    const head = v => M.plainText(M.pane(H, tE, 100, { version: v }).header[0])
+    assert.match(head('0.26.0'), /^ORCHESTRE 0\.26\.0 · /)
+    assert.equal(head(null), M.plainText(M.pane(H, tE, 100).header[0]))
+    assert.match(head(null), /^ORCHESTRE · /)
+    assert.match(M.stateText(H, tE, '0.26.0'), /^orchestre 0\.26\.0\n/)
+    assert.equal(M.stateText(H, tE, null), M.stateText(H, tE))
   })
 
   console.log(`progress mod: ALL GREEN (${n} cases)`)

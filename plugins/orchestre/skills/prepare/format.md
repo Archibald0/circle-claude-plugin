@@ -45,7 +45,7 @@ A plan written by orchestre 0.11 or earlier (French format: `taches/`, `SUIVI.md
 - A last task of global review, on opus, read-only. It also checks that comments, DECISIONS and procedures tell the truth.
 - Ids: a prefix of capital letters proper to the plan, then digits, a suffix of letters allowed (T01, T02, T02B; AS01, AS02 for a plan `auth-sso` when T is taken). The branches `task/<id>` belong to the repository, not to a plan: two plans of a repository never share a prefix. `plan-lint.mjs --used-prefixes` lists the prefixes in use (other plans, branches `task/*`); `D`, `H` and `E` alone are left to the prerequisites. Tasks added during a run take a suffix.
 - One model and one effort per task, the model with its reason: see "Model and effort of each task". A task takes the model of its most demanding part.
-- Token estimate per task: 0.5 × max_turns × targeted context size, plus 30 % for the verification and the evaluation. On the pilot, the actual figure was 3 to 8 times higher: an order of magnitude, not a budget.
+- Token estimate per task: an order of magnitude, not a budget. Take the size of the context the task targets (the files it reads and changes), multiply it by the number of exchanges you expect, and add 30 % for the verification and the evaluation. On the pilot, the actual figure was 3 to 8 times higher than the estimate made that way.
 
 ## Model and effort of each task
 
@@ -85,9 +85,7 @@ owned_files:
   - path/**
 resources: []           # shared database, port…: serializes the tasks
 prerequisites: []       # ids of PREREQUISITES.md: the task waits until they are done
-context_budget: 40%
 token_estimate: 1.0M
-max_turns: 60
 challenge: true         # optional, only on a risky task: a challenger changes its code after a passed evaluation (default false: leave the line out)
 verification:
   - "<real command, found during the exploration>"
@@ -96,7 +94,8 @@ definition_of_done:
 ---
 
 ## Launch prompt
-You carry out T01 on the branch task/T01. Read DISCOVERY.md first,
+You carry out T01 on the branch your instructions give (task/T01, or
+a resumed branch). Read DISCOVERY.md first,
 then the files listed in Useful context.
 Change nothing outside owned_files. Ask no question:
 if you are blocked, finish with the status blocked and say why.

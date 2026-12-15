@@ -1426,6 +1426,27 @@ await test('W5: max_fixes and max_auto_decisions read from args, under their 0.1
   assert.equal(start.cmd, 'run-start'); assert.deepEqual(start.E, { phase: 1, mode: 'phase', parallelism: 2, max_fixes: 1, max_auto_decisions: 5 })
   drained('W5 progress', b.q)
 })
+await test('W5R: the prompt of each fix says which fix it is out of max_fixes, and what follows the last one; another max_fixes changes the numbers', async () => {
+  const run = async (max, name) => {
+    const gaps = ['[code] G1']
+    const q = { 'plan-reader': [plan(T00)], 'T00 · worker': [report(0)], 'T00 · verification': [], 'T00 · evaluation': [], 'T00 · replanning': [NOTHING], 'T00 · progress': [SOK] }
+    for (let i = 0; i <= max; i++) { q['T00 · verification'].push(ok(i + 1)); q['T00 · evaluation'].push({ verdict: 'fail', gaps }) }
+    for (let i = 1; i <= max; i++) q[`T00 · fix ${i}`] = [report(i)]
+    return await scenario(name, q, { max_fixes: max })
+  }
+  const a = await run(2, 'W5R 2')
+  assert.equal(a.res.tasks[0].status, 'blocked')
+  const f1 = byLabel(a.calls, 'T00 · fix 1')[0].prompt, f2 = byLabel(a.calls, 'T00 · fix 2')[0].prompt
+  assert.ok(f1.includes('This is fix 1 out of 2 allowed. If this one is rejected too, 1 more fix remains; after the last one, a task still rejected is blocked and waits for a human.'), f1)
+  assert.ok(f2.includes('This is fix 2 out of 2 allowed. It is the last one: if it is rejected too, the task is blocked and waits for a human.'), f2)
+  drained('W5R 2', a.q)
+  const b = await run(3, 'W5R 3')
+  const g = i => byLabel(b.calls, `T00 · fix ${i}`)[0].prompt
+  assert.ok(g(1).includes('This is fix 1 out of 3 allowed. If this one is rejected too, 2 more fixes remain; after the last one, a task still rejected is blocked and waits for a human.'), g(1))
+  assert.ok(g(2).includes('This is fix 2 out of 3 allowed. If this one is rejected too, 1 more fix remains; after the last one, a task still rejected is blocked and waits for a human.'), g(2))
+  assert.ok(g(3).includes('This is fix 3 out of 3 allowed. It is the last one: if it is rejected too, the task is blocked and waits for a human.'), g(3))
+  drained('W5R 3', b.q)
+})
 await test('W6: run end — the tasks waiting on a prerequisite and the needs-human tasks waiting for a rerun reach run-end', async () => {
   const T02 = { ...T00, id: 'T02', file: 'plans/p/tasks/T02.md', resources: [], status: 'needs-human' }
   const { res, calls, q } = await scenario('W6', { 'plan-reader': [planOpened({ ...T00, open_prerequisites: ['D5'] }, T02)], 'run end · progress': [COK] }, AP)

@@ -447,6 +447,12 @@ Checked by /orchestre:ready on 2026-11-03: not ready.
     assert.match(lint(d).out, /phase 1 2\.7M · total 2\.7M/)
   })
 
+  test('context_budget and max_turns (dropped from the template): a task that still carries them stays valid, without a warning', () => {
+    const d = plan('legacy-budget', { T01: task('T01').replace('token_estimate: 1.0M', 'context_budget: 40%\ntoken_estimate: 1.0M\nmax_turns: 60') })
+    const r = lint(d, '--json')
+    assert.equal(r.code, 0, r.out + r.err); assert.deepEqual(r.json.errors, []); assert.deepEqual(r.json.warnings, [])
+    assert.equal(r.json.tasks[0].token_estimate, 1)
+  })
   test('merges read on the first parent only: a worker commit "task T03: …" inside the branch of T04 does not merge T03', () => {
     const d = plan('firstparent', { T03: task('T03'), T04: task('T04') })
     git('add', '.'); git('commit', '-qm', 'plan firstparent'); git('switch', '-qc', 'plan/firstparent')

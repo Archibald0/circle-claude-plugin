@@ -124,7 +124,7 @@ export type Piece = { t: string; c?: string; b?: boolean; d?: boolean; f?: strin
 export type Line = Piece[]
 
 // An action of the pane: a text prepared in the prompt, never sent; its key (1 to 9 on the lines of "Your turn"), its help
-export type Action = { hotkey: string | null; prompt: string; help: string; key?: string; mode?: 'select'; op?: ActionOp; ref?: ItemRef; page?: number; bracket?: true; issue?: string; option?: string; rulings?: { issue: string; option: string }[]; prerequisite?: string }
+export type Action = { hotkey: string | null; prompt: string; help: string; key?: string; mode?: 'select'; op?: ActionOp; ref?: ItemRef; page?: number; bracket?: true; issue?: string; option?: string; rulings?: { issue: string; option: string }[]; prerequisite?: string; refs?: ItemRef[] }
 // key: the item of "Your turn" it comes from; mode select: a first press shows the detail card, a second one closes it
 // (0.16.0; it acted in 0.14.0). op (0.16.0): what the button does instead of preparing the prompt: done, ticket (progress.mjs
 // run by the mod; prompt: the /orchestre:done it falls back to), edit, save, cancel (the text field), undo, page (to page).
@@ -133,7 +133,9 @@ export type Action = { hotkey: string | null; prompt: string; help: string; key?
 // 0.21.0, on an issue (issue: its id): rule (option: the one recorded, progress.mjs rule), other (the text field, whose save
 // records a free ruling), release ([ Decide later ], progress.mjs release); acceptAll (rulings: one rule of a list); on a
 // manual action or an environment, did (prerequisite: its id, progress.mjs did)
-export type ActionOp = 'done' | 'ticket' | 'edit' | 'save' | 'cancel' | 'undo' | 'page' | 'closePlan' | 'reopenPlan' | 'rule' | 'other' | 'release' | 'acceptAll' | 'did'
+// 1.0.0, on the folded line of the auto-decisions: doneAll (refs: the auto-decisions, one progress.mjs ack of the list), goOver (its prompt, nothing sent), unfold
+// ([ Show the N ], also the key of the line), fold ([ Fold ])
+export type ActionOp = 'done' | 'ticket' | 'edit' | 'save' | 'cancel' | 'undo' | 'page' | 'closePlan' | 'reopenPlan' | 'rule' | 'other' | 'release' | 'acceptAll' | 'did' | 'doneAll' | 'goOver' | 'unfold' | 'fold' | 'more' | 'less'
 
 // The last action of the pane, with its Undo button (0.16.0). 0.21.0: kind rule, rulings the issues recorded (and the option
 // chosen, null for a free answer), bulk for [ Accept the N recommended ]; kind did, did the prerequisite and the day noted.
@@ -146,8 +148,8 @@ export type LastAction = { text: string; kind: 'done' | 'ticket' | 'edit' | 'rul
 // For the detail card (0.17.0): kind, what it is ("manual action", "review"…); what, its text without the id in front;
 // when, the moment to act ("Now", "Before phase 3"…), and where, the place to act from, both drawn from the state of the
 // plan; blocks, the tasks a prerequisite holds back; how and check, the steps and the evidence of a prerequisite;
-// moment and rank (0.19.0), the label drawn on the right of the line ("now", "at run stop", "after phase 1"…) and the rank
-// that sorts the list (0 for now, 0.2 at run stop, 99 before the PR)
+// moment and rank (0.19.0), the label drawn on the right of the line ("now", "overdue", "at run stop", "after phase 1"…) and the rank
+// that sorts the list (0 for now, 0.1 overdue, 0.2 at run stop, 99 before the PR)
 // issue (0.21.0): the issue the item stands for (an issue, or a waiting task that carries one), answered from its detail card;
 // did (0.21.0): a manual action or an environment, which [ ✓ I did it ] notes done
 export type YourTurnItem = { key: string; group: 'settle' | 'review' | 'decision'; task: string; g: Piece; text: string; detail?: string; prompt: string; help: string; ack?: string; toTicket?: string; ref?: ItemRef; kind: string; what: string; when: string; moment: string; rank: number; where: string; blocks?: string[]; how?: string[]; check?: string; issue?: IssueView; did?: boolean }
@@ -174,6 +176,10 @@ declare module 'claude-code' {
       selected: string | null
       // The page of "Your turn" shown, from 0 (0.16.0)
       page: number
+      // The open auto-decisions each have a line of their own, instead of one folded line (1.0.0)
+      unfolded: boolean
+      // The key of the item whose detail card shows whole, null: compact (1.0.0)
+      expandedKey: string | null
       // The text of the item of the detail card is being edited (0.16.0)
       editing: boolean
       // The last action of the pane, which Undo cancels; null: none (0.16.0)

@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/orchestre-0.25.1-E8743B" alt="orchestre 0.25.1">
+  <img src="https://img.shields.io/badge/orchestre-0.26.0-E8743B" alt="orchestre 0.26.0">
   <img src="https://img.shields.io/badge/Claude%20Code-%E2%89%A5%202.1.287-1F2340" alt="Claude Code 2.1.287 or later">
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A5%2018-1F2340" alt="Node.js 18 or later">
 </p>
@@ -47,7 +47,7 @@ Once orchestre is [installed](#install), at the root of your repository, on its 
 ```
 
 - `/orchestre:prepare` installs orchestre in the repository first if needed. It gives each task a model, and asks every open decision; you can defer some. Claude starts it without the command only when you name orchestre: "prepare an orchestre plan for…". The words orchestrator or agents alone do not start it.
-- `/orchestre:run` asks the mode: stop at each phase (advised for a first plan), stop on a major deviation, or autonomous.
+- `/orchestre:run` announces the mode and the parallelism in one line, without asking, when `orchestre.config.json` gives both `default_mode` and `max_parallelism` (the template of `/orchestre:prepare` writes them). To change them, edit `default_mode` and `max_parallelism` in `orchestre.config.json` and commit the file on the integration branch between two runs, or ask for another mode and the pilot edits and commits it; a run already launched is not interrupted, and the change holds from the next `/orchestre:run`. Without these two keys, it asks the mode: stop at each phase (advised for a first plan), stop on a major deviation, or autonomous.
 - At the end, `plan/<name>` is ready for a pull request. The summary lists the auto-decisions and the files to review, and `[ PR draft in the prompt ]` in `/progress` drafts the PR text, with the reviews as a task list. What is left in "Your turn" closes from the pane, or with `/orchestre:done plans/<name>` in one answer, and `[ Close the plan ]` makes the plan disappear from the display. Pushing, merging into `main` and deploying stay with you.
 
 The path of each task during a run:
@@ -147,7 +147,7 @@ To try orchestre on a toy repository first: [First try](docs/reference.md#first-
 
 | Key | Action |
 | :- | :- |
-| <kbd>1</kbd> to <kbd>9</kbd> | Show a line of "Your turn" in the detail card: when and where to act, what it is (the steps of a prerequisite included), its buttons. A second press closes it. |
+| <kbd>1</kbd> to <kbd>9</kbd> | Show a line of "Your turn" in the detail card: when and where to act, what it is (`[ more ]` adds the steps of a prerequisite, the blocker and the check), its buttons. A second press closes it. From two open auto-decisions, they share one folded line, the last: its key unfolds the list, as `[ Show the N ]` does. |
 | <kbd>l</kbd> | Switch the log card between its last entries and the whole log (its counter, "l: all (24)"). |
 | <kbd>Esc</kbd> | Close the pane. |
 
@@ -155,7 +155,9 @@ The actions are buttons, in brackets, without a key:
 
 | Button | Where | What it does |
 | :- | :- | :- |
-| `[ Review with Claude ]`, `[ Go over with Claude ]`, `[ Ask Claude ]`… | Detail card | Prepares the item's request in the prompt; nothing is sent without you. |
+| `[ Review with Claude ]`, `[ Go over with Claude ]`, `[ Ask Claude ]`… | Detail card | Prepares the item's request in the prompt; nothing is sent without you. In a narrow pane, the compact card of a review or an auto-decision shortens it to `[ Review ]` or `[ Go over ]`. |
+| `[ more ]`, `[ less ]` | Detail card | `[ more ]` shows the whole card (blocker, steps, check, the command the first button prepares); it shows only when something is hidden. `[ less ]` folds it back. |
+| `[ Go over with Claude ]`, `[ ✓ All done ]`, `[ Show the N ]`, `[ Fold ]` | Folded line of the auto-decisions, under "Your turn" | Fills the prompt with all the open auto-decisions (nothing is sent), closes them all at once (`[ Undo ]` brings them back), gives each its own line, or folds them again. |
 | `[ ✓ Done ]`, `[ → Ticket ]`, `[ ✎ Edit text ]` | Detail card of a review or an auto-decision | Marks it done, moves it to the tickets to open after the PR, or changes its text. At once, without a turn of Claude. |
 | `[ A · recommended ]`, `[ B ]`…, `[ Other… ]`, `[ Ask Claude ]`, `[ Decide later ]` | Detail card of an issue (also during a run) | Records a ruling on an option or as a free answer, fills the prompt, or releases the task the issue holds. Recorded in `progress.json`, applied by `apply`. |
 | `[ Accept the N recommended ]` | "Your turn" card | Rules the recommended options of several issues at once, human issues left out. Recorded in `progress.json`, applied by `apply`. |
@@ -174,7 +176,7 @@ More:
 
 - [`docs/reference.md`](docs/reference.md): installation, each command in detail, the progress display, what a run does, known limits, development.
 - [`docs/configuration.md`](docs/configuration.md): the settings orchestre writes into a repository, sharing with a team, `orchestre.config.json`.
-- [`docs/upgrading.md`](docs/upgrading.md): from each version to the next, 0.11 to 0.25.1.
+- [`docs/upgrading.md`](docs/upgrading.md): from each version to the next, 0.11 to 0.26.0.
 - [Plan format, `format.md`](plugins/orchestre/skills/prepare/format.md): tasks, `PROGRESS.md`, `PREREQUISITES.md`, `HANDOFF.md`, `DISCOVERY.md`, `orchestre.config.json`.
 - [`CHANGELOG.md`](CHANGELOG.md).
 
@@ -183,7 +185,7 @@ More:
 Update between two runs, never during one: `/plugin marketplace update circle`, then `/reload-plugins`.
 
 - **From 0.19 to 0.20.** Settle the open issues of your plans before updating: a `progress.json` of the `/3` format is converted at the first write of 0.20, and an issue left open in it can then only be settled by a free answer.
-- **Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`. Going back from 0.23 to 0.22 is supported too, and from 0.25 to 0.24 (plans and `progress.json` keep their format).
+- **Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`. Going back from 0.23 to 0.22 is supported too, from 0.25 to 0.24, and from 0.26 to 0.25.1 (plans and `progress.json` keep their format).
 - **From 0.17.** The next `/orchestre:prepare`, `/orchestre:ready` or `/orchestre:run` offers to replace four settings rules and to add the new denials of `git push`, in one agreement.
 - **From 0.12.** The next `/orchestre:prepare`, `/orchestre:ready` or `/orchestre:run` offers to replace the settings rules of 0.12, in one agreement.
 - **From 0.11.** The commands move to English (`/orchestre:lancer` becomes `/orchestre:run`, `/suivi` becomes `/progress`…). `/orchestre:ready` or `/orchestre:run` migrates each plan to the new format, after your agreement.

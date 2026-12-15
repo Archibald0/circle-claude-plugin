@@ -385,6 +385,87 @@ test('buttons of "Your turn" (T07B): Done and Ticket on merged duplicate reviews
   expect(open.size).toBe(0)
 })
 
+// 1.0.0 (Q4): from two open auto-decisions, one folded line; All done is one progress.mjs ack of the whole list
+test('folded auto-decisions (1.0.0): All done runs one ack with the 12, then Undo one reopen with the same 12; Go over fills the prompt and sends nothing; Show the 12 and Fold', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  state(on)
+  const w = world(on)
+  const TITLES = Array.from({ length: 12 }, (_, i) => `Decision ${i + 1}`)
+  const open = new Set(TITLES)
+  const write = () => {
+    w.file.text = doc([task('T01', 1, { status: 'merged', attempts: 1 })], {
+      runs: [run({ status: 'finished', end: '2026-10-08T11:58:00+02:00' })],
+      auto_decisions: TITLES.map(title => ({ run: 1, task: 'T01', title, option: 'A', description: '', ...(open.has(title) ? {} : { done: '2026-10-08T12:00:00+02:00' }) })),
+    })
+    w.file.mtime++
+  }
+  write()
+  const calls: string[] = []
+  on('process.run', ($, e) => {
+    const [bin, first, verb] = e.argv
+    if (first === '--version') return bin === 'node' ? { value: { exitCode: 0, stdout: 'v22.1.0\n', stderr: '' } } as never : { deny: `spawn ${bin} ENOENT` } as never
+    const E = JSON.parse(e.init?.stdin ?? '{}') as { items: { text: string }[] }
+    calls.push(`${verb} ${e.init?.stdin}`)
+    for (const { text } of E.items) { if (verb === 'ack') open.delete(text); else open.add(text) }
+    write()
+    return { value: { exitCode: 0, stdout: `progress: ${E.items.length} ${verb === 'ack' ? 'done; they leave' : 'open again; back in'} "Your turn"\n`, stderr: '' } } as never
+  })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.command.run({ ...(CMD('') as object), presentation: { isFullscreen: true, columns: 160 } } as never)
+  const pane = () => $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE })
+  const items = JSON.stringify({ items: TITLES.map(text => ({ kind: 'decision', task: 'T01', text })) })
+  let ui = await pane()
+  // Folded: one line with the key 1, its three buttons; none of the 12 has a line of its own
+  expect((await ui.find({ type: 'Button', key: 'action-1' }))?.props.label).toBe('12 auto-decisions to go over')
+  expect(await ui.find({ type: 'Button', key: 'action-2' })).toBeUndefined()
+  expect((await ui.find({ type: 'Button', key: 'go-over' }))?.props.label).toBe('Go over with Claude')
+  expect((await ui.find({ type: 'Button', key: 'done-all' }))?.props.label).toBe('✓ All done')
+  expect((await ui.find({ type: 'Button', key: 'unfold' }))?.props.label).toBe('Show the 12')
+  // Go over with Claude: every auto-decision in the prompt, nothing sent, nothing run
+  await ui.press({ key: 'go-over' })
+  expect(w.filled).toHaveLength(1)
+  expect(w.filled[0]).toMatch(/^append:Go over the 12 open auto-decisions with me, then close each one with \/orchestre:done once I say it is dealt with:\n1\. T01 · Decision 1: A\n/)
+  expect(w.filled[0]).toContain('12. T01 · Decision 12: A')
+  expect(calls).toEqual([])
+  // All done: one ack with the 12 items, from the root of the repository
+  await ui.press({ key: 'done-all' })
+  await ui.unmount()
+  expect(calls).toEqual([`ack ${items}`])
+  expect(w.toasts.at(-1)).toBe('12 done; they leave "Your turn"')
+  ui = await pane()
+  expect(await ui.find({ type: 'Button', key: 'action-1' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: '12 auto-decisions done' })).toBeDefined()
+  // Undo: one reopen with the same 12 items; the folded line is back
+  await ui.press({ key: 'undo' })
+  await ui.unmount()
+  expect(calls).toEqual([`ack ${items}`, `reopen ${items}`])
+  expect(w.toasts.at(-1)).toBe('Undone: 12 auto-decisions are back in "Your turn".')
+  expect([...open]).toEqual(TITLES)
+  ui = await pane()
+  expect(await ui.find({ type: 'Button', key: 'undo' })).toBeUndefined()
+  expect((await ui.find({ type: 'Button', key: 'action-1' }))?.props.label).toBe('12 auto-decisions to go over')
+  // Show the 12: each has its line, keys 1 to 9 and a second page, [ Fold ] to go back
+  await ui.press({ key: 'unfold' })
+  await ui.unmount()
+  ui = await pane()
+  expect((await ui.find({ type: 'Button', key: 'action-1' }))?.props.label).toBe('T01 · Decision 1: A')
+  expect((await ui.find({ type: 'Button', key: 'action-9' }))?.props.label).toBe('T01 · Decision 9: A')
+  expect((await ui.find({ type: 'Button', key: 'page' }))?.props.label).toBe('Next 3 ›')
+  expect(await ui.find({ type: 'Button', key: 'go-over' })).toBeUndefined()
+  await ui.press({ key: 'page' })
+  await ui.unmount()
+  ui = await pane()
+  expect((await ui.find({ type: 'Button', key: 'action-3' }))?.props.label).toBe('T01 · Decision 12: A')
+  expect((await ui.find({ type: 'Button', key: 'fold' }))?.props.label).toBe('Fold')
+  await ui.press({ key: 'fold' })
+  await ui.unmount()
+  ui = await pane()
+  expect((await ui.find({ type: 'Button', key: 'action-1' }))?.props.label).toBe('12 auto-decisions to go over')
+  expect(await ui.find({ type: 'Button', key: 'page' })).toBeUndefined()
+  await ui.unmount()
+  expect(calls).toHaveLength(2)
+})
+
 test('[ Close the plan ] (0.16.1): the banner goes at once, the pane closes at the next prompt, the plan is no longer followed; /progress plans/<name> and Reopen', async ($, on) => {
   mock.clock(on, { now: T0 })
   state(on)
@@ -639,7 +720,7 @@ test('where the pane does not open: /progress gives the state as text, "⤢ Deta
   on('ui.toast', ($, e) => { toasts.push(e.text); return { value: undefined } })
   on('ui.open', () => ({ value: { isPlaced: false as const } }) as never)
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
-  expect((await $.command.run(CMD(''))).text ?? '').toMatch(/^■ demo {2}.*\n\n⚠ Your turn {3}1 now · 1 to settle/)
+  expect((await $.command.run(CMD(''))).text ?? '').toMatch(/^■ demo {2}.*\n\n⚠ Your turn\n {2}1 now · 1 to settle/)
   const ui = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...BAND })
   await ui.press({ key: 'details' })
   await ui.unmount()
@@ -947,6 +1028,16 @@ test('/progress demo, without a repository: a run played in memory, marked DEMO,
   await p.unmount()
   expect(filled).toEqual([])
   expect(toasts.at(-1) ?? '').toMatch(/^Demo: this button would prepare in the prompt "Plan showcase-site: 5\/5 tasks merged/)
+  // The two auto-decisions of the demo share one line (1.0.0): its buttons say what they would do and run nothing (no process.run here)
+  const folded = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE })
+  expect((await folded.find({ type: 'Button', key: 'unfold' }))?.props.label).toBe('Show the 2')
+  await folded.press({ key: 'done-all' })
+  expect(toasts.at(-1) ?? '').toBe('Demo: nothing is written. In a real plan, this button marks the 2 auto-decisions done; Undo brings them back. (15000 ms)')
+  await folded.press({ key: 'go-over' })
+  expect(toasts.at(-1) ?? '').toMatch(/^Demo: this button would prepare in the prompt "Go over the 2 open auto-decisions with me, then/)
+  await folded.press({ key: 'unfold' })
+  await folded.unmount()
+  expect(filled).toEqual([])
   // A minute after the end, the real progress comes back: here, nothing to follow; the pane of the demo closes
   expect(closed).toEqual([])
   await clock.advance(60000)
@@ -1271,4 +1362,77 @@ test('answer an issue (0.21.0): the options of an issue without an entry in ISSU
     expect(!!(await ui.find({ type: 'Text', text: /no entry in ISSUES\.json: the actions of option A are unknown; answer with a text/ }))).toBe(register == null)
     await ui.unmount()
   }
+})
+
+// 1.0.0: the detail card is compact; [ more ] and [ less ] give the whole text and the bounded one; [ ✎ Edit text ] opens it whole;
+// the help note stays until a button of the card is used, the setting kept in $.store ('detailHelp')
+test('compact detail card (1.0.0): [ more ] and [ less ], Edit text opens it whole, the help note until a button is used', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  state(on)
+  const saved = store(on, {})
+  const w = world(on)
+  const long = 'Hotel sites served only over plain http cannot be read, and one such site could fail a whole run. Keep the https-only reading as a documented limit, and report the hotels that were skipped at the end of each run, one line each, so that the team can contact them. This stays the rule until a later version reads them.'
+  w.file.text = doc([task('T01', 1, { status: 'merged', attempts: 1 })], {
+    runs: [run({ status: 'finished', end: '2026-10-08T11:58:00+02:00' })],
+    auto_decisions: [{ run: 1, task: 'T01', title: long, option: 'A', description: '' }],
+  })
+  progressScript(on, w)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.command.run({ ...(CMD('') as object), presentation: { isFullscreen: true, columns: 160 } } as never)
+  const pane = () => $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE })
+  const pressIn = async (...keys: string[]) => { for (const key of keys) { const ui = await pane(); await ui.press({ key }); await ui.unmount() } }
+  await pressIn('action-1')
+  let ui = await pane()
+  // Compact: the bounded text and [ more ]; the whole end of the text is not there; the note shows
+  expect(await ui.find({ type: 'Button', key: 'detail-more' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'detail-less' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /until a later version reads them/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^First button: fills the prompt, sends nothing/ })).toBeDefined()
+  await ui.unmount()
+  // [ more ]: the whole text, [ less ]; [ less ]: bounded again
+  await pressIn('detail-more')
+  ui = await pane()
+  expect(await ui.find({ type: 'Text', text: /until a later version reads them/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'detail-less' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'detail-more' })).toBeUndefined()
+  await ui.unmount()
+  await pressIn('detail-less')
+  ui = await pane()
+  expect(await ui.find({ type: 'Button', key: 'detail-more' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /until a later version reads them/ })).toBeUndefined()
+  await ui.unmount()
+  // More and Less are not "using a button": the note stays and nothing is kept
+  expect(saved.get('detailHelp')).toBeUndefined()
+  // Edit text opens the card whole: after Cancel, the whole text is shown
+  await pressIn('detail-edit', 'detail-cancel')
+  ui = await pane()
+  expect(await ui.find({ type: 'Text', text: /until a later version reads them/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'detail-less' })).toBeDefined()
+  // A button of the card was used: no note any more, and the setting is kept
+  expect(saved.get('detailHelp')).toBe(true)
+  expect(await ui.find({ type: 'Text', text: /^First button: fills the prompt/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+// 1.0.0: without a store that keeps the setting, the help note stays shown after a button is used
+test('compact detail card (1.0.0): when the store refuses the setting, the help note stays shown', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  state(on)
+  on('store.get', () => ({ value: null }) as never)
+  on('store.set', () => { throw new Error('no store') })
+  const w = world(on)
+  w.file.text = doc([task('T01', 1, { status: 'merged', attempts: 1 })], {
+    runs: [run({ status: 'finished', end: '2026-10-08T11:58:00+02:00' })],
+    auto_decisions: [{ run: 1, task: 'T01', title: 'Retry threshold', option: 'A', description: '' }],
+  })
+  progressScript(on, w)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.command.run({ ...(CMD('') as object), presentation: { isFullscreen: true, columns: 160 } } as never)
+  const pane = () => $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE })
+  const pressIn = async (...keys: string[]) => { for (const key of keys) { const ui = await pane(); await ui.press({ key }); await ui.unmount() } }
+  await pressIn('action-1', 'detail-ticket')
+  await pressIn('action-1')
+  const ui = await pane()
+  expect(await ui.find({ type: 'Text', text: /^First button: fills the prompt/ })).toBeDefined()
+  await ui.unmount()
 })
