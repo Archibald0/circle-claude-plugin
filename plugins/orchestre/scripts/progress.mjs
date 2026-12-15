@@ -1523,7 +1523,10 @@ const shorten = (xs, max) => (xs.length > max ? [...xs.slice(0, max - 1), `+${xs
 //   prerequisite that holds back no task left ........................... before the next (first) run, rank 98
 //   review of a task of phase k ......................................... after phase k
 //   auto-decision of a task of phase k .................................. before phase k + 1
+//   auto-decision of a task of phase k, once phase k + 1 has started .... overdue, line Later, at its head (1.0.0, D1)
 //   auto-decision of the last phase; review of the source plan, or of a plan all merged ... before the PR
+// "Started" is read from progress.json alone, as the pane does: a run began on that phase or a later one, or a task of it or of
+// a later one left `todo` and `added` (cancelled never counts) or has a step noted. `overdue` is not `now`: it moves no counter.
 // P: { now, updated, tasks: [{ id, phase, status, step, start, end }] (cancelled included), runs: [{ status, phase, start, ruled }],
 //      prerequisites: open [{ id, type, blocks }], issues: open [{ task, options }] (options: how many), reviews: open [{ task, phase, text }],
 //      decisions: open [{ task }], lint: { ok, errors }, tickets, note }; dates in ms. Returns the lines of the answer.
@@ -1534,7 +1537,8 @@ function momentLines(P) {
   const run = runs.at(-1) ?? null, live = !!run && run.status === 'in-progress'
   // A run in progress that has not written for 45 minutes gives no news: its tasks in a step no longer count as running
   const active = live && !(P.updated != null && P.now - P.updated >= 45 * 60000)
-  const NOW = { moment: 'now', rank: 0 }, STOP = { moment: 'at run stop', rank: 0.2 }, PR = { moment: 'before the PR', rank: 99 }
+  const NOW = { moment: 'now', rank: 0 }, STOP = { moment: 'at run stop', rank: 0.2 }, PR = { moment: 'before the PR', rank: 99 }, OVERDUE = { moment: 'overdue', rank: 0.1 }
+  const started = k => runs.some(r => r.phase >= k) || tasks.some(t => t.phase >= k && t.status !== 'cancelled' && (t.step != null || (t.status !== 'todo' && t.status !== 'added')))
   const after = k => ({ moment: `after phase ${k}`, rank: k }), before = k => ({ moment: `before phase ${k}`, rank: k - 0.5 })
   const session = live ? STOP : NOW
   const ask = p => (p.options > 0 ? NOW : session)
@@ -1572,7 +1576,7 @@ function momentLines(P) {
   }
   for (const d of P.decisions) {
     const phase = phaseOf(d.task)
-    put(5, allMerged || phase == null || phase >= maxPhase ? PR : before(phase + 1), { count: 'auto-decision' })
+    put(5, allMerged || phase == null || phase >= maxPhase ? PR : started(phase + 1) ? OVERDUE : before(phase + 1), { count: 'auto-decision' })
   }
   // By rank, then prerequisites, tasks, issues, plan-lint, reviews, auto-decisions; the same kind at the same moment is counted
   items.sort((a, b) => a.rank - b.rank || a.order - b.order)

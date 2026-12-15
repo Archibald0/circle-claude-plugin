@@ -2,6 +2,14 @@
 
 Update the plugin between two runs, never during one: `/plugin marketplace update circle`, then `/reload-plugins` ([Update](reference.md#update)). Version history: [`CHANGELOG.md`](../CHANGELOG.md). Back to the [README](../README.md).
 
+## From 0.25.1 to 0.26.0
+
+`progress.json` stays `orchestre-progress/4` and the plans keep their format: a task that still carries `context_budget` or `max_turns` stays valid, without a warning. 0.26.0 changes the pane, the skills `prepare` and `run` and the text of the fix prompt, so going back to 0.25.1 is supported. Update between two runs, never during one, then `/reload-plugins`, or a new session.
+
+1. Nothing to migrate. A plan written before 0.26.0 runs as it is.
+2. A plan whose `orchestre.config.json` already gives both `default_mode` (`auto`, `deviation` or `phase`) and `max_parallelism`, as the template of `/orchestre:prepare` writes them, is announced from the first `/orchestre:run` after the update: one line, no question. Check those two keys before that run. To change them, edit `default_mode` and `max_parallelism` in `orchestre.config.json` and commit the file on the integration branch between two runs, or ask for another mode and the pilot edits and commits it; a run already launched is not interrupted, and the change holds from the next `/orchestre:run`. To be asked again, leave out one of the two keys and commit the config on the integration branch.
+3. In the `/progress` pane, two or more open auto-decisions now fold into one line (`[ Show the N ]` unfolds them), and the Detail card is compact (`[ more ]` shows it whole). An auto-decision whose next phase has started shows `overdue`, in the pane, in `/orchestre:status` and in `progress.mjs status`.
+
 ## From 0.25.0 to 0.25.1
 
 `progress.json` stays `orchestre-progress/4` and the plans keep their format: 0.25.1 changes no behavior (only a comment of `plan-lint`, `docs/reference.md` and the tests), so going back to 0.25.0 is supported. Update between two runs, never during one, then `/reload-plugins`, or a new session.

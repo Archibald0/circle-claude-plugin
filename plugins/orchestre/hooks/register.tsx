@@ -9,7 +9,9 @@
 //   - the pane opened by itself at the first run started during the session (0.13.0);
 //   - in the detail card of a review or an auto-decision, the buttons Done, Ticket and Edit text, and Undo (0.16.0);
 //   - in the detail card of an issue, its options, Other…, Ask Claude and Decide later; under the list, Accept the N
-//     recommended; in the card of a manual action, I did it (0.21.0).
+//     recommended; in the card of a manual action, I did it (0.21.0);
+//   - from two open auto-decisions, one folded line under the others with Go over with Claude, All done (one ack of the
+//     list, one reopen to undo it) and Show the N; Fold goes back (1.0.0).
 // In the repository, it writes only through scripts/progress.mjs, the sole writer of progress.json: the buttons Done,
 // Ticket, Edit text, the options of an issue (rule), Other… (rule with a text), Decide later (release), Accept the N
 // recommended (rule of a list), I did it (did) and Undo (reopen, relabel, unrule, undid) run it ($.process.run), with the
@@ -41,6 +43,10 @@ const alert = atom({ plugin: 'orchestre', key: 'alert' } as const, null)
 const autoOpened = atom({ plugin: 'orchestre', key: 'autoOpened' } as const, false)
 // "Your turn" (0.16.0): its page, the text of the detail card being edited, the last action of the pane
 const page = atom({ plugin: 'orchestre', key: 'page' } as const, 0)
+// 1.0.0: the open auto-decisions are folded into one line, until [ Show the N ] gives each its own (view-model.mjs yourTurnRows)
+const unfolded = atom({ plugin: 'orchestre', key: 'unfolded' } as const, false)
+// 1.0.0: the key of the item whose detail card shows whole ([ more ]); the card of any other item is compact
+const expandedKey = atom({ plugin: 'orchestre', key: 'expandedKey' } as const, null)
 const editing = atom({ plugin: 'orchestre', key: 'editing' } as const, false)
 const last = atom({ plugin: 'orchestre', key: 'last' } as const, null)
 
@@ -57,6 +63,22 @@ let alerted: string | null = null
 // $.state, so that neither /clear nor a reload of the module opens it again
 let autoOpenedHere = false
 let sessionStart: number | null = null
+// 1.0.0: a button of the detail card was used once: its help note no longer shows. Kept in $.store ('detailHelp'); without a store, it stays shown
+let helpSeen = false
+// The version of the plugin, read once from its manifest (1.0.0); null when plugin.json cannot be read: the header stays as it was
+let versionRead = false
+let pluginVersion: string | null = null
+async function versionOf($: EngineInterface): Promise<string | null> {
+  if (versionRead) return pluginVersion
+  try {
+    const m = JSON.parse(String(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)))
+    pluginVersion = typeof m?.version === 'string' && m.version ? m.version : null
+    versionRead = true
+  } catch {
+    pluginVersion = null
+  }
+  return pluginVersion
+}
 
 const parent = (p: string) => p.replace(/\/+$/, '').replace(/\/[^/]*$/, '') || '/'
 
@@ -290,6 +312,7 @@ async function startFollowing($: EngineInterface): Promise<void> {
     if (old != null) { saved = old === true; await $.store.set('sound', saved).catch(() => undefined) }
   }
   soundOn = saved === true
+  helpSeen = (await $.store.get('detailHelp').catch(() => null)) === true
   await refresh($, true).catch(() => undefined)
   $.clock.every(REREAD_MS, () => { void refresh($, false).catch(() => undefined) })
   $.clock.every(IMAGE_MS, () => { void animate($).catch(() => undefined) })
@@ -399,8 +422,8 @@ export const register: Register = on => {
     }
     const elsewhere = chosenPlan ? await notFollowed($, chosenPlan, inst) : ''
     const now = await $.clock.now()
-    if (words.includes('text')) return { text: elsewhere + stateText(inst, now) }
-    return { text: elsewhere + ((await openPane($, inst)) ? `Progress of ${inst.plan} opened in the pane.` : stateText(inst, now)) }
+    if (words.includes('text')) return { text: elsewhere + stateText(inst, now, await versionOf($)) }
+    return { text: elsewhere + ((await openPane($, inst)) ? `Progress of ${inst.plan} opened in the pane.` : stateText(inst, now, await versionOf($))) }
   })
 
   // The banner: during a run, then the end state until it is hidden or a run starts again. The band is shared: what the
@@ -450,7 +473,7 @@ export const register: Register = on => {
     const full = await read($, fullLog)
     const chosen = await read($, selected)
     const isEditing = await read($, editing)
-    const p = pane(inst, now, e.props.bodyColumns, { animated: true, fullLog: full, since: previousVisit, selected: chosen, page: await read($, page), editing: isEditing, draft, last: await read($, last) })
+    const p = pane(inst, now, e.props.bodyColumns, { animated: true, fullLog: full, since: previousVisit, selected: chosen, page: await read($, page), editing: isEditing, draft, last: await read($, last), unfolded: await read($, unfolded), expanded: chosen != null && (await read($, expandedKey)) === chosen, helpSeen, version: await versionOf($) })
     // The selected item is gone (settled, merged): its detail card closes, and the edit with it
     if (chosen && !p.selection) void update($, selected, () => null).catch(() => undefined)
     if (isEditing && !p.selection) void update($, editing, () => false).catch(() => undefined)
@@ -520,6 +543,12 @@ async function openFromBanner($: EngineInterface, target: Section | null): Promi
 // A line of "Your turn" (1 to 9, or a click): a first press shows it in the detail card, a second press on the same line
 // closes it (0.16.0; it acted in 0.14.0). The buttons (0.16.0): the action of the item prepares its prompt and closes the
 // detail card; Done, Ticket, Edit text, Save and Undo run progress.mjs; the page button shows the other page.
+function noteHelpSeen($: EngineInterface): void {
+  if (helpSeen) return
+  // Hidden only once the store has kept it: without a store (or when it refuses), the note stays shown
+  void Promise.resolve().then(() => $.store.set('detailHelp', true)).then(() => { helpSeen = true }, () => undefined)
+}
+
 async function press($: EngineInterface, action: Action): Promise<void> {
   if (action.mode === 'select' && action.key) {
     const key = action.key
@@ -530,9 +559,22 @@ async function press($: EngineInterface, action: Action): Promise<void> {
     scrollTo($, 'detail')
     return
   }
+  // The help note of the detail card goes once one of its buttons is used (a button of the card carries its item's key)
+  if (action.key && action.mode !== 'select' && action.op !== 'more' && action.op !== 'less') noteHelpSeen($)
   switch (action.op) {
     case 'done': case 'ticket': return closeItem($, action)
-    case 'edit': draft = action.ref?.shown ?? null; await update($, editing, () => true); return
+    case 'doneAll': return closeAll($, action)
+    // The folded line of the auto-decisions: each gets its own line, or back to one (the page and the item shown go back to the start)
+    case 'unfold': case 'fold':
+      await update($, unfolded, () => action.op === 'unfold')
+      await update($, page, () => 0)
+      await update($, selected, () => null)
+      await update($, editing, () => false)
+      scrollTo($, 'yourTurn')
+      return
+    // 1.0.0: [ more ] and [ less ] on the detail card; [ ✎ Edit text ] opens the card unfolded, so that Cancel leaves it whole
+    case 'more': case 'less': await update($, expandedKey, () => action.op === 'more' ? (action.key ?? null) : null); return
+    case 'edit': draft = action.ref?.shown ?? null; await update($, expandedKey, () => action.key ?? null); await update($, editing, () => true); return
     // An issue (0.21.0): an option, all the recommended ones, the text field of Other…, Decide later; a manual action done
     case 'rule': return action.issue && action.option ? recordRulings($, [{ issue: action.issue, option: action.option }], false) : undefined
     case 'acceptAll': return recordRulings($, action.rulings ?? [], true)
@@ -586,7 +628,7 @@ async function runProgress($: EngineInterface, verb: 'ack' | 'ticket' | 'reopen'
 
 // What Undo cancels, the last first: kept here, so that /clear does not lose it; the plan it was done on. 0.21.0: a ruling
 // (rulings, bulk) or a prerequisite noted done (did), whose line and Undo follow the plan (view-model.mjs lastLine)
-type Done = { plan: string; op: 'done' | 'ticket' | 'edit' | 'rule' | 'did'; ref?: ItemRef; prev: string | null; text: string; texts: string[]; rulings?: { issue: string; option: string | null }[]; bulk?: boolean; did?: { prerequisite: string; day: string } }
+type Done = { plan: string; op: 'done' | 'ticket' | 'edit' | 'rule' | 'did'; ref?: ItemRef; items?: { kind: string; task: string | null; text: string }[]; prev: string | null; text: string; texts: string[]; rulings?: { issue: string; option: string | null }[]; bulk?: boolean; did?: { prerequisite: string; day: string } }
 let undoStack: Done[] = []
 // The text typed in the field of the detail card, so far
 let draft: string | null = null
@@ -634,6 +676,23 @@ async function closeItem($: EngineInterface, action: Action): Promise<void> {
   if (already) return written($, null, r.out.replace(/^progress: /, ''))
   const text = `${whoOf(ref)} ${action.op === 'done' ? 'done' : 'moved to tickets'}`
   return written($, { plan: inst.plan, op: action.op === 'done' ? 'done' : 'ticket', ref, prev: null, text, texts: closed }, text)
+}
+
+// [ ✓ All done ] on the folded line: one progress.mjs ack with the whole list, checked whole before any change; the last line
+// says it, with Undo (one progress.mjs reopen with the same list)
+async function closeAll($: EngineInterface, action: Action): Promise<void> {
+  const inst = await read($, snapshot), refs = action.refs ?? []
+  if (!inst || !refs.length) return
+  if (inst.demo) return demoToast($, `marks the ${refs.length} auto-decisions done; Undo brings them back`)
+  const items = refs.map(r => ({ kind: r.kind, task: r.task, text: r.text }))
+  const r = await runProgress($, 'ack', { items })
+  if (!r) { $.ui.toast(`${NODE_MISSING} Nothing is closed.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
+  if (!r.ok) return refused($, r.out)
+  const out = r.out.replace(/^progress: /, '')
+  // Every one was already closed elsewhere: nothing to undo
+  if (/^0 done/.test(out)) return written($, null, out)
+  const text = `${items.length} auto-decisions done`
+  return written($, { plan: inst.plan, op: 'done', items, prev: null, text, texts: [] }, out)
 }
 
 // Save (or Enter in the field): progress.mjs relabel; the text the item had before goes to Undo
@@ -764,6 +823,14 @@ async function undoLast($: EngineInterface): Promise<void> {
     undoStack.pop()
     return written($, null, u.op === 'rule' ? `Undone: ${ids.join(', ')} back in "Your turn".` : `Undone: ${noted} is no longer noted done.`)
   }
+  // [ ✓ All done ]: one progress.mjs reopen with the same list
+  if (u.items) {
+    const r = await runProgress($, 'reopen', { items: u.items })
+    if (!r) { $.ui.toast(`${NODE_MISSING} Nothing is undone.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
+    if (!r.ok) return refused($, r.out)
+    undoStack.pop()
+    return written($, null, `Undone: ${u.items.length} auto-decisions are back in "Your turn".`)
+  }
   const ref = u.ref
   if (!ref) return
   const payload = { kind: ref.kind, task: ref.task, text: ref.text }
@@ -796,7 +863,7 @@ async function act($: EngineInterface, action: Action): Promise<void> {
 }
 
 // The keys of the buttons that are not in the detail card
-const OP_KEYS: Partial<Record<NonNullable<Action['op']>, string>> = { undo: 'undo', page: 'page', closePlan: 'close-plan', reopenPlan: 'reopen-plan', acceptAll: 'accept-all' }
+const OP_KEYS: Partial<Record<NonNullable<Action['op']>, string>> = { undo: 'undo', page: 'page', closePlan: 'close-plan', reopenPlan: 'reopen-plan', acceptAll: 'accept-all', doneAll: 'done-all', goOver: 'go-over', unfold: 'unfold', fold: 'fold' }
 
 // A line of pieces: one Text per piece, in a row
 function draw($: EngineInterface, e: Parameters<EngineInterface['ui']['resolve']>[0], line: Line, itemKey: string) {
@@ -814,7 +881,8 @@ function draw($: EngineInterface, e: Parameters<EngineInterface['ui']['resolve']
         if (action) {
           // A button in brackets (0.16.0), its label without them; the lines of "Your turn" stay plain, with their key
           const label = action.bracket ? m.t.replace(/^\[ (.*) \]$/, '$1') : m.t
-          const key = action.op === 'rule' ? `detail-rule-${action.option}` : action.op ? (OP_KEYS[action.op] ?? `detail-${action.op}`) : action.mode === 'select' ? `action-${action.hotkey ?? `${itemKey}-${i}`}` : action.key ? 'detail-act' : `action-next${itemKey.startsWith('card-closed') ? '-closed' : ''}`
+          // A button with a key (the lines of "Your turn", the folded one too) is named after it
+          const key = action.op === 'rule' ? `detail-rule-${action.option}` : action.hotkey ? `action-${action.hotkey}` : action.op ? (OP_KEYS[action.op] ?? `detail-${action.op}`) : action.mode === 'select' ? `action-${action.hotkey ?? `${itemKey}-${i}`}` : action.key ? 'detail-act' : `action-next${itemKey.startsWith('card-closed') ? '-closed' : ''}`
           return <Button key={key} label={label} {...(action.bracket ? {} : { plain: true })} {...(action.hotkey ? { hotkey: action.hotkey } : {})} onPress={() => press($, action)} />
         }
         return <Text key={`${itemKey}-${i}`} color={m.c} backgroundColor={m.f} bold={m.b} dimColor={m.d} wrap="truncate">{m.t}</Text>

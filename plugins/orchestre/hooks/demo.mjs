@@ -127,7 +127,7 @@ export const SCENARIO = [
   ['T03 in verification', 1, step('T03', 'verification')],
   ['T03 merged: phase 1 finished', 1, close('T03', { status: 'merged', attempts: 2 })],
   ['T04 and T05 start', 1, together(worker('T04', true), worker('T05', false))],
-  ['T05 merged, two reviews', 1, close('T05', { status: 'merged', attempts: 1, reviews: ['README.md: read the installation section again', 'docs/smtp.md: check the name of the variable'] })],
+  ['T05 merged, two reviews and an auto-decision', 1, close('T05', { status: 'merged', attempts: 1, reviews: ['README.md: read the installation section again', 'docs/smtp.md: check the name of the variable'], decisions: [{ title: 'Retry of the SMTP connection', option: 'A', description: '3 attempts' }] })],
   ['T04 in verification', 1, step('T04', 'verification')],
   ['T04 merged: phase 2 finished', 1, close('T04', { status: 'merged', attempts: 1 })],
   ['End of run 2: finished', 1, runEnd('finished')],
@@ -182,6 +182,7 @@ const TO_TRY = /** @type {Record<number, string>} */ ({
   10: 'the "Your turn" card comes first, T03 "at run stop" under the grey "later" line; key 1 shows its detail',
   11: 'the run stops: T03 is now "now", the review and the auto-decision stay below "later"; the run card gives what comes next',
   12: 'the issue is settled: T03 no longer waits for anyone',
+  17: 'the two auto-decisions share one line at the end of "Your turn"; [ Show the 2 ] gives each its own line, [ Fold ] goes back',
   20: '[ PR draft in the prompt ] in the run card; [ ✓ Done ] in the detail of a review',
 })
 /** The legend of frame k: "frame 11/21 · T03 waits for a human", then, on the next line, what to try. @param {number} k */

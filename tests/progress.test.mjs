@@ -263,6 +263,24 @@ async function main() {
     writeFileSync(f, keep)
   })
 
+  await test('status: an auto-decision of phase 1 once phase 2 has started is "overdue" under Later, in progress.mjs status as in status.mjs (1.0.0, D1)', () => {
+    const f = join(B.d, 'progress.json')
+    const keep = readFileSync(f, 'utf8')
+    const moments = out => out.split('\n').filter(l => /^\*\*(Now|At run stop|Later|Your turn)\*\*/.test(l))
+    const doc = JSON.parse(keep)
+    assert.ok(doc.runs.some(r => r.phase >= 2), 'the earlier tests opened a run of phase 2')
+    writeFileSync(f, JSON.stringify({ ...doc, auto_decisions: [{ run: 1, task: 'T01', title: 'Retry threshold', option: 'A', description: 'cap at 30 s' }] }))
+    const r = B.progress('status').out
+    assert.match(moments(r).at(-1), /^\*\*Later\*\*: 1 auto-decision overdue · /, r)
+    assert.ok(!r.includes('1 auto-decision before phase 2'), r)
+    assert.deepEqual(moments(r), moments(statusMjs()))
+    // A decision of the last phase is not overdue
+    writeFileSync(f, JSON.stringify({ ...doc, auto_decisions: [{ run: 1, task: 'T07', title: 'Last', option: 'A', description: '' }] }))
+    assert.ok(moments(B.progress('status').out).at(-1).includes('1 auto-decision before the PR'))
+    assert.deepEqual(moments(B.progress('status').out), moments(statusMjs()))
+    writeFileSync(f, keep)
+  })
+
   // ─── Writes ─────────────────────────────────────────────────────────────────────────────────────────────────────
   const IDS = ['T01', 'T02', 'T03', 'T04', 'T05', 'T06', 'T07', 'T08']
   const C = repo('demo', { tasks: IDS.map(id => ({ id, batch: '1A' })), progress: PROGRESS_TEMPLATE(IDS), handoff: '# HANDOFF — demo\n' })
