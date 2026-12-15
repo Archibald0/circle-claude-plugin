@@ -1808,7 +1808,11 @@ try {
   testCase('run card (1.0.0): a finished plan shows a summary, rejections by nature, then the PR draft and Close the plan', () => {
     const rej = (attempt, ...gaps) => ({ attempt, by: 'evaluation', gaps })
     const tasks = H.tasks.map((t, i) => (i === 0 ? { ...t, attempts: 3, rejections: [rej(1, '[code] a', '[text] b'), rej(2, '[test] c', '[text] d', '[other] e')] } : i === 1 ? { ...t, attempts: 2, rejections: [rej(1, '[report] f')] } : t))
-    const F = { ...H, tasks }
+    // Fixed run times, before those of H: the runs the real progress.mjs writes can last under a second on a fast
+    // machine, and progress.json keeps the second, so their measured durations can all be 0 (Release of 0.26.0, CI)
+    const t0 = H.runs[0].start, n = H.runs.length
+    const runs = H.runs.map((r, i) => ({ ...r, start: t0 - (n - i) * 3_600_000, end: t0 - (n - i) * 3_600_000 + (i + 1) * 600_000 }))
+    const F = { ...H, tasks, runs }
     const card = M.runCard(F, tE, 100, false), body = text(card.lines)
     assert.match(M.plainText(card.title), /^✓ Plan finished · 4\/4 merged · 2 runs$/)
     assert.deepEqual(card.meta, [])
