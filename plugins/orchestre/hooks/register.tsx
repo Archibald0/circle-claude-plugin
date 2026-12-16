@@ -17,7 +17,23 @@
 //     scripts/usage.mjs, its sole writer (hooks/usage-model.mjs). Without turn.step, nothing is counted nor written;
 //   - the sign of life (0.27.0): at the end of the line of a task in progress, "active 0:12" or, after 10 minutes without
 //     activity of its agents, "silent 12 min" and one notification; the silence is poured into the same file (hooks/silence-model.mjs);
-//     when $.session.usage() says a limit of the plan is reached, the run card says so and nobody is silent.
+//     when $.session.usage() says a limit of the plan is reached, the run card says so and nobody is silent;
+//   - the notifications outside Claude Code (0.28.0): what asks for someone goes through $.ui.notify first, the toast and the
+//     sound only when it sent nothing or is missing; the sound, the notification and the opening of the pane are settings of
+//     the manifest (userConfig, hooks/settings-model.mjs), with $.store as the fallback;
+//   - the launch card (0.28.0): when no run is in progress, the next phase, its mode and its parallelism (buttons that cycle
+//     them, from orchestre.config.json, then the last run), and [ ▶ Run phase N ], the only place the mod runs a command:
+//     $.command.run of /orchestre:run, on a click of that button and on nothing else (no drawing, hook or timer, D2). Refused,
+//     or on a Claude Code without $.command.run, the command goes into the prompt instead, as before, and the card says so.
+//     While a turn of the main conversation is in progress (turn.start without agentId, until its turn.complete), the
+//     button is not offered and a click on a card drawn before puts the command into the prompt: nothing runs. A "sent"
+//     whose turn ends without a new run gives the button back. Without turn.start or turn.complete, as in V17;
+//   - the receipt of a run (0.28.0): at the end of a run, in the session where an agent tied to a task of the plan worked
+//     during the run (the pilot's), one block placed in the conversation ($.ui.place) with what the run merged, its extra attempts, what waits for you, the harness notes of its
+//     agents, its tokens and what comes next; whether it was placed is recorded through scripts/usage.mjs, for the pilot.
+//   - the VS Code extension (0.28.0): it draws the pane without keyboard shortcuts, so there the lines of "Your turn" are one
+//     button each, the buttons carry no key and the pane drops its reminders (1:, l:, x:); a toast and the status line are cut to
+//     500 and 200 characters; where the surface is not read or has keys, as in 0.27.0 (view-model.mjs hasKeys, fitted).
 // In the repository, it writes only through scripts/progress.mjs, the sole writer of progress.json: the buttons Done,
 // Ticket, Edit text, the options of an issue (rule), Other… (rule with a text), Decide later (release), Accept the N
 // recommended (rule of a list), I did it (did) and Undo (reopen, relabel, unrule, undid) run it ($.process.run), with the
@@ -27,12 +43,13 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Action, Card, ItemRef, LastAction, Life, Snapshot, Line, Section } from '../types'
+import type { Action, Card, ItemRef, LastAction, LaunchInput, Life, Snapshot, Line, Section } from '../types'
 import { FRAME_COUNT, DEMO_FRAME_MS, DEMO_PLAN, demoEnd, demoSnapshot, frameAt } from './demo.mjs'
 import { WRITE_MS, newCounter, noteTie, count, batches, usageCommand } from './usage-model.mjs'
 import { newActivity, touch, begin, finish, taskActivity, limitOf, reconcile } from './silence-model.mjs'
+import { settingsOf } from './settings-model.mjs'
 import type { Limit, OpenSilence } from './silence-model.mjs'
-import { IMPORTANT_TOAST_MS, DETAILS_GAP, DETAILS_LABEL, DETAILS_RESERVE, HIDE_GAP, HIDE_LABEL, HIDE_RESERVE, CLOSE_LABEL, FORMAT, FORMATS, LEGACY_FORMATS, IMAGE_MS, banner, plainText, changes, cut, since, formatOf, isImportant, statusLine, normalize, news, pane, activeRun, runInProgress, runStartedSince, suffix, stateText, yourTurnItems, mergedTexts } from './view-model.mjs'
+import { IMPORTANT_TOAST_MS, DETAILS_GAP, DETAILS_LABEL, DETAILS_RESERVE, HIDE_GAP, HIDE_LABEL, HIDE_RESERVE, CLOSE_LABEL, FORMAT, FORMATS, LEGACY_FORMATS, IMAGE_MS, banner, plainText, changes, cut, since, formatOf, isImportant, statusLine, normalize, news, pane, activeRun, runInProgress, runStartedSince, suffix, stateText, yourTurnItems, mergedTexts, launchConfig, receiptId, receiptRun, receiptEnds, receiptLines, hasKeys, fitted } from './view-model.mjs'
 
 const PANE_ID = 'orchestre'
 // The sound played when something waits for you, with /progress sound (afplay on macOS; nothing on a Linux or Windows terminal)
@@ -59,6 +76,10 @@ const unfolded = atom({ plugin: 'orchestre', key: 'unfolded' } as const, false)
 const expandedKey = atom({ plugin: 'orchestre', key: 'expandedKey' } as const, null)
 const editing = atom({ plugin: 'orchestre', key: 'editing' } as const, false)
 const last = atom({ plugin: 'orchestre', key: 'last' } as const, null)
+// 0.28.0: the mode, the parallelism and the last outcome of the launch card, for the run they were chosen after
+const launchChoice = atom({ plugin: 'orchestre', key: 'launch' } as const, null)
+// 0.28.0: a turn of the main conversation is in progress (turn.start without agentId, until its turn.complete)
+const pilotTurn = atom({ plugin: 'orchestre', key: 'turn' } as const, false)
 
 // The buttons after the banner ("⤢ Details", "✕ Hide") are clicked, without a key: a digit typed alone in an empty prompt
 // would have pressed them instead of writing it. Their labels and their room are in view-model.mjs.
@@ -75,6 +96,19 @@ let autoOpenedHere = false
 let sessionStart: number | null = null
 // 0.26.0: a button of the detail card was used once: its help note no longer shows. Kept in $.store ('detailHelp'); without a store, it stays shown
 let helpSeen = false
+// The surfaces the session draws on, as far as the mod has seen them (0.28.0): at the start of the session, at each attach and at
+// each drawing, kept until the session starts again. A toast and the status line are not drawn on one surface: they are cut to what
+// the narrowest of these holds (view-model.mjs `fitted`: the VS Code extension holds 500 characters of a toast and 200 of the
+// status line). Empty, or only surfaces without a limit, they pass whole, as in 0.27.0 (DO7). The pane's own keys follow the
+// surface of each drawing (`e.surface`), not this set.
+const surfaces = new Set<string>()
+function seeSurface(surface: unknown): void {
+  if (typeof surface === 'string') surfaces.add(surface)
+}
+// A toast, cut to what the surfaces hold; every toast of the mod goes through here
+function toast($: EngineInterface, text: string, options?: Parameters<EngineInterface['ui']['toast']>[1]): void {
+  $.ui.toast(fitted(text, 'toast', surfaces), options)
+}
 // The version of the plugin, read once from its manifest (0.26.0); null when plugin.json cannot be read: the header stays as it
 // was. Once, failure included: the read is kept, so a manifest that cannot be read is not read again at each render
 let versionRead: Promise<string | null> | null = null
@@ -174,7 +208,7 @@ async function alertOnce($: EngineInterface, key: string, message: string): Prom
   if (alerted === key || (await read($, alert)) === key) return
   alerted = key
   await update($, alert, () => key)
-  $.ui.toast(message, { timeoutMs: IMPORTANT_TOAST_MS })
+  toast($, message, { timeoutMs: IMPORTANT_TOAST_MS })
 }
 
 // Reads progress.json again if it changed (or if it is another file), updates the snapshot and notifies what deserves it.
@@ -201,6 +235,7 @@ async function refresh($: EngineInterface, force: boolean): Promise<void> {
   const f = `${base}/${plan}/progress.json`
   const st = await $.fs.stat(f).catch(() => null)
   if (!st) return forgetDemo($)
+  await redrawReceipts($, `${base}/${plan}/usage.json`)
   if (!force && f === lastFile && st.mtimeMs === (await read($, lastRead))) return
   const doc = await readJson($, f)
   if (doc === null) return
@@ -225,25 +260,48 @@ async function refresh($: EngineInterface, force: boolean): Promise<void> {
   notify($, changes(before, after))
   await updateStatus($)
   await autoOpen($, after)
+  void placeReceipt($, after).catch(() => undefined)
 }
 
 // The first run started during the session opens the pane, without taking the keyboard from the prompt. Where Claude Code
 // keeps a pane opened by a mod on its own waiting (a terminal narrower than 144 columns), a notification says /progress.
 async function autoOpen($: EngineInterface, inst: Snapshot): Promise<void> {
-  if (autoOpenedHere || sessionStart == null || !runStartedSince(inst, sessionStart)) return
+  if (!openPaneOn || autoOpenedHere || sessionStart == null || !runStartedSince(inst, sessionStart)) return
   autoOpenedHere = true
   if (await read($, autoOpened)) return
   await update($, autoOpened, () => true)
-  if (!(await openPane($, inst, null, false))) $.ui.toast(`orchestre: run ${inst.run?.number} started. /progress opens its pane.`, { timeoutMs: IMPORTANT_TOAST_MS })
+  if (!(await openPane($, inst, null, false))) toast($, `orchestre: run ${inst.run?.number} started. /progress opens its pane.`, { timeoutMs: IMPORTANT_TOAST_MS })
 }
 
-// Only what asks for someone becomes a notification (and a sound, if /progress sound turned it on); the rest can be read
-// at the end of the banner and in the log of the pane
+// Only what asks for someone becomes a notification; the rest can be read at the end of the banner and in the log of the pane.
+// 0.28.0: through $.ui.notify first (the person's own channel, outside Claude Code). When it answers that nothing was sent
+// (`isSent: false`, whatever the reason: no channel in a terminal, no surface in VS Code), when it fails, or when the host has
+// no such API, the toast and the sound (if the sound setting is on) play, as in 0.27.0 (DO7).
 let soundOn = false
+let notifyOn = true
+let openPaneOn = true
+// The options `register` received: the values of the manifest's userConfig (none on a host that does not carry it)
+let userOptions: Readonly<Record<string, unknown>> | undefined
+async function sent($: EngineInterface, message: string): Promise<boolean> {
+  if (!notifyOn) return false
+  try {
+    return (await $.ui.notify(message))?.isSent === true
+  } catch {
+    return false
+  }
+}
+async function notifyAll($: EngineInterface, important: string[]): Promise<void> {
+  let played = false
+  for (const message of important) {
+    if (await sent($, message)) continue
+    toast($, message, { timeoutMs: IMPORTANT_TOAST_MS })
+    played = true
+  }
+  if (played && soundOn) void $.audio.play({ asset: SOUND }).catch(() => undefined)
+}
 function notify($: EngineInterface, messages: string[]): void {
   const important = messages.filter(isImportant)
-  for (const message of important) $.ui.toast(message, { timeoutMs: IMPORTANT_TOAST_MS })
-  if (important.length && soundOn) void $.audio.play({ asset: SOUND }).catch(() => undefined)
+  if (important.length) void notifyAll($, important).catch(() => undefined)
 }
 
 // The status line: when the end banner is hidden and something is left to do (reviews, what waits)
@@ -251,7 +309,9 @@ let lastStatus: string | undefined
 async function updateStatus($: EngineInterface): Promise<void> {
   const inst = await read($, snapshot)
   const runHidden = !!inst?.run && inst.run.status !== 'in-progress' && (await read($, hidden)) === inst.run.number
-  const text = inst && runHidden ? statusLine(inst, await $.clock.now()) ?? undefined : undefined
+  const line = inst && runHidden ? statusLine(inst, await $.clock.now()) ?? undefined : undefined
+  // Cut to what the surfaces hold of the status line (200 characters in the VS Code extension)
+  const text = line === undefined ? undefined : fitted(line, 'status', surfaces)
   if (text === lastStatus) return
   lastStatus = text
   try { $.ui.status(text) } catch { /* no status line on this surface */ }
@@ -288,7 +348,7 @@ async function advanceDemo($: EngineInterface): Promise<void> {
   await updateStatus($)
   if (k === FRAME_COUNT - 1 && !demo.finished) {
     demo.finished = true
-    $.ui.toast('Demo finished. The real progress comes back in a minute; /progress auto for right now.', { timeoutMs: IMPORTANT_TOAST_MS })
+    toast($, 'Demo finished. The real progress comes back in a minute; /progress auto for right now.', { timeoutMs: IMPORTANT_TOAST_MS })
   }
 }
 async function quitDemo($: EngineInterface): Promise<void> {
@@ -321,7 +381,12 @@ async function startFollowing($: EngineInterface): Promise<void> {
     const old = await $.store.get('son').catch(() => null)
     if (old != null) { saved = old === true; await $.store.set('sound', saved).catch(() => undefined) }
   }
-  soundOn = saved === true
+  // The three settings (0.28.0): the manifest's userConfig, $.store where the host gives none; the sound kept by /progress sound wins
+  const kept = async (key: string) => await $.store.get(key).catch(() => null)
+  const settings = settingsOf(userOptions, { sound: saved, notify: await kept('notify'), openPane: await kept('openPane') })
+  soundOn = settings.sound
+  notifyOn = settings.notify
+  openPaneOn = settings.openPane
   helpSeen = (await $.store.get('detailHelp').catch(() => null)) === true
   await refresh($, true).catch(() => undefined)
   $.clock.every(REREAD_MS, () => { void refresh($, false).catch(() => undefined) })
@@ -331,7 +396,7 @@ async function startFollowing($: EngineInterface): Promise<void> {
   try {
     await $.command.register({ name: 'progress', description: 'Progress of the orchestre plan: what waits for you, the run, the tasks, the log', argumentHint: '[plans/<name> | auto | demo | sound] [text]', immediate: true })
   } catch (err) {
-    $.ui.toast(`orchestre: /progress could not be added (${err instanceof Error ? err.message : String(err)}). The banner and the notifications stay on.`, { timeoutMs: IMPORTANT_TOAST_MS })
+    toast($, `orchestre: /progress could not be added (${err instanceof Error ? err.message : String(err)}). The banner and the notifications stay on.`, { timeoutMs: IMPORTANT_TOAST_MS })
   }
 }
 
@@ -367,14 +432,19 @@ let lastPrompt: number | null = null
 let lastOpening: number | null = null
 let previousVisit: number | null = null
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  userOptions = options
+  surfaces.clear()
   on('session.start', async ($, e, next) => {
+    surfaces.clear()
+    seeSurface(e.surface)
     const r = await next(e)
     if (e.isInteractive || e.surface !== null) await startFollowing($)
     return r
   })
 
   on('session.attach', async ($, e, next) => {
+    seeSurface(e.surface)
     const r = await next(e)
     await startFollowing($)
     return r
@@ -397,7 +467,7 @@ export const register: Register = on => {
     if (before == null || now - before < AWAY_MS) return r
     const inst = await read($, snapshot)
     const l = inst && !inst.demo ? since(inst, before, now) : null
-    if (l) $.ui.toast(plainText(l), { timeoutMs: IMPORTANT_TOAST_MS })
+    if (l) toast($, plainText(l), { timeoutMs: IMPORTANT_TOAST_MS })
     return r
   }).catch(($, e, next) => next(e))
 
@@ -433,14 +503,15 @@ export const register: Register = on => {
     }
     const elsewhere = chosenPlan ? await notFollowed($, chosenPlan, inst) : ''
     const now = await $.clock.now()
-    if (words.includes('text')) return { text: elsewhere + stateText(inst, now, await versionOf($), await lifeOf($, inst)) }
-    return { text: elsewhere + ((await openPane($, inst)) ? `Progress of ${inst.plan} opened in the pane.` : stateText(inst, now, await versionOf($), await lifeOf($, inst))) }
+    if (words.includes('text')) return { text: elsewhere + stateText(inst, now, await versionOf($), await lifeOf($, inst), await launchInputOf($, inst), [...surfaces].every(hasKeys)) }
+    return { text: elsewhere + ((await openPane($, inst)) ? `Progress of ${inst.plan} opened in the pane.` : stateText(inst, now, await versionOf($), await lifeOf($, inst), await launchInputOf($, inst), [...surfaces].every(hasKeys))) }
   })
 
   // The banner: during a run, then the end state until it is hidden or a run starts again. The band is shared: what the
   // next mods draw (next) stays below. "⤢ Details" opens the pane, "✕ Hide" hides the end banner: two buttons to click,
   // at the end of the line.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    seeSurface(e.surface)
     const inst = await read($, snapshot)
     if (!inst || !inst.run || e.props.hasSurvey) return next(e)
     const finished = inst.run.status !== 'in-progress'
@@ -478,13 +549,14 @@ export const register: Register = on => {
   // what comes next after a run. l shows the whole log. ← and → stay with Claude Code.
   on('ui.render', { component: 'Pane', requestId: PANE_ID }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
+    seeSurface(e.surface)
     const inst = await read($, snapshot)
     if (!inst) return <Text dimColor wrap="wrap">{`Nothing ${NOTHING_TO_FOLLOW}`}</Text>
     const now = await $.clock.now()
     const full = await read($, fullLog)
     const chosen = await read($, selected)
     const isEditing = await read($, editing)
-    const p = pane(inst, now, e.props.bodyColumns, { animated: true, fullLog: full, since: previousVisit, selected: chosen, page: await read($, page), editing: isEditing, draft, last: await read($, last), unfolded: await read($, unfolded), expanded: chosen != null && (await read($, expandedKey)) === chosen, helpSeen, version: await versionOf($), life: await lifeOf($, inst) })
+    const p = pane(inst, now, e.props.bodyColumns, { animated: true, fullLog: full, since: previousVisit, selected: chosen, page: await read($, page), editing: isEditing, draft, last: await read($, last), unfolded: await read($, unfolded), expanded: chosen != null && (await read($, expandedKey)) === chosen, helpSeen, version: await versionOf($), life: await lifeOf($, inst), launch: await launchInputOf($, inst), keys: hasKeys(e.surface) })
     // The selected item is gone (settled, merged): its detail card closes, and the edit with it
     if (chosen && !p.selection) void update($, selected, () => null).catch(() => undefined)
     if (isEditing && !p.selection) void update($, editing, () => false).catch(() => undefined)
@@ -496,6 +568,20 @@ export const register: Register = on => {
       </Box>
     )
   })
+
+  // The receipt of a run (0.28.0), in the row placeReceipt placed: drawn from the state at the end of the run and from
+  // usage.json; a row of another plugin, or one the mod cannot draw (its state lost by a reload), passes. Registered in a try:
+  // on a Claude Code without placed rows, nothing is drawn (DO7)
+  try {
+    on('ui.render', { component: 'Placed' }, async ($, e, next) => {
+      const n = e.props.plugin === 'orchestre' ? receiptRun(e.props.id) : null
+      const inst = n == null ? null : await receiptState($, n)
+      const lines = inst && n != null ? receiptLines(inst, n, await usageDoc($, inst), Math.min(RECEIPT_COLUMNS, e.viewport?.columns ?? RECEIPT_COLUMNS), await $.clock.now()) : null
+      if (!lines) return next(e)
+      const { Box } = $.ui.resolve(e)
+      return <Box flexDirection="column">{lines.map((l: Line, i: number) => draw($, e, l, `receipt-${n}-${i}`))}</Box>
+    })
+  } catch { /* no placed rows on this engine: no receipt */ }
 
   // The token counter (0.27.0). Each hook is registered in a try, and lets the event pass unchanged: on a Claude Code
   // without these events, or where one fails, the mod stays as in 0.26.0 (DO7). The tie of an agent to its task and its
@@ -510,13 +596,17 @@ export const register: Register = on => {
       return r
     })
   } catch { /* no turn.step on this engine: nothing is counted */ }
+  turnStarts = turnEnds = false
   try {
     on('turn.start', async ($, e, next) => {
       if (e.agentId) noteTie(counter, e.agentId, e.text, true)
+      // The launch card (0.28.0): a turn of the main conversation holds [ ▶ Run phase N ] until its turn.complete
+      else if (turnsFollowed()) await update($, pilotTurn, () => true)
       await noteActivity($, e.agentId)
       return next(e)
     }).catch(($, e, next) => next(e))
-  } catch { /* no turn.start: the tie comes from tool.call alone */ }
+    turnStarts = true
+  } catch { /* no turn.start: the tie comes from tool.call alone, and the launch card stays as in V17 */ }
   try {
     on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
       if (e.agentId) noteTie(counter, e.agentId, (e as { command?: unknown }).command)
@@ -536,14 +626,20 @@ export const register: Register = on => {
         await noteActivity($, e.agentId)
       }
     }).catch(($, e, next) => next(e))
-  } catch { /* no sign of life from the calls: the age of the last step of progress.json stands in */ }
+  } catch { /* no sign of life from the calls: without another event, the task shows no sign, as in 0.26.0 */ }
   try {
     on('turn.complete', async ($, e, next) => {
-      const r = await next(e)
-      if (e.agentId === undefined && counter.pending.length) void pour($)
-      return r
+      // Answered or aborted (isAborted), the turn is over: the launch card gives [ ▶ Run phase N ] back
+      try {
+        const r = await next(e)
+        if (e.agentId === undefined && counter.pending.length) void pour($)
+        return r
+      } finally {
+        if (e.agentId === undefined) void turnEnded($).catch(() => undefined)
+      }
     }).catch(($, e, next) => next(e))
-  } catch { /* no end of turn: the batches of every 30 s alone */ }
+    turnEnds = true
+  } catch { /* no end of turn: the batches of every 30 s alone, and the launch card stays as in V17 */ }
 }
 
 // ─── Token counter (0.27.0) ───────────────────────────────────────────────────────────────────────────────────────
@@ -597,7 +693,7 @@ async function tokensPlan($: EngineInterface): Promise<Snapshot | null> {
 // once (cause no-activity or command-running), and poured into the measures file when it starts and when it ends. A limit
 // of the plan reached ($.session.usage(), asked in a try: absent on an older Claude Code) is the cause when the run waits
 // for it: no alert then.
-// Without these events, or without a tie, the pane falls back on the age of the last step of progress.json (DO7).
+// Without these events, or before one has tied an agent to the task, the task shows no sign, as in 0.26.0 (DO7).
 const WATCH_MS = 30000
 const activity = newActivity()
 const openSilences: Record<string, OpenSilence> = {}
@@ -638,10 +734,15 @@ async function sessionOf($: EngineInterface, inst: Snapshot): Promise<unknown> {
   return sessionSeen
 }
 
+// plans/<name>/usage.json as parsed, read like progress.json: null when absent or unreadable
+async function usageDoc($: EngineInterface, inst: Snapshot): Promise<unknown> {
+  const base = await repoRoot($)
+  return base ? await readJson($, `${base}/${inst.dir || `plans/${inst.plan}`}/usage.json`) : null
+}
+
 async function measuresOf($: EngineInterface, inst: Snapshot): Promise<Life['measures']> {
   try {
-    const base = await repoRoot($)
-    const usage = base ? await readJson($, `${base}/${inst.dir || `plans/${inst.plan}`}/usage.json`) : null
+    const usage = await usageDoc($, inst)
     return { usage, session: await sessionOf($, inst) }
   } catch {
     return null
@@ -664,31 +765,180 @@ async function watch($: EngineInterface): Promise<void> {
   const { records, alerts } = reconcile(openSilences, { run: run?.number ?? 0, tasks, activity: taskActivity(activity, counter.ties, run?.start ?? null), now, limited: !!limit })
   if (alerts.length) notify($, alerts.map(a => `◌ ${a.task} is silent: no activity for ${a.minutes} min${a.step ? ` (${a.step})` : ''}. /progress shows where.`))
   if (!inst || !records.length) return
-  // Through the same queue as the tokens: one write at a time
+  await pourRecords($, inst, records)
+}
+
+// Records of the measures file that the mod writes besides the token batches (the silences, the receipt): through the same
+// queue as the tokens, one write at a time
+function pourRecords($: EngineInterface, inst: Snapshot, records: object[]): Promise<void> {
   pouring = pouring.then(async () => {
     const base = await repoRoot($), bin = await findNode($)
     if (!base || !bin) return
     const c = usageCommand(bin, $.plugin.root, inst.dir || `plans/${inst.plan}`, records)
     await $.process.run(c.argv, { cwd: base, stdin: c.stdin, timeoutMs: 60000 }).catch(() => null)
   }).catch(() => undefined)
-  await pouring
+  return pouring
+}
+
+// ─── Receipt of a run (0.28.0) ──────────────────────────────────────────────────────────────────────────────────────
+// When the session that ran a run's agents sees that run end in progress.json, the mod places one row at the end of the
+// conversation. That session is the one where an agent tied to a task of the plan (counter.ties: its `progress.mjs step`
+// command, or the opening words of its prompt) was active since the run started: the pilot's. A session that only follows
+// the plan places nothing, even when a subagent of its own works during the run, since nothing ties it to a task (V21F). A
+// session that draws nothing (a pilot started with `claude --bg`) never starts following the plan (startFollowing), so the
+// reread of progress.json that places the receipt (refresh) never runs there. The row is placed with $.ui.place and drawn by view-model.mjs receiptLines;
+// the mod records once, through usage.mjs (kind receipt), whether it was placed. The pilot reads that record in the output of its pour of the measures (skills/run/SKILL.md, point 4): placed, its
+// summary does not repeat the receipt's figures; otherwise it writes it as before. The clerk writes the run end before the
+// workflow returns, but the mod only sees it at its next reread (REREAD_MS) and writes the record through the pourRecords
+// queue, a usage.mjs process: nothing orders that record before the pour. It usually lands first; if the pour comes first, it
+// prints `receipt: none recorded` and the pilot writes its full summary. The harness notes come with the pour, and a change of
+// usage.json draws the row again. Without $.ui.place (it throws), or when it answers isPlaced: false (VS Code at R5), nothing
+// shows and the record says why (DO7). Once per run in a session; the state at the run end is kept here, for the drawing.
+const RECEIPT_COLUMNS = 100
+const receipts = new Map<number, Snapshot>()
+let receiptFile: { file: string; mtime: number } | null = null
+
+async function placeReceipt($: EngineInterface, inst: Snapshot): Promise<void> {
+  const r = inst.run
+  if (inst.demo || !r || receipts.has(r.number) || !receiptEnds.includes(r.status)) return
+  if (sessionStart == null || r.end == null || r.end < sessionStart) return
+  const since = r.start ?? sessionStart
+  const worked = taskActivity(activity, counter.ties, since)
+  if (!inst.tasks.some(t => worked[t.id])) return
+  receipts.set(r.number, inst)
+  let placed = false
+  let reason: string | null = null
+  try {
+    const answer = await $.ui.place({ id: receiptId(r.number) })
+    if (answer.isPlaced) placed = true
+    else reason = answer.reason || 'not placed'
+  } catch (err) {
+    reason = `$.ui.place failed or is missing: ${err instanceof Error ? err.message : String(err)}`
+  }
+  await pourRecords($, inst, [{ kind: 'receipt', run: r.number, placed, reason }])
+}
+
+// The state the receipt of run n is drawn from: the one kept at its end, else the plan followed while n is its last run
+async function receiptState($: EngineInterface, n: number): Promise<Snapshot | null> {
+  const kept = receipts.get(n)
+  if (kept) return kept
+  const cur = await read($, snapshot)
+  return cur && !cur.demo && cur.run?.number === n ? cur : null
+}
+
+// usage.json changed since the last look (the pilot's pour, the tokens): the placed receipts are drawn again
+async function redrawReceipts($: EngineInterface, file: string): Promise<void> {
+  if (!receipts.size) return
+  const mtime = (await $.fs.stat(file).catch(() => null))?.mtimeMs ?? 0
+  if (receiptFile && receiptFile.file === file && receiptFile.mtime === mtime) return
+  receiptFile = { file, mtime }
+  try { $.ui.invalidate('ui.render') } catch { /* nothing to draw again on this surface */ }
+}
+
+// ─── Launch card (0.28.0) ───────────────────────────────────────────────────────────────────────────────────────────
+// What it reads beside progress.json: `default_mode` and `max_parallelism` of the plan's orchestre.config.json (read again
+// only when its mtime changes; absent or unreadable: none, the last run gives them), the choice kept in $.state, and whether a
+// turn of the main conversation is in progress. Only while no run is in progress: during a run the card offers nothing, and
+// nothing is read.
+let configSeen: { file: string; mtime: number; config: LaunchInput['config'] } | null = null
+async function launchInputOf($: EngineInterface, inst: Snapshot): Promise<LaunchInput | null> {
+  if (runInProgress(inst)) return null
+  // The demo has no configuration; its buttons still cycle
+  if (inst.demo) return { config: null, choice: await read($, launchChoice) }
+  try {
+    const base = await repoRoot($)
+    const file = base ? `${base}/${inst.dir || `plans/${inst.plan}`}/orchestre.config.json` : null
+    const st = file ? await $.fs.stat(file).catch(() => null) : null
+    if (!file || !st) configSeen = null
+    else if (!configSeen || configSeen.file !== file || configSeen.mtime !== st.mtimeMs) configSeen = { file, mtime: st.mtimeMs, config: launchConfig(await readJson($, file)) }
+    return { config: configSeen?.config ?? null, choice: await read($, launchChoice), busy: await pilotBusy($) }
+  } catch {
+    return null
+  }
+}
+
+// The turns of the main conversation (0.28.0, V21F): followed only when both turn.start and turn.complete are registered.
+// With one missing (an older Claude Code, a registration that throws), no turn is ever in progress for the card, and a "sent"
+// stays until the next run: the card of V17 (DO7).
+let turnStarts = false
+let turnEnds = false
+const turnsFollowed = () => turnStarts && turnEnds
+async function pilotBusy($: EngineInterface): Promise<boolean> {
+  return turnsFollowed() && (await read($, pilotTurn)) === true
+}
+
+// The end of a turn of the main conversation, answered or aborted. The turn that ran a "sent" /orchestre:run ended: if no new
+// run is in progress.json (read again now), the pre-flight stopped without one, so [ ▶ Run phase N ] comes back and the note
+// "sent: …" goes. A new run makes the choice of the old one void anyway (launchOf).
+async function turnEnded($: EngineInterface): Promise<void> {
+  await update($, pilotTurn, () => false)
+  if (!turnsFollowed()) return
+  const kept = await read($, launchChoice)
+  if (!kept || kept.outcome !== 'sent') return
+  await refresh($, true).catch(() => undefined)
+  const inst = await read($, snapshot)
+  if (!inst || inst.demo || runInProgress(inst) || (inst.run?.number ?? null) !== kept.run) return
+  await update($, launchChoice, c => (c && c.run === kept.run && c.outcome === 'sent' ? { ...c, outcome: null } : c))
+}
+
+// [ ▶ Run phase N ]: the only call of $.command.run in the mod, reached from press() alone, so only by a click on that button
+// (D2). It runs /orchestre:run as if typed (R6: $.prompt.submit refuses a text that starts with /). Never during a turn of the
+// main conversation (V21F): Claude Code would queue the command and run it once the turn ends, even after the person answered
+// the pilot "stop". The card does not offer the button then; a click on a card drawn before the turn started puts the command
+// into the prompt, as [ Command in the prompt ] does, and nothing runs. On a Claude Code without turn events, a click during a
+// turn is queued, as in V17. Refused (it rejects) or missing (an older Claude Code), the command goes into the prompt, and the
+// card says so (DO7). During the demo, a notification says what it would run.
+async function launchRun($: EngineInterface, action: Action): Promise<void> {
+  const l = action.launch
+  if (!l?.args) return
+  const inst = await read($, snapshot)
+  if (inst?.demo) {
+    toast($, `Demo: this button would run "/orchestre:run ${l.args}".`, { timeoutMs: IMPORTANT_TOAST_MS })
+    return
+  }
+  // Already sent after this run (a second click before the card is drawn again): nothing runs twice
+  const kept = await read($, launchChoice)
+  if (kept && kept.run === l.run && kept.outcome === 'sent') return
+  // A turn of the main conversation in progress: the command goes into the prompt, for the person to send
+  if (await pilotBusy($)) return act($, action)
+  const noted = (outcome: 'sent' | 'failed') => update($, launchChoice, c => ({ ...(c && c.run === l.run ? c : { run: l.run, mode: null, parallelism: null }), outcome }))
+  await noted('sent')
+  try {
+    await $.command.run({ command: 'orchestre:run', args: l.args })
+  } catch {
+    // Refused, or a Claude Code without $.command.run (the call throws): the command goes into the prompt
+    await noted('failed')
+    await act($, action)
+  }
+}
+
+// The mode or the parallelism of the launch card: the next value, kept for the run the card was drawn after
+async function launchSet($: EngineInterface, action: Action): Promise<void> {
+  const l = action.launch
+  if (!l) return
+  await update($, launchChoice, c => {
+    const kept = c && c.run === l.run ? c : { run: l.run, mode: null, parallelism: null, outcome: null }
+    return { ...kept, ...(l.mode ? { mode: l.mode } : {}), ...(l.parallelism ? { parallelism: l.parallelism } : {}) }
+  })
 }
 
 // A card: border in its color (except below 60 columns, or without a color), title on the left, counter on the right.
-// The counter of the log card ("l: all (24)", "l: less") is a button on l, when there is something to show or to hide.
+// The counter of the log card ("l: all (24)", "l: less") is a button, on the key l where the surface has keys, when there is
+// something to show or to hide. The close button of the detail card has the key x on the same terms (0.28.0, hasKeys).
 function card($: EngineInterface, e: Parameters<EngineInterface['ui']['resolve']>[0], c: Card, borders: boolean) {
   const { Box, Button } = $.ui.resolve(e)
   const frame = borders && c.color ? { borderStyle: 'round', borderColor: c.color, paddingX: 1 } : {}
-  const logToggle = c.id === 'log' && /^l: /.test(c.meta[0]?.t ?? '')
+  const logToggle = c.id === 'log' && !!c.meta[0]?.t
   const close = c.id === 'detail'
+  const keys = hasKeys(e.surface)
   return (
     <Box key={`card-${c.id}`} flexDirection="column" marginTop={1} {...frame}>
       <Box key={`card-${c.id}-top`} flexDirection="row" justifyContent="space-between">
         {draw($, e, c.title, `card-${c.id}-title`)}
         {close
-          ? <Button key="detail-close" label={CLOSE_LABEL} hotkey="x" plain dimColor onPress={() => update($, selected, () => null)} />
+          ? <Button key="detail-close" label={CLOSE_LABEL} {...(keys ? { hotkey: 'x' } : {})} plain dimColor onPress={() => update($, selected, () => null)} />
           : logToggle
-          ? <Button key="log-full" label={(c.meta[0]?.t ?? '').replace(/^l: /, '')} hotkey="l" plain dimColor onPress={() => toggleLog($)} />
+          ? <Button key="log-full" label={(c.meta[0]?.t ?? '').replace(/^l: /, '')} {...(keys ? { hotkey: 'l' } : {})} plain dimColor onPress={() => toggleLog($)} />
           : c.meta.length ? draw($, e, c.meta, `card-${c.id}-meta`) : null}
       </Box>
       {c.lines.map((l, i) => draw($, e, l, `card-${c.id}-${i}`))}
@@ -724,7 +974,7 @@ async function openPane($: EngineInterface, inst: Snapshot, target: Section | nu
 // A click in the banner: "⤢ Details", "to review", "your turn"
 async function openFromBanner($: EngineInterface, target: Section | null): Promise<void> {
   const inst = await read($, snapshot)
-  if (inst && !(await openPane($, inst, target))) $.ui.toast('The pane does not open here: /progress text gives the same state.')
+  if (inst && !(await openPane($, inst, target))) toast($, 'The pane does not open here: /progress text gives the same state.')
 }
 
 // A line of "Your turn" (1 to 9, or a click): a first press shows it in the detail card, a second press on the same line
@@ -773,6 +1023,9 @@ async function press($: EngineInterface, action: Action): Promise<void> {
     case 'undo': return undoLast($)
     case 'closePlan': return closePlan($)
     case 'reopenPlan': return reopenPlan($)
+    // The launch card (0.28.0): the mode and the parallelism cycle; [ ▶ Run phase N ] runs /orchestre:run
+    case 'setMode': case 'setParallelism': return launchSet($, action)
+    case 'launch': return launchRun($, action)
     case 'page': {
       const to = action.page ?? 0
       await update($, page, () => to)
@@ -833,14 +1086,14 @@ async function written($: EngineInterface, entry: Done | null, message: string):
   if (entry) undoStack.push(entry)
   await showLast($)
   await refresh($, true).catch(() => undefined)
-  $.ui.toast(message)
+  toast($, message)
 }
 
 // Done or Ticket: progress.mjs ack or ticket. Without node, the /orchestre:done that does the same goes into the prompt.
 async function closeItem($: EngineInterface, action: Action): Promise<void> {
   const inst = await read($, snapshot), ref = action.ref
   if (!inst || !ref) return
-  if (inst.demo) { $.ui.toast(`Demo: nothing is written. In a real plan, this button would ${action.help}: ${cut(ref.shown, 60)}.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
+  if (inst.demo) { toast($, `Demo: nothing is written. In a real plan, this button would ${action.help}: ${cut(ref.shown, 60)}.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
   // D5 shows duplicate reviews as one item: every review it stands for is closed, each with its own original text
   const verb = action.op === 'done' ? 'ack' : 'ticket', closed: string[] = []
   let r: { ok: boolean; out: string } | null = null, already = true
@@ -853,10 +1106,10 @@ async function closeItem($: EngineInterface, action: Action): Promise<void> {
   if (closed.length && (!r || !r.ok)) await showLast($)
   if (!r) {
     if (action.prompt) await $.prompt.fill({ text: action.prompt, mode: 'append' }).catch(() => undefined)
-    $.ui.toast(`${NODE_MISSING}${action.prompt ? ' /orchestre:done is in the prompt instead: send it.' : ''}`, { timeoutMs: IMPORTANT_TOAST_MS })
+    toast($, `${NODE_MISSING}${action.prompt ? ' /orchestre:done is in the prompt instead: send it.' : ''}`, { timeoutMs: IMPORTANT_TOAST_MS })
     return
   }
-  if (!r.ok) { $.ui.toast(`orchestre: ${r.out.replace(/^progress: /, '')}`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
+  if (!r.ok) { toast($, `orchestre: ${r.out.replace(/^progress: /, '')}`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
   await update($, selected, () => null)
   await update($, editing, () => false)
   // Already closed elsewhere (/orchestre:done, another session): nothing to undo
@@ -878,7 +1131,7 @@ async function closeAll($: EngineInterface, action: Action): Promise<void> {
   const items = refs.filter(r => open.some(d => (d.task || null) === (r.task || null) && d.title === r.text)).map(r => ({ kind: r.kind, task: r.task, text: r.text }))
   if (!items.length) return written($, null, `The ${refs.length} auto-decisions were already closed: nothing to do.`)
   const r = await runProgress($, 'ack', { items })
-  if (!r) { $.ui.toast(`${NODE_MISSING} Nothing is closed.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
+  if (!r) { toast($, `${NODE_MISSING} Nothing is closed.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
   if (!r.ok) return refused($, r.out)
   const out = r.out.replace(/^progress: /, '')
   // Every one was already closed elsewhere: nothing to undo
@@ -897,17 +1150,17 @@ async function saveEdit($: EngineInterface, value: string): Promise<void> {
   // The field of [ Other… ] on an issue (0.21.0): the text is a free ruling, recorded by progress.mjs rule
   if (it?.issue && !ref) return label && it.issue.id ? recordRulings($, [{ issue: it.issue.id, text: label }], false) : undefined
   if (!inst || !ref || !label || label === ref.shown) return
-  if (inst.demo) { $.ui.toast('Demo: nothing is written. In a real plan, the new text would replace this one in the pane and the PR draft.', { timeoutMs: IMPORTANT_TOAST_MS }); return }
+  if (inst.demo) { toast($, 'Demo: nothing is written. In a real plan, the new text would replace this one in the pane and the PR draft.', { timeoutMs: IMPORTANT_TOAST_MS }); return }
   const r = await runProgress($, 'relabel', { kind: ref.kind, task: ref.task, text: ref.text, label })
-  if (!r) { $.ui.toast(`${NODE_MISSING} The text is unchanged.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
-  if (!r.ok) { $.ui.toast(`orchestre: ${r.out.replace(/^progress: /, '')}`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
+  if (!r) { toast($, `${NODE_MISSING} The text is unchanged.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
+  if (!r.ok) { toast($, `orchestre: ${r.out.replace(/^progress: /, '')}`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
   const text = `${whoOf(ref)}: text changed`
   return written($, { plan: inst.plan, op: 'edit', ref, prev: ref.edited ? ref.shown : null, text, texts: [ref.text] }, text)
 }
 
 // ─── Answering an issue, a manual action done (0.21.0) ─────────────────────────────────────────────────────────────
-const demoToast = ($: EngineInterface, what: string) => $.ui.toast(`Demo: nothing is written. In a real plan, this button ${what}.`, { timeoutMs: IMPORTANT_TOAST_MS })
-const refused = ($: EngineInterface, out: string) => $.ui.toast(`orchestre: ${out.replace(/^progress: /, '')}`, { timeoutMs: IMPORTANT_TOAST_MS })
+const demoToast = ($: EngineInterface, what: string) => toast($, `Demo: nothing is written. In a real plan, this button ${what}.`, { timeoutMs: IMPORTANT_TOAST_MS })
+const refused = ($: EngineInterface, out: string) => toast($, `orchestre: ${out.replace(/^progress: /, '')}`, { timeoutMs: IMPORTANT_TOAST_MS })
 
 // An option, a free text (Other…) or every recommended option (Accept the N recommended): progress.mjs rule, one write. The
 // issues leave "Your turn" (pendingRulings), the detail card closes, the last line says it recorded, with Undo (unrule)
@@ -917,7 +1170,7 @@ async function recordRulings($: EngineInterface, answers: Answer[], bulk: boolea
   if (!inst || !first) return
   if (inst.demo) return demoToast($, 'records your answer; apply reports it into the plan before the next task starts')
   const r = await runProgress($, 'rule', bulk ? { items: answers } : first)
-  if (!r) { $.ui.toast(`${NODE_MISSING} Nothing is recorded.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
+  if (!r) { toast($, `${NODE_MISSING} Nothing is recorded.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
   if (!r.ok) return refused($, r.out)
   await update($, selected, () => null)
   await update($, editing, () => false)
@@ -932,7 +1185,7 @@ async function releaseIssue($: EngineInterface, action: Action): Promise<void> {
   if (!inst || !action.issue) return
   if (inst.demo) return demoToast($, 'lets the tasks it holds start without its ruling; the issue stays open')
   const r = await runProgress($, 'release', { issue: action.issue })
-  if (!r) { $.ui.toast(`${NODE_MISSING} The tasks still wait.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
+  if (!r) { toast($, `${NODE_MISSING} The tasks still wait.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
   if (!r.ok) return refused($, r.out)
   await update($, selected, () => null)
   return written($, null, r.out.replace(/^progress: /, ''))
@@ -945,7 +1198,7 @@ async function noteDone($: EngineInterface, action: Action): Promise<void> {
   if (!inst || !id) return
   if (inst.demo) return demoToast($, 'notes it done; PREREQUISITES.md follows at the next apply')
   const r = await runProgress($, 'did', { prerequisite: id })
-  if (!r) { $.ui.toast(`${NODE_MISSING} Nothing is noted.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
+  if (!r) { toast($, `${NODE_MISSING} Nothing is noted.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
   if (!r.ok) return refused($, r.out)
   await update($, selected, () => null)
   await refresh($, true).catch(() => undefined)
@@ -959,16 +1212,16 @@ async function noteDone($: EngineInterface, action: Action): Promise<void> {
 async function closePlan($: EngineInterface): Promise<void> {
   const inst = await read($, snapshot)
   if (!inst) return
-  if (inst.demo) { $.ui.toast('Demo: nothing is written. In a real plan, this button closes it: nothing shows for it any more, until a run starts on it again.', { timeoutMs: IMPORTANT_TOAST_MS }); return }
+  if (inst.demo) { toast($, 'Demo: nothing is written. In a real plan, this button closes it: nothing shows for it any more, until a run starts on it again.', { timeoutMs: IMPORTANT_TOAST_MS }); return }
   const r = await runProgress($, 'close-plan', {})
-  if (!r) { $.ui.toast(`${NODE_MISSING} The plan stays open.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
-  if (!r.ok) { $.ui.toast(`orchestre: ${r.out.replace(/^progress: /, '')}`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
+  if (!r) { toast($, `${NODE_MISSING} The plan stays open.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
+  if (!r.ok) { toast($, `orchestre: ${r.out.replace(/^progress: /, '')}`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
   holdPlan = inst.dir || `plans/${inst.plan}`
   await update($, selected, () => null)
   await update($, editing, () => false)
   await refresh($, true).catch(() => undefined)
   await updateStatus($)
-  $.ui.toast('Plan closed: nothing shows for it any more. The pane closes at your next prompt.')
+  toast($, 'Plan closed: nothing shows for it any more. The pane closes at your next prompt.')
 }
 
 // [ Reopen ] in the card of the closed plan: progress.mjs reopen-plan; the plan is followed again
@@ -976,12 +1229,12 @@ async function reopenPlan($: EngineInterface): Promise<void> {
   const inst = await read($, snapshot)
   if (!inst || inst.demo) return
   const r = await runProgress($, 'reopen-plan', {})
-  if (!r) { $.ui.toast(`${NODE_MISSING} The plan stays closed.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
-  if (!r.ok) { $.ui.toast(`orchestre: ${r.out.replace(/^progress: /, '')}`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
+  if (!r) { toast($, `${NODE_MISSING} The plan stays closed.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
+  if (!r.ok) { toast($, `orchestre: ${r.out.replace(/^progress: /, '')}`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
   holdPlan = null
   await refresh($, true).catch(() => undefined)
   await updateStatus($)
-  $.ui.toast('Plan open again: /progress follows it.')
+  toast($, 'Plan open again: /progress follows it.')
 }
 
 // The next prompt after [ Close the plan ]: the pane closes, the closed plan is no longer followed, even if /progress
@@ -1008,9 +1261,9 @@ async function undoLast($: EngineInterface): Promise<void> {
   if (u.op === 'rule' || u.op === 'did') {
     const ids = (u.rulings ?? []).map(x => x.issue).filter(id => (inst.pendingRulings ?? []).some(p => p.issue === id))
     const noted = u.did && (inst.pendingDone ?? []).some(x => x.prerequisite === u.did?.prerequisite) ? u.did.prerequisite : null
-    if (u.op === 'rule' ? !ids.length : !noted) { $.ui.toast('orchestre: already applied, or withdrawn: nothing to undo.'); return }
+    if (u.op === 'rule' ? !ids.length : !noted) { toast($, 'orchestre: already applied, or withdrawn: nothing to undo.'); return }
     const r = u.op === 'rule' ? await runProgress($, 'unrule', u.bulk ? { items: ids.map(issue => ({ issue })) } : { issue: ids[0] }) : await runProgress($, 'undid', { prerequisite: noted })
-    if (!r) { $.ui.toast(`${NODE_MISSING} Nothing is undone.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
+    if (!r) { toast($, `${NODE_MISSING} Nothing is undone.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
     if (!r.ok) return refused($, r.out)
     undoStack.pop()
     return written($, null, u.op === 'rule' ? `Undone: ${ids.join(', ')} back in "Your turn".` : `Undone: ${noted} is no longer noted done.`)
@@ -1018,7 +1271,7 @@ async function undoLast($: EngineInterface): Promise<void> {
   // [ ✓ All done ]: one progress.mjs reopen with the same list
   if (u.items) {
     const r = await runProgress($, 'reopen', { items: u.items })
-    if (!r) { $.ui.toast(`${NODE_MISSING} Nothing is undone.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
+    if (!r) { toast($, `${NODE_MISSING} Nothing is undone.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
     if (!r.ok) return refused($, r.out)
     undoStack.pop()
     return written($, null, `Undone: ${u.items.length} auto-decision${u.items.length > 1 ? 's are' : ' is'} back in "Your turn".`)
@@ -1036,8 +1289,8 @@ async function undoLast($: EngineInterface): Promise<void> {
     left.shift()
   }
   u.texts = left
-  if (!r) { $.ui.toast(`${NODE_MISSING} Nothing is undone.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
-  if (!r.ok) { $.ui.toast(`orchestre: ${r.out.replace(/^progress: /, '')}`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
+  if (!r) { toast($, `${NODE_MISSING} Nothing is undone.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
+  if (!r.ok) { toast($, `orchestre: ${r.out.replace(/^progress: /, '')}`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
   undoStack.pop()
   return written($, null, `Undone: ${whoOf(ref)} ${u.op === 'edit' ? (u.prev ? 'has its previous text back' : 'has its original text back') : 'is back in "Your turn"'}.`)
 }
@@ -1047,20 +1300,40 @@ async function undoLast($: EngineInterface): Promise<void> {
 async function act($: EngineInterface, action: Action): Promise<void> {
   const inst = await read($, snapshot)
   if (inst?.demo) {
-    $.ui.toast(`Demo: this button would prepare in the prompt "${cut(action.prompt, 90)}".`, { timeoutMs: IMPORTANT_TOAST_MS })
+    toast($, `Demo: this button would prepare in the prompt "${cut(action.prompt, 90)}".`, { timeoutMs: IMPORTANT_TOAST_MS })
     return
   }
   const filled = await $.prompt.fill({ text: action.prompt, mode: 'append' })
-  $.ui.toast(filled.isFilled ? 'In the prompt: read it, complete it, then send it. Nothing was sent.' : 'The prompt did not take the text.')
+  toast($, filled.isFilled ? 'In the prompt: read it, complete it, then send it. Nothing was sent.' : 'The prompt did not take the text.')
 }
 
 // The keys of the buttons that are not in the detail card
-const OP_KEYS: Partial<Record<NonNullable<Action['op']>, string>> = { undo: 'undo', page: 'page', closePlan: 'close-plan', reopenPlan: 'reopen-plan', acceptAll: 'accept-all', doneAll: 'done-all', goOver: 'go-over', unfold: 'unfold', fold: 'fold' }
+const OP_KEYS: Partial<Record<NonNullable<Action['op']>, string>> = { undo: 'undo', page: 'page', closePlan: 'close-plan', reopenPlan: 'reopen-plan', acceptAll: 'accept-all', doneAll: 'done-all', goOver: 'go-over', unfold: 'unfold', fold: 'fold', setMode: 'launch-mode', setParallelism: 'launch-parallel', launch: 'launch-run' }
 
-// A line of pieces: one Text per piece, in a row
+// The key (the element's address) of the button of an action: named after its line number (1 to 9) when it has one, whatever the
+// surface does with the key itself
+function buttonKey(action: Action, itemKey: string, i: number): string {
+  return action.op === 'rule' ? `detail-rule-${action.option}` : action.hotkey ? `action-${action.hotkey}` : action.op ? (OP_KEYS[action.op] ?? `detail-${action.op}`) : action.mode === 'select' ? `action-${action.hotkey ?? `${itemKey}-${i}`}` : action.key ? 'detail-act' : `action-next${itemKey.startsWith('card-closed') ? '-closed' : ''}`
+}
+
+// A line of pieces: one Text per piece, in a row. On a surface without shortcuts (the VS Code extension, view-model.mjs hasKeys),
+// a line of "Your turn" (the folded one too) is one button, pressed wherever on the line a click lands, and no button carries a
+// key: nothing reminds of a key that does nothing there (0.28.0). Where the surface is not known, as in 0.27.0.
 function draw($: EngineInterface, e: Parameters<EngineInterface['ui']['resolve']>[0], line: Line, itemKey: string) {
   const { Box, Button, Input, Text } = $.ui.resolve(e)
   if (!line.length) return <Text key={itemKey}> </Text>
+  const keys = hasKeys(e.surface)
+  const whole = keys ? undefined : line.find(m => m.x?.hotkey && !m.x.bracket)
+  if (whole?.x) {
+    const action = whole.x
+    return (
+      <Box key={itemKey} flexDirection="row">
+        <Button key={buttonKey(action, itemKey, 0)} label={whole.t} plain onPress={() => press($, action)}>
+          {line.map((m, i) => <Text key={`${itemKey}-${i}`} color={m.c} backgroundColor={m.f} bold={m.b} dimColor={m.d} wrap="truncate">{m.t}</Text>)}
+        </Button>
+      </Box>
+    )
+  }
   return (
     <Box key={itemKey} flexDirection="row">
       {line.map((m, i) => {
@@ -1074,8 +1347,7 @@ function draw($: EngineInterface, e: Parameters<EngineInterface['ui']['resolve']
           // A button in brackets (0.16.0), its label without them; the lines of "Your turn" stay plain, with their key
           const label = action.bracket ? m.t.replace(/^\[ (.*) \]$/, '$1') : m.t
           // A button with a key (the lines of "Your turn", the folded one too) is named after it
-          const key = action.op === 'rule' ? `detail-rule-${action.option}` : action.hotkey ? `action-${action.hotkey}` : action.op ? (OP_KEYS[action.op] ?? `detail-${action.op}`) : action.mode === 'select' ? `action-${action.hotkey ?? `${itemKey}-${i}`}` : action.key ? 'detail-act' : `action-next${itemKey.startsWith('card-closed') ? '-closed' : ''}`
-          return <Button key={key} label={label} {...(action.bracket ? {} : { plain: true })} {...(action.hotkey ? { hotkey: action.hotkey } : {})} onPress={() => press($, action)} />
+          return <Button key={buttonKey(action, itemKey, i)} label={label} {...(action.bracket ? {} : { plain: true })} {...(action.hotkey ? { hotkey: action.hotkey } : {})} onPress={() => press($, action)} />
         }
         return <Text key={`${itemKey}-${i}`} color={m.c} backgroundColor={m.f} bold={m.b} dimColor={m.d} wrap="truncate">{m.t}</Text>
       })}

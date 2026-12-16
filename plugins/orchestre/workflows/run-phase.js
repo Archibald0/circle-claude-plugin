@@ -36,7 +36,13 @@ export const meta = {
 //   task: tasks-in-progress, ready-not-launched, not-ready (the other tasks and why: dependency, shared resource, open prerequisite,
 //   wait for a ruling) and, for a task launched in a worktree, worktree (running or canOverlap). At each model choice of a fix:
 //   model-choice-call (model/effort the call returned) and model-choice-ladder (model/effort the ladder gives, with the one chosen
-//   in the note). No decision, prompt or JSON of a step depends on them.
+//   in the note). No decision, prompt or JSON of a step depends on them. With progress, the return also carries "run" (V15),
+//   the number of the run it opened, read from the line run-start printed that the plan reader copies: /orchestre:run pours
+//   the measures under that number, and pours nothing when the return carries no "run".
+// Harness notes (V18): the worker, the verifier, the evaluator, the challenger and the integrator may add "harness" to their report, a list
+//   of texts on what the tooling did to them (a command refused or lost, a file missing, a tool that does not answer). The workflow
+//   reads them, writes each to the log ("harness: <task> <step>: …") and returns them per task, in "harness":
+//   { <task>: [{ step, note }] }, only when there is one. Nothing downstream sees them: no prompt, no JSON of progress.mjs, no stop.
 // rerun: ids of "needs-human" tasks the user restarts, after their decision
 // progress (0.8.0): path of scripts/progress.mjs, sole writer of progress.json and of the PROGRESS.md view (contract orchestre-progress/4
 //   since 0.20.0, which converts a file of orchestre-progress/3, orchestre-suivi/2 or /1).
@@ -171,6 +177,9 @@ const S = (properties, required) => ({ type: 'object', properties, required })
 const str = { type: 'string' }, bool = { type: 'boolean' }, strs = { type: 'array', items: str }
 // Result of the progress command run by the agent (0.8.0); run_start_ok for the first agent of the run, which runs run-start
 const PROGRESS_P = { progress_ok: bool, progress_error: str }
+// harness (V18): optional notes of the worker, the verifier, the evaluator, the challenger and the integrator on what the tooling did to
+// them (a command refused or lost, a file missing, a tool that does not answer); read by noted(), never written in a JSON of progress.mjs
+const HARNESS_P = { harness: strs }
 // Output of progress.mjs apply (0.20.0), copied as printed by the plan-reader that opens the run, with its result (apply_ok)
 const nullable = t => ({ type: [t, 'null'] })
 const APPLY_S = S({
@@ -185,28 +194,31 @@ const APPLY_S = S({
   before_run: { type: 'array', items: S({ issue: str, task: str, option: nullable('string'), text: nullable('string') }, ['issue', 'task', 'option', 'text']) },
   message: str, digest: str,
 }, ['applied', 'rejected', 'discarded', 'amended', 'added_tasks', 'commit', 'message', 'digest'])
-const PLAN_S = S({ ok: bool, errors: strs, tasks: { type: 'array', items: S({ id: str, title: str, file: str, phase: { type: 'integer' }, model: str, model_reason: str, effort: str, depends_on: strs, resources: strs, status: str, verification: strs, open_prerequisites: strs, challenge: bool }, ['id', 'file', 'depends_on', 'status', 'verification', 'open_prerequisites']) }, all: { type: 'array', items: S({ id: str, phase: { type: 'integer' }, status: str }, ['id']) }, max_phase: { type: 'integer' }, digest: str, run_start_ok: bool, progress_error: str, apply: APPLY_S, apply_ok: bool, apply_error: str }, ['ok', 'tasks', 'digest'])
+const PLAN_S = S({ ok: bool, errors: strs, tasks: { type: 'array', items: S({ id: str, title: str, file: str, phase: { type: 'integer' }, model: str, model_reason: str, effort: str, depends_on: strs, resources: strs, status: str, verification: strs, open_prerequisites: strs, challenge: bool }, ['id', 'file', 'depends_on', 'status', 'verification', 'open_prerequisites']) }, all: { type: 'array', items: S({ id: str, phase: { type: 'integer' }, status: str }, ['id']) }, max_phase: { type: 'integer' }, digest: str, run_start_ok: bool, run_start_output: str, progress_error: str, apply: APPLY_S, apply_ok: bool, apply_error: str }, ['ok', 'tasks', 'all', 'max_phase', 'digest'])
+// PLAN_S: all and max_phase required (plan v1, V15): plan-lint --reader always prints them, and a copy that drops them never matches
+// its digest (a plan reader on haiku dropped `all`, and the digest check stopped 3 of 5 openings of a phase 2).
+// run_start_output (V15): the line run-start printed (`progress: run <n> opened …`), whose number the return carries in "run"
 const REPORT_S = S({
   status: { type: 'string', enum: ['done', 'partial', 'blocked'] }, summary: str, branch: str, commit: str, path: str, changed_files: strs,
   deviations: { type: 'array', items: S({ type: { type: 'string', enum: ['deviation', 'blind-spot', 'decision', 'debt', 'needs-human', 'review'] }, description: str, affected_tasks: strs }, ['type', 'description']) },
-  findings: { type: 'array', items: S({ category: str, content: str }, ['category', 'content']) }, blocker: str, ...PROGRESS_P,
+  findings: { type: 'array', items: S({ category: str, content: str }, ['category', 'content']) }, blocker: str, ...PROGRESS_P, ...HARNESS_P,
 }, ['status', 'summary', 'branch', 'path'])
 // The worker isolated in a worktree runs no progress command (0.18.2): its report has no result of one to give
 const REPORT_ISOLATED_S = S(Object.fromEntries(Object.entries(REPORT_S.properties).filter(([k]) => !(k in PROGRESS_P))), REPORT_S.required)
 const RESULT_S = S({ command: str, code: { type: 'integer' }, excerpt: str }, ['command', 'code', 'excerpt'])
 // Output of plan-lint --scope, copied as printed (0.19.0)
 const SCOPE_S = S({ task: str, branch: str, files: strs, outside: strs, tests_removed: strs, skips_added: { type: 'array', items: S({ file: str, line: { type: 'integer' }, marker: str }, ['file', 'line', 'marker']) }, digest: str }, ['task', 'branch', 'files', 'outside', 'tests_removed', 'skips_added', 'digest'])
-const VERIF_S = S({ ok: bool, results: { type: 'array', items: RESULT_S }, failures: { type: 'array', items: S({ command: str, excerpt: str }, ['command']) }, flaky: strs, forbidden: strs, uncommitted: strs, scope: SCOPE_S, ...PROGRESS_P }, ['ok', 'results'])
+const VERIF_S = S({ ok: bool, results: { type: 'array', items: RESULT_S }, failures: { type: 'array', items: S({ command: str, excerpt: str }, ['command']) }, flaky: strs, forbidden: strs, uncommitted: strs, scope: SCOPE_S, ...PROGRESS_P, ...HARNESS_P }, ['ok', 'results'])
 // Proof contract of the evaluator (0.19.0): on a pass, one proof per criterion, by the diff, a test, a command of the verifier or the report
 const PROOF_BY = ['diff', 'test', 'command', 'report']
 const PROOF_S = S({ criterion: str, by: { type: 'string', enum: PROOF_BY }, ref: str }, ['criterion', 'by', 'ref'])
-const EVAL_S = S({ verdict: { type: 'string', enum: ['pass', 'fail'] }, gaps: strs, unverifiable: strs, unreadable: strs, proofs: { type: 'array', items: PROOF_S }, ...PROGRESS_P }, ['verdict'])
+const EVAL_S = S({ verdict: { type: 'string', enum: ['pass', 'fail'] }, gaps: strs, unverifiable: strs, unreadable: strs, proofs: { type: 'array', items: PROOF_S }, ...PROGRESS_P, ...HARNESS_P }, ['verdict'])
 // Challenger (0.22.0): no progress field, the agent is isolated; the clerk notes its step from the main checkout
 const MUTATIONS_MAX = 3
 // equivalent and reason (0.22.1): a mutation that no test could observe, because it changes no behavior, with why
 const MUTATION_S = S({ file: str, line: { type: 'integer' }, change: str, detected: bool, by: str, equivalent: bool, reason: str }, ['file', 'change', 'detected'])
-const CHALLENGE_S = S({ ok: bool, path: str, mutations: { type: 'array', items: MUTATION_S }, detail: str }, ['ok', 'mutations'])
-const INTEG_S = S({ ok: bool, merged: bool, check_ok: bool, check_skipped: bool, conflict: bool, commit: str, detail: str, worktree_kept: str, ...PROGRESS_P }, ['ok', 'merged'])
+const CHALLENGE_S = S({ ok: bool, path: str, mutations: { type: 'array', items: MUTATION_S }, detail: str, ...HARNESS_P }, ['ok', 'mutations'])
+const INTEG_S = S({ ok: bool, merged: bool, check_ok: bool, check_skipped: bool, conflict: bool, commit: str, detail: str, worktree_kept: str, ...PROGRESS_P, ...HARNESS_P }, ['ok', 'merged'])
 const SCRIBE_S = S({ ok: bool, commit: str, rejected: { type: 'array', items: S({ id: str, reason: str }, ['id', 'reason']) }, discarded: { type: 'array', items: S({ id: str, reason: str }, ['id', 'reason']) }, ...PROGRESS_P }, ['ok'])
 const CLERK_S = S({ progress_ok: bool, progress_error: str, commit: str, detail: str, worktrees: str }, ['progress_ok'])
 // Close of a task with progress (0.20.0), by the clerk or the scribe: the output of progress.mjs close, copied as printed, and
@@ -318,7 +330,7 @@ const withoutOf = ids => (ids && ids.length ? { without: ids } : {})
 const pStart = (t, model, again = false, wo = []) => `${again ? pAgain : ''}Start of the task ${t.id} of the plan ${PLAN}, which works in a worktree: note it in the plan's progress, from the main checkout. Your only command is the one below; ${runBlock}.${block(progressCmd('step', { task: t.id, step: 'worker', isolated: true, model, ...withoutOf(wo) }))}${reportProgress} Run nothing else and change no file.`
 // Step of the challenger (0.22.0), isolated in a worktree like the worker: the clerk notes it from the main checkout
 const pChallengeStep = (t, again = false) => `${again ? pAgain : ''}Challenge of the task ${t.id} of the plan ${PLAN}, which runs in a worktree: note its step in the plan's progress, from the main checkout. Your only command is the one below; ${runBlock}.${block(progressCmd('step', { task: t.id, step: 'challenge' }))}${reportProgress} Run nothing else and change no file.`
-const pRunStart = stop => `Plan progress: your first command, before any other, opens the run; ${runBlock}.${block(progressCmd('run-start', { phase: integer(PHASE, 1), mode: MODE, parallelism: PAR, max_fixes: integer(MAXFIX, 0), max_auto_decisions: integer(MAX_AUTO, 0) }))}If it exits with code 0, return run_start_ok=true and go on. Otherwise, stop there without doing anything else: ${stop}, run_start_ok=false, and the first line of its error in progress_error.
+const pRunStart = stop => `Plan progress: your first command, before any other, opens the run; ${runBlock}.${block(progressCmd('run-start', { phase: integer(PHASE, 1), mode: MODE, parallelism: PAR, max_fixes: integer(MAXFIX, 0), max_auto_decisions: integer(MAX_AUTO, 0) }))}If it exits with code 0, return run_start_ok=true and the line it printed (\`progress: run <n> opened …\`) in run_start_output, exactly as printed, and go on. Otherwise, stop there without doing anything else: ${stop}, run_start_ok=false, and the first line of its error in progress_error.
 `
 // A task's branch: new, or taken back from the most recent one (a branch held by another worktree is not taken back, we start from it).
 // A branch taken back is brought up to date by a merge of the integration branch, never by a rebase (classified destructive).
@@ -437,7 +449,7 @@ Never write HANDOFF.md, PROGRESS.md, a task or an amendment yourself, and make n
 const APPLY_CMD = PROGRESS && `${PROGRESS_CMD} apply ${PLANARG}`
 const pApply = () => `Then the user's rulings recorded since the last run: the command below applies them to the plan and commits them itself (HANDOFF.md, tasks, ISSUES.json, PROGRESS.md); it is the script that writes, not you, and without a ruling recorded it writes nothing. Run it as is, once, in a single call, from the folder you start in (the main checkout).${block(APPLY_CMD)}If it exits with code 0, it prints one line of JSON: return it in "apply" exactly as printed, every field and every value, \`digest\` included, character for character, and apply_ok=true; the workflow checks the copy against the digest. Otherwise, stop there without running plan-lint: apply_ok=false, the first line of its error in apply_error, empty tasks.
 `
-const pReader = (opens, again, retry = false) => `${retry ? pAgain : ''}${opens ? pRunStart('return ok=false and empty tasks') + pApply() : ''}${again ? 'Your first copy of this output did not match its digest. ' : ''}${opens ? 'Then run' : 'Run'} \`${LINTCMD} ${PLANARG} --reader --phase ${PHASE} --integration ${INTEG}${BASE}\` and return its JSON exactly as printed${opens ? ', with run_start_ok, apply and apply_ok' : ''}: every field and every value, \`digest\` included, character for character. Leave nothing out, add nothing, rephrase nothing: the workflow checks the copy against the digest.`
+const pReader = (opens, again, retry = false) => `${retry ? pAgain : ''}${opens ? pRunStart('return ok=false and empty tasks') + pApply() : ''}${again ? 'Your first copy of this output did not match its digest. ' : ''}${opens ? 'Then run' : 'Run'} \`${LINTCMD} ${PLANARG} --reader --phase ${PHASE} --integration ${INTEG}${BASE}\` and return its JSON exactly as printed${opens ? ', with run_start_ok, run_start_output, apply and apply_ok' : ''}: every field and every value, \`digest\` included, character for character. Copy \`all\` (every task of the plan, of every phase, with its status) and \`max_phase\` as printed too, even where \`all\` repeats the tasks. Leave nothing out, add nothing, rephrase nothing: the workflow checks the copy against the digest.`
 // Answering during the run (0.21.0). A task ready to start that the valid options of an open issue amend waits for the ruling:
 // the clerk runs progress.mjs wait, which blocks until each issue is settled, released or past its deadline (set by close, kept
 // in progress.json: the workflow keeps no clock), 100 seconds at most per run, then answers again=true. The clerk runs it again
@@ -482,6 +494,19 @@ let stop = null
 // scripts/usage.mjs, ready to pour; the pilot adds the run number (see /orchestre:run). They change no decision.
 const measures = []
 const measure = (m, extra = {}) => { measures.push({ kind: 'workflow', measure: m, value: null, ...extra }); return measures[measures.length - 1] }
+// Harness notes (V18): what the agents say the tooling did to them, per task, [{ step, note }]. noted() reads the field of a report
+// and gives the report back as it is: the notes go to the return ("harness") and the log only, no prompt, no JSON of progress.mjs
+// and no decision uses them (scenario HN1 compares every prompt with and without notes)
+const harness = new Map()
+const noted = (t, step, x) => {
+  if (x && typeof x === 'object') for (const n of arr(x.harness)) {
+    if (!filled(n)) continue
+    harness.set(t.id, [...(harness.get(t.id) || []), { step, note: oneLine(n) }])
+    log(`harness: ${t.id} ${step}: ${short(n, 300)}`)
+  }
+  return x
+}
+const harnessOf = () => (harness.size ? { harness: Object.fromEntries(harness) } : {})
 const withEffort = (model, effort) => `${short(String(model), 30)}/${short(String(effort), 30)}`
 const issues = [], added = [], results = [], autoDecisions = [], deferred = [], discardedRun = [], rulingsApplied = []
 // Circuit breaker (0.19.0): agents not answering. On a real run (0.18.1), an expired login brought every agent back without an
@@ -520,6 +545,10 @@ async function ask(prompt, opts) {
 }
 // Progress (0.8.0): run opened by run-start, and failed script calls (only the display suffers, except the run start, close and apply)
 let opened = false
+// The number of the run opened (V15 of plan v1), read from the line run-start printed, which the plan reader copies: the return
+// carries it in "run", and /orchestre:run pours the measures under it, never under a number read again from progress.json
+let runNumber = null
+const runOf = out => { const m = typeof out === 'string' ? out.trim().match(/^(?:progress: )?run (\d+) opened\b/) : null; return m && Number(m[1]) >= 1 ? Number(m[1]) : null }
 const progressFailures = []
 // Added task → task whose close created it, for run-end (a close not written leaves them out of progress)
 const parents = new Map()
@@ -603,8 +632,9 @@ async function finish(v) {
       if (g.worktrees) worktrees = g.worktrees
     }
   }
-  // measures (0.27.0): after the clerk, which never gets them: they are no part of what progress.mjs writes
-  return PROGRESS ? { ...v, measures, progress_failures: progressFailures, ...(worktrees ? { worktrees } : {}) } : { ...v, measures }
+  // measures (0.27.0): after the clerk, which never gets them: they are no part of what progress.mjs writes. run (V15): the
+  // number of the run opened, when the plan reader copied it; without it, the pilot pours nothing
+  return PROGRESS ? { ...v, ...(runNumber != null ? { run: runNumber } : {}), measures, ...harnessOf(), progress_failures: progressFailures, ...(worktrees ? { worktrees } : {}) } : { ...v, measures, ...harnessOf() }
 }
 // Run start refused by the script (lock, unreadable PROGRESS.md or progress.json…): every following write would fail, nothing starts
 const notOpened = x => {
@@ -630,13 +660,15 @@ const noteApplied = (ap, opening = false) => {
 phase('Plan reading')
 // With progress, the plan reader opens the run, then applies the user's rulings (apply), then reads the plan: one call (0.20.0)
 const readerOpens = !!PROGRESS
-const readPlan = (opens, again, retry = false) => ask(pReader(opens, again, retry), { label: again ? 'plan-reader · second reading' : 'plan-reader', agentType: AG('plan-reader'), model: 'haiku', effort: EFFORT['plan-reader'], schema: opens ? requireFields(PLAN_S, 'run_start_ok', 'apply_ok') : PLAN_S })
+const readPlan = (opens, again, retry = false) => ask(pReader(opens, again, retry), { label: again ? 'plan-reader · second reading' : 'plan-reader', agentType: AG('plan-reader'), model: 'haiku', effort: EFFORT['plan-reader'], schema: opens ? requireFields(PLAN_S, 'run_start_ok', 'run_start_output', 'apply_ok') : PLAN_S })
 let plan = await readPlan(readerOpens, false)
 // run-start refused, its JSON altered on the way (0.20.0): nothing was written, the plan reader runs again once
 if (readerOpens && altered(plan)) { log('plan-reader: run-start refused, payload altered in transit; run again'); plan = await readPlan(true, false, true) }
 if (readerOpens && plan) {
   if (plan.run_start_ok !== true) return notOpened(plan)
   opened = true
+  runNumber = runOf(plan.run_start_output)
+  if (runNumber == null) log(`plan-reader: run number not read from the output of run-start (${plan.run_start_output ? short(JSON.stringify(plan.run_start_output), 80) : 'none'}); the return carries no "run", so the pilot pours no measures`)
   // Rulings (0.20.0): apply failed (main checkout not on the integration branch, commit refused): nothing written, the rulings
   // stay recorded for the next run. Its output not read: apply ran, but what it refused is unknown. Either way, no task starts
   const stopBefore = (status, detail, extra = {}) => finish({ status, phase: PHASE, mode: MODE, detail, rulings_applied: rulingsApplied, discarded_amendments: discardedRun, tasks: [], open_issues: [], auto_decisions: [], ...extra })
@@ -936,7 +968,7 @@ const equivalentOf = m => m.detected === false && m.equivalent === true && typeo
 async function challenge(t, r, trace) {
   await byClerk(t, 'challenge', 'challenge step', again => ask(pChallengeStep(t, again), { label: `${t.id} · challenge · start`, agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: CLERK_S }))
   const cmds = (t.verification || []).filter(c => !trace.forbidden.includes(c))
-  const c = await ask(pChallenge(t, r, cmds, trace.tried), { label: `${t.id} · challenge`, agentType: AG('challenger'), model: 'sonnet', effort: EFFORT.challenger, schema: CHALLENGE_S, isolation: 'worktree' })
+  const c = noted(t, 'challenge', await ask(pChallenge(t, r, cmds, trace.tried), { label: `${t.id} · challenge`, agentType: AG('challenger'), model: 'sonnet', effort: EFFORT.challenger, schema: CHALLENGE_S, isolation: 'worktree' }))
   if (!c || c.ok !== true || !Array.isArray(c.mutations)) {
     trace.challengeBlind = `challenge of ${t.id} not done: ${c ? `challenger could not run its pass (${short(c.detail || 'no detail', 300)})` : 'challenger without an answer'}; the tests of its branch were not challenged by mutations`
     log(`${t.id}: ${trace.challengeBlind}`)
@@ -1064,7 +1096,7 @@ async function runTask(t, isolated) {
     if (isolated) await noteStart(t, workerModel)
     // The task's effort, that of the table without one (0.25.0)
     const workerAgent = isolated ? 'isolated-worker' : 'worker', workerEffort = taskEffort(t, workerAgent)
-    let r = await ask(pWorker(t, isolated, workerModel, startsWithout.get(t.id)), { label: `${t.id} · worker`, agentType: AG(workerAgent), model: workerModel, schema: isolated ? REPORT_ISOLATED_S : REPORT_S, ...(isolated ? { isolation: 'worktree' } : {}), effort: workerEffort })
+    let r = noted(t, 'worker', await ask(pWorker(t, isolated, workerModel, startsWithout.get(t.id)), { label: `${t.id} · worker`, agentType: AG(workerAgent), model: workerModel, schema: isolated ? REPORT_ISOLATED_S : REPORT_S, ...(isolated ? { isolation: 'worktree' } : {}), effort: workerEffort }))
     if (!isolated) noteProgress(t.id, 'worker', r)
     // Model and effort of each attempt, in order: the worker, then each fix
     const models = [workerModel], efforts = [workerEffort]
@@ -1074,7 +1106,7 @@ async function runTask(t, isolated) {
       if (!r) return await closeTask(t, 'failed', attempts, null, ['worker without an answer (usage limit or API error)'], trace)
       if (r.status === 'blocked') return await closeTask(t, 'blocked', attempts, r, [r.blocker || 'blocked by the worker'], trace)
       let gaps = [], by = 'verification'
-      const v = await ask(pVerif(t, r), { label: `${t.id} · verification`, agentType: AG('verifier'), model: 'sonnet', effort: EFFORT.verifier, schema: VERIF_S })
+      const v = noted(t, 'verification', await ask(pVerif(t, r), { label: `${t.id} · verification`, agentType: AG('verifier'), model: 'sonnet', effort: EFFORT.verifier, schema: VERIF_S }))
       noteProgress(t.id, 'verification', v)
       if (v && (v.flaky || []).length) trace.flaky.push(...v.flaky)
       if (v && (v.uncommitted || []).length) log(`${t.id}: uncommitted in ${r.path}, outside the task's files: ${short(v.uncommitted.join(', '), 300)}`)
@@ -1107,7 +1139,7 @@ async function runTask(t, isolated) {
         const challenged = trace.rejections.filter(x => x.by === 'challenge').flatMap(x => x.gaps)
         // The gaps of the earlier rejections by the evaluation (0.24.0): the evaluator checks them first
         const earlier = trace.rejections.filter(x => x.by === 'evaluation')
-        let e = await ask(pEval(t, r, facts, scope, null, challenged, earlier), { label: `${t.id} · evaluation`, agentType: AG('evaluator'), model: 'opus', effort: EFFORT.evaluator, schema: EVAL_S })
+        let e = noted(t, 'evaluation', await ask(pEval(t, r, facts, scope, null, challenged, earlier), { label: `${t.id} · evaluation`, agentType: AG('evaluator'), model: 'opus', effort: EFFORT.evaluator, schema: EVAL_S }))
         noteProgress(t.id, 'evaluation', e)
         // Proof contract (0.19.0): a pass without valid proofs is sent back once, with the reason; invalid again, it counts as an
         // evaluation without an answer
@@ -1115,7 +1147,7 @@ async function runTask(t, isolated) {
         let invalid = null
         if (refusal) {
           log(`${t.id}: pass refused, ${refusal}; evaluation sent back`)
-          const again = await ask(pEval(t, r, facts, scope, refusal, challenged, earlier), { label: `${t.id} · evaluation · proofs`, agentType: AG('evaluator'), model: 'opus', effort: EFFORT.evaluator, schema: EVAL_S })
+          const again = noted(t, 'evaluation', await ask(pEval(t, r, facts, scope, refusal, challenged, earlier), { label: `${t.id} · evaluation · proofs`, agentType: AG('evaluator'), model: 'opus', effort: EFFORT.evaluator, schema: EVAL_S }))
           invalid = again && proofsRefused(again, v, r.path)
           e = invalid ? null : again
         }
@@ -1138,7 +1170,7 @@ async function runTask(t, isolated) {
       // Every choice to the log, model change or not: a choice raised to the floor, equal to the previous attempt, has no other trace.
       // The effort of the fix only goes there (0.25.0): the JSON of its step keeps the keys of 0.24.0
       log(`${t.id}: fix ${attempts} on ${choice.model}${choice.change ? ` (instead of ${choice.change.from})` : ''}, effort ${choice.effort}: ${choice.reason}`)
-      const c = await ask(pFix(t, r, gaps, attemptRejection, choice, rejectedBefore), { label: `${t.id} · fix ${attempts}`, agentType: AG('worker'), model: choice.model, schema: REPORT_S, effort: choice.effort })
+      const c = noted(t, `fix ${attempts}`, await ask(pFix(t, r, gaps, attemptRejection, choice, rejectedBefore), { label: `${t.id} · fix ${attempts}`, agentType: AG('worker'), model: choice.model, schema: REPORT_S, effort: choice.effort }))
       noteProgress(t.id, 'fix', c)
       models.push(choice.model); efforts.push(choice.effort)
       attempts++
@@ -1153,7 +1185,7 @@ async function runTask(t, isolated) {
     // breaker at a later call of the task, or no breaker at all), besides interrupted if the breaker tripped. Not when the
     // breaker had latched before the call: no integrator was launched, the merge did not run
     let launched = false
-    const i = await exclusive(() => { launched = !breaker; return ask(pMerge(t, r, isolated, check), { label: `${t.id} · merge`, agentType: AG('integrator'), model: 'sonnet', effort: EFFORT.integrator, schema: INTEG_S }) })
+    const i = await exclusive(() => { launched = !breaker; return ask(pMerge(t, r, isolated, check), { label: `${t.id} · merge`, agentType: AG('integrator'), model: 'sonnet', effort: EFFORT.integrator, schema: INTEG_S }) }).then(x => noted(t, 'merge', x))
       .catch(err => { if (launched) unclosedOf(t, r, trace, reviewsOf(r, trace), [], true); throw err })
     noteProgress(t.id, 'merge', i)
     if (!i) { unclosedOf(t, r, trace, reviewsOf(r, trace), [], true); return await closeTask(t, 'blocked', attempts, r, ['integrator without an answer'], trace) }

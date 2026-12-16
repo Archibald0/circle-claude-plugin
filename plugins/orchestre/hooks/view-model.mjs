@@ -37,6 +37,27 @@ export const SILENCE_MS = 45 * 60000
 export const QUIET_MS = 10 * 60000
 // Duration of a notification that asks for someone (4 s by default for the others)
 export const IMPORTANT_TOAST_MS = 15000
+// The surfaces (0.28.0). The VS Code extension draws the pane without keyboard shortcuts: the keys 1 to 9, l and x do
+// nothing there, so the pane drops the reminders of them (`1:`, `l:`, `x:`) and its lines of "Your turn" are clickable whole.
+// Everywhere else, and wherever the surface is not known (an older Claude Code, a render that does not say), the pane keeps
+// them as in 0.27.0 (DO7).
+const NO_KEYS = new Set(['vscode'])
+/** Whether the keys of the pane do something on this surface; true when it is not known. @param {unknown} surface */
+export const hasKeys = surface => !(typeof surface === 'string' && NO_KEYS.has(surface))
+// What a surface holds of a toast and of the status line, in characters; a surface that is not here has no limit of its own
+/** @type {Map<string, { toast: number, status: number }>} */
+const HOLDS = new Map([['vscode', { toast: 500, status: 200 }]])
+/**
+ * A toast or the status line, cut with "…" to what the narrowest of the surfaces the session draws on holds; untouched when
+ * none of them has a limit, or when no surface is known (DO7).
+ * @param {string} text @param {'toast' | 'status'} what @param {Iterable<unknown>} [surfaces]
+ */
+export function fitted(text, what, surfaces = []) {
+  const limits = [...surfaces].flatMap(s => { const h = typeof s === 'string' ? HOLDS.get(s) : undefined; return h ? [h[what]] : [] })
+  if (!limits.length) return text
+  const max = Math.min(...limits), c = [...text]
+  return c.length > max ? `${c.slice(0, max - 1).join('')}…` : text
+}
 // The buttons after the banner, to click, and the room they take there: "   ⤢ Details", always, and " ✕ Hide" at the end
 // of a run (register.tsx draws them, banner() leaves them the room)
 export const DETAILS_GAP = '   ', DETAILS_LABEL = '⤢ Details', HIDE_GAP = ' ', HIDE_LABEL = '✕ Hide'
@@ -1174,7 +1195,7 @@ export function yourTurnCard(inst, now, columns, selected = null, { page = 0, la
   }
 }
 
-// The button that closes the detail card (key x), on its top line
+// The button that closes the detail card (key x, where the surface has keys), on its top line
 export const CLOSE_LABEL = '✕ Close'
 // The buttons of the pane (0.16.0): drawn in brackets by Claude Code, "[ ✓ Done ]", without a key
 export const DONE_LABEL = '✓ Done', ALL_DONE_LABEL = '✓ All done', TICKET_LABEL = '→ Ticket', EDIT_LABEL = '✎ Edit text', SAVE_LABEL = 'Save', CANCEL_LABEL = 'Cancel', UNDO_LABEL = 'Undo'
@@ -1200,13 +1221,14 @@ export const bracketed = label => `[ ${label} ]`
  * the prompt; for a review or an auto-decision, Done, Ticket and Edit text, which apply at once; and a one-line note.
  * While the text is edited, a field and Save, Cancel. null if nothing is selected or if the item is gone (settled, merged).
  * @param {Snapshot} inst @param {number} now @param {number} columns @param {string | null} selected
- * @param {{ page?: number, editing?: boolean, draft?: string | null, unfolded?: boolean, expanded?: boolean, helpSeen?: boolean }} [o] draft: the text typed in the field so far;
+ * @param {{ page?: number, editing?: boolean, draft?: string | null, unfolded?: boolean, expanded?: boolean, helpSeen?: boolean, keys?: boolean }} [o] draft: the text typed in the field so far;
  * unfolded: the auto-decisions have their own lines (an item folded away has no key); 0.26.0: expanded: the whole card, otherwise it is
  * compact (when and where on one line, the text bounded to 3 lines and [ more ], the buttons on one line); helpSeen: a button of the
- * card was used once, the help note no longer shows
+ * card was used once, the help note no longer shows; 0.28.0: keys false (a surface without shortcuts, see hasKeys): the title does
+ * not give the key of the line
  * @returns {Card | null}
  */
-export function detailCard(inst, now, columns, selected, { page = 0, editing = false, draft = null, unfolded = false, expanded = false, helpSeen = false } = {}) {
+export function detailCard(inst, now, columns, selected, { page = 0, editing = false, draft = null, unfolded = false, expanded = false, helpSeen = false, keys = true } = {}) {
   if (!selected) return null
   const { items } = yourTurnItems(inst, now)
   const it = items.find(x => x.key === selected)
@@ -1319,7 +1341,7 @@ export function detailCard(inst, now, columns, selected, { page = 0, editing = f
   }
   return {
     id: 'detail', color: 'claude',
-    title: [{ t: '▸ Detail', c: 'claude', b: true }, { t: ' · ', d: true }, { t: `${hotkey ? `${hotkey} · ` : ''}${cut(it.task, 20)}`, b: true }, { t: ` · ${it.kind}`, d: true }],
+    title: [{ t: '▸ Detail', c: 'claude', b: true }, { t: ' · ', d: true }, { t: `${hotkey && keys ? `${hotkey} · ` : ''}${cut(it.task, 20)}`, b: true }, { t: ` · ${it.kind}`, d: true }],
     meta: [{ t: CLOSE_LABEL }],
     lines,
   }
@@ -1465,14 +1487,184 @@ function limitLine(limit, now, inner) {
   return [{ t: 'limit   ', d: true }, { t: cut(text, Math.max(16, inner - 8)), c: 'warning' }]
 }
 
+// ─── The launch card (0.28.0) ─────────────────────────────────────────────────────────────────────────────────────
+// When no run is in progress and a phase is left, the run card offers the next one: what holds it (the items of "Your turn"
+// that are `now`), the mode and the parallelism, each a button that cycles its values, [ ▶ Run phase N ], which runs
+// /orchestre:run with them through $.command.run on a click and nothing else (D2), and [ Command in the prompt ]. While a turn
+// of the main conversation is in progress (`busy`, from turn.start and turn.complete in register.tsx), [ ▶ Run phase N ] is
+// not offered and the note says why: it comes back once the turn ends. Once sent, it is not offered either, until the turn
+// that ran the command ends without a new run (register.tsx gives it back then) or the next run. The values
+// come from the choice kept by the mod, then from `default_mode` and `max_parallelism` of orchestre.config.json, then from
+// the last run, then `phase` and 4 (the most careful mode, the parallelism of the template). No `Select`: in the terminal it
+// keeps the keyboard and does nothing (R5).
+export const LAUNCH_MODES = ['auto', 'deviation', 'phase']
+// The bounds the workflow puts on the parallelism (run-phase.js PAR)
+export const MAX_PARALLELISM = 8
+const DEFAULT_MODE = 'phase', DEFAULT_PARALLELISM = 4
+/** A parallelism the workflow takes, or null. @param {unknown} n */
+const parallelismOf = n => (typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= MAX_PARALLELISM ? n : null)
+/** A mode of the workflow, or null. @param {unknown} m */
+const modeOf = m => (typeof m === 'string' && LAUNCH_MODES.includes(m) ? m : null)
+
+/**
+ * The two keys of orchestre.config.json the launch card reads, as /orchestre:run takes them: null for a key absent or not
+ * valid; null when the file is not an object. @param {unknown} doc @returns {{ mode: string | null, parallelism: number | null } | null}
+ */
+export function launchConfig(doc) {
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null
+  const c = /** @type {Record<string, unknown>} */ (doc)
+  return { mode: modeOf(c.default_mode), parallelism: parallelismOf(c.max_parallelism) }
+}
+
+/** The next value of a cycle. @template T @param {T[]} values @param {T} v @returns {T} */
+const nextOf = (values, v) => /** @type {T} */ (values[(values.indexOf(v) + 1) % values.length])
+/** The next mode of the button. @param {string} mode */
+export const nextMode = mode => nextOf(LAUNCH_MODES, mode)
+/** The next parallelism of the button, 1 after the bound. @param {number} n */
+export const nextParallelism = n => (n >= MAX_PARALLELISM ? 1 : n + 1)
+
+/**
+ * What the launch card offers, or null: a run in progress (even without news), a finished plan, or no phase left. `holds`:
+ * who the next phase waits for now (the `now` items of "Your turn", by task or prerequisite); `outcome`: the last press of
+ * [ ▶ Run phase N ] after this run; `busy`: a turn of the main conversation is in progress. The choice of the mod counts only
+ * for the run it was made after.
+ * @param {Snapshot} inst @param {number} now @param {import('../types/index.d.ts').LaunchInput | null} [launch]
+ * @returns {{ phase: number, holds: string[], mode: string, parallelism: number, run: number | null, args: string, command: string, outcome: 'sent' | 'failed' | null, busy: boolean } | null}
+ */
+export function launchOf(inst, now, launch = null) {
+  if (runInProgress(inst)) return null
+  const s = summarize(inst, now)
+  if (s.allMerged || !s.current) return null
+  const run = inst.run?.number ?? null
+  const chosen = launch?.choice && launch.choice.run === run ? launch.choice : null
+  const config = launch?.config ?? null
+  const mode = modeOf(chosen?.mode) ?? config?.mode ?? modeOf(inst.run?.mode) ?? DEFAULT_MODE
+  const parallelism = parallelismOf(chosen?.parallelism) ?? config?.parallelism ?? parallelismOf(inst.run?.parallelism) ?? DEFAULT_PARALLELISM
+  const holds = [...new Set(yourTurnItems(inst, now).items.filter(isNow).map(it => it.task))]
+  const args = `${dirOf(inst)} --resume --mode ${mode} --parallelism ${parallelism}`
+  return { phase: s.current.number, holds, mode, parallelism, run, args, command: `/orchestre:run ${args}`, outcome: chosen?.outcome ?? null, busy: launch?.busy === true }
+}
+
+export const COMMAND_LABEL = 'Command in the prompt'
+/** @param {number} n */
+export const runLabel = n => `▶ Run phase ${n}`
+// What the card says under its buttons: where the run starts, and what a press gave
+export const LAUNCH_NOTES = {
+  idle: 'runs /orchestre:run as if typed, on a click only',
+  sent: 'sent: /orchestre:run runs, or waits for the current turn to end',
+  // A turn of the main conversation in progress: no [ ▶ Run phase N ]; a click on a card drawn before the turn fills the prompt
+  busy: 'no Run while Claude is in a turn: the button comes back once the turn ends',
+  // Refused, or a Claude Code without $.command.run: the same fallback, the same words
+  failed: 'not run from the pane: the command is in the prompt, send it',
+}
+
+/**
+ * The lines of the launch card, under the label column of the run card (8 cells): the phase and what holds it, the mode and
+ * the parallelism as buttons, [ ▶ Run phase N ] (not once sent, and not during a turn of the main conversation) and
+ * [ Command in the prompt ], a note: sent, then busy, then failed, then idle.
+ * @param {NonNullable<ReturnType<typeof launchOf>>} l @param {number} inner @returns {Line[]}
+ */
+function launchLines(l, inner) {
+  const pad = 8, room = Math.max(16, inner - pad), blank = ' '.repeat(pad)
+  const what = l.holds.length ? `phase ${l.phase} · waits for you: ${andList(l.holds)}` : `phase ${l.phase} is ready · nothing waits for you`
+  /** @type {Line[]} */
+  const lines = [[{ t: 'next    ', d: true }, { t: cut(what, room), ...(l.holds.length ? { c: 'warning' } : {}) }]]
+  const modeButton = { t: `${MODES[l.mode] || l.mode} ▾`, x: { hotkey: null, prompt: '', help: 'change the mode', op: /** @type {const} */ ('setMode'), launch: { run: l.run, mode: nextMode(l.mode) } } }
+  const parallelButton = { t: `${l.parallelism} ▾`, x: { hotkey: null, prompt: '', help: 'change the parallelism', op: /** @type {const} */ ('setParallelism'), launch: { run: l.run, parallelism: nextParallelism(l.parallelism) } } }
+  lines.push([{ t: 'mode    ', d: true }, modeButton, { t: '   parallel  ', d: true }, parallelButton])
+  /** @type {Line} */
+  const buttons = []
+  if (l.outcome !== 'sent' && !l.busy) buttons.push({ t: bracketed(runLabel(l.phase)), x: { hotkey: null, prompt: l.command, help: `run phase ${l.phase}`, op: 'launch', bracket: true, launch: { run: l.run, args: l.args } } })
+  buttons.push({ t: bracketed(COMMAND_LABEL), x: { hotkey: null, prompt: l.command, help: 'prepare the command', bracket: true } })
+  for (const b of buttonLines(buttons, room)) lines.push([{ t: blank }, ...b])
+  const note = l.outcome === 'sent' ? 'sent' : l.busy ? 'busy' : l.outcome ?? 'idle'
+  for (const t of wrap(LAUNCH_NOTES[note], room)) lines.push([{ t: blank }, { t, ...(note === 'failed' ? { c: 'warning' } : { d: true }) }])
+  return lines
+}
+
+// ─── The receipt of a run (0.28.0) ──────────────────────────────────────────────────────────────────────────────────
+// One block the mod places in the conversation at the end of a run ($.ui.place, register.tsx placeReceipt): the run and how it
+// ended, the tasks it merged, the extra attempts, what waits for the user by kind, the harness notes of its agents (V18, poured
+// by the pilot into usage.json with the measures), its tokens when the measure exists, and what comes next. Read from the
+// state of progress.json at the end of the run, and from plans/<name>/usage.json (an unreadable file counts as absent).
+export const RECEIPT_PREFIX = 'receipt-'
+/** The id of the placed row of run n. @param {number} n */
+export const receiptId = n => `${RECEIPT_PREFIX}${n}`
+/** The run of a placed row of the mod, or null. @param {unknown} id */
+export const receiptRun = id => { const m = typeof id === 'string' ? /^receipt-(\d+)$/.exec(id) : null; return m ? Number(m[1]) : null }
+const RECEIPT_ENDS = /** @type {Record<string, string>} */ ({ finished: 'finished', partial: 'partial', 'awaiting-ruling': 'stopped: waits for a ruling', rerun: 'to run again', error: 'in error' })
+// The run ends that get a receipt: those the run end of the workflow writes; an interrupted run is said by the next pre-flight
+export const receiptEnds = Object.keys(RECEIPT_ENDS)
+const HARNESS_SHOWN = 3
+
+/**
+ * The lines of the receipt of run n, or null when that run is unknown or not ended. Labels 9 cells wide under the title.
+ * @param {Snapshot} inst @param {number} n @param {unknown} usage plans/<name>/usage.json as parsed, null if absent
+ * @param {number} columns @param {number} now @returns {Line[] | null}
+ */
+export function receiptLines(inst, n, usage, columns, now) {
+  const r = inst.runs.find(x => x.number === n)
+  if (!r || !(r.status in RECEIPT_ENDS)) return null
+  const room = Math.max(16, columns - 11)
+  /** @param {number | null} t */
+  const within = t => t != null && r.start != null && t >= r.start && (r.end == null || t <= r.end)
+  /** @param {string} label @param {Line} rest @returns {Line} */
+  const row = (label, rest) => [{ t: `  ${label.padEnd(9)}`, d: true }, ...rest]
+  const color = r.status === 'finished' ? 'success' : r.status === 'error' ? 'error' : 'warning'
+  const took = r.start != null && r.end != null ? ` · ${duration(r.end - r.start)}` : ''
+  /** @type {Line[]} */
+  const lines = [[{ t: cut(`orchestre · run ${n} · phase ${r.phase} ${RECEIPT_ENDS[r.status]}${took}`, Math.max(16, columns - 2)), c: color, b: true }]]
+  const merged = inst.tasks.filter(t => t.status === 'merged' && within(t.end)).map(t => t.id)
+  lines.push(row('✓ merged', merged.length ? [{ t: cut(merged.join(' '), room), c: 'success' }] : [{ t: 'none', d: true }]))
+  // The extra attempts of the tasks started in this run, with the natures of their rejections
+  const retried = inst.tasks.filter(t => within(t.start) && t.attempts > 1)
+  const extra = retried.reduce((k, t) => k + t.attempts - 1, 0)
+  if (extra) {
+    const natures = /** @param {TaskView} t */ t => [...new Set(t.rejections.flatMap(j => j.gaps.map(g => g.match(/^\[(code|test|text|report|other)\]/)?.[1]).filter(Boolean)))].map(k => `[${k}]`)
+    const who = retried.map(t => [t.id, ...natures(t)].join(' ')).join(', ')
+    lines.push(row('attempts', [{ t: `${extra} more` }, { t: ' · ', d: true }, { t: cut(who, Math.max(4, room - [...`${extra} more · `].length)), d: true }]))
+  }
+  // What waits for the user, by kind
+  const items = yourTurnItems(inst, now).items
+  const by = /** @param {string} g */ g => items.filter(it => it.group === g).length
+  const settle = by('settle'), reviews = by('review'), decisions = by('decision')
+  /** @type {Line} */
+  const waits = []
+  if (settle) waits.push({ t: `◇ ${settle} to settle`, c: 'warning' })
+  if (reviews) waits.push(...(waits.length ? [{ t: ' · ', d: true }] : []), { t: `⚑ ${plural(reviews, 'review')}`, c: 'warning' })
+  if (decisions) waits.push(...(waits.length ? [{ t: ' · ', d: true }] : []), { t: `⇒ ${plural(decisions, 'auto-decision')}`, c: 'merged' })
+  lines.push(row('waits', waits.length ? waits : [{ t: 'nothing waits for you', d: true }]))
+  // The harness notes and the tokens of this run, from the measures file
+  const mine = /** @type {any} */ (usage)?.runs, entry = Array.isArray(mine) ? mine.find(x => x && x.run === n) : null
+  const notes = Array.isArray(entry?.harness) ? entry.harness.filter(/** @param {any} h */ h => h && typeof h.note === 'string') : []
+  notes.slice(0, HARNESS_SHOWN).forEach(/** @param {any} h @param {number} i */ (h, i) => lines.push(row(i ? '' : 'harness', [{ t: cut(`${h.task} ${h.step}: ${h.note}`, room) }])))
+  if (notes.length > HARNESS_SHOWN) lines.push(row('', [{ t: `… ${notes.length - HARNESS_SHOWN} more in usage.json`, d: true }]))
+  const total = entry?.tokens ? spent(entry.tokens.total) : 0
+  if (total) {
+    const read = count(entry.tokens.total?.cache_read_input_tokens)
+    lines.push(row('tokens', [{ t: cut(`${tokenText(total)} this run${read ? ` · ${Math.round((read / (total + read)) * 100)}% from the cache` : ''}`, room) }]))
+  }
+  // What comes next
+  const s = summarize(inst, now), next = s.allMerged ? null : launchOf(inst, now)
+  const then = s.allMerged ? 'plan finished · the PR draft is in /progress' : next ? (next.holds.length ? `phase ${next.phase} waits for ${andList(next.holds)} (you)` : `phase ${next.phase} is ready`) : null
+  if (then) lines.push(row('next', [{ t: cut(then, room), ...(next?.holds.length ? { c: 'warning' } : {}) }]))
+  return lines
+}
+
 /**
  * The last run: phases as a timeline, bar by status with its counts, duration, time per step, and what comes next when it
- * is finished (resume, or the PR draft when the plan is finished). `life` (0.27.0): the limit of the plan that is reached.
- * @param {Snapshot} inst @param {number} now @param {number} columns @param {boolean} animated @param {import('../types/index.d.ts').Life | null} [life] @returns {Card}
+ * is finished (the launch card of the next phase, or the PR draft when the plan is finished). `life` (0.27.0): the limit of
+ * the plan that is reached. `launch` (0.28.0): the configuration and the choice the launch card reads.
+ * @param {Snapshot} inst @param {number} now @param {number} columns @param {boolean} animated @param {import('../types/index.d.ts').Life | null} [life]
+ * @param {import('../types/index.d.ts').LaunchInput | null} [launch] @returns {Card}
  */
-export function runCard(inst, now, columns, animated, life = null) {
+export function runCard(inst, now, columns, animated, life = null, launch = null) {
   const s = summarize(inst, now), r = inst.run, inner = columns - 4, dir = dirOf(inst)
-  if (!r) return { id: 'run', color: 'subtle', title: [{ t: 'No run yet', b: true }], meta: [], lines: [[{ t: `The first /orchestre:run ${dir} will open it.`, d: true }]] }
+  if (!r) {
+    // No run yet (0.28.0): the launch of the first phase, under the line of 0.27.0
+    const first = launchOf(inst, now, launch)
+    return { id: 'run', color: 'subtle', title: [{ t: 'No run yet', b: true }], meta: [], lines: [[{ t: `The first /orchestre:run ${dir} will open it.`, d: true }], ...(first ? launchLines(first, inner) : [])] }
+  }
   const cur = runPhase(inst), runLive = r.status === 'in-progress'
   const color = runLive ? (s.silent ? 'warning' : 'claude') : r.status === 'finished' ? 'success' : r.status === 'error' ? 'error' : 'warning'
   const activeTasks = inst.tasks.filter(t => t.status !== 'cancelled'), classOf = classifier(inst, now)
@@ -1502,17 +1694,18 @@ export function runCard(inst, now, columns, animated, life = null) {
   const cost = finished || inst.demo ? null : costLine(inst, runLive, life, inner)
   if (cost) lines.push(cost)
   if (!runLive && !finished && r.detail) lines.push([{ t: 'detail  ', d: true }, { t: cut(r.detail, Math.max(16, inner - 10)) }])
-  if (!runLive) {
-    // A button, without a key (0.16.0); after it the resume command, dim, cut when the card lacks room: the prompt keeps it
-    // whole
-    const resume = `/orchestre:run ${dir} --resume`, pad = finished ? 9 : 8, room = inner - pad
-    const button = bracketed(s.allMerged ? 'PR draft in the prompt' : 'Resume command in the prompt'), left = room - [...button].length - 2
-    // Plan finished, not closed yet: [ Close the plan ] next to the PR draft (0.16.1), over two lines when the card lacks room
+  if (!runLive && s.allMerged) {
+    // A button, without a key (0.16.0). Plan finished, not closed yet: [ Close the plan ] next to the PR draft (0.16.1), over
+    // two lines when the card lacks room
+    const pad = finished ? 9 : 8, room = inner - pad
     /** @type {Line} */
-    const buttons = [{ t: button, x: { hotkey: null, prompt: prText(inst, now), help: 'prepare the PR', bracket: true } }]
+    const buttons = [{ t: bracketed('PR draft in the prompt'), x: { hotkey: null, prompt: prText(inst, now), help: 'prepare the PR', bracket: true } }]
     if (inst.planClosed == null) buttons.push({ t: bracketed(CLOSE_PLAN_LABEL), x: { hotkey: null, prompt: '', help: 'close the plan', op: 'closePlan', bracket: true } })
-    if (s.allMerged) buttonLines(buttons, room).forEach((l, i) => lines.push([{ t: i ? ' '.repeat(pad) : 'next'.padEnd(pad), d: true }, ...l]))
-    else lines.push([{ t: 'next    ', d: true }, { t: button, x: { hotkey: null, prompt: resume, help: 'resume the run', bracket: true } }, ...(left >= 12 ? [{ t: `  ${cut(resume, left)}`, d: true }] : [])])
+    buttonLines(buttons, room).forEach((l, i) => lines.push([{ t: i ? ' '.repeat(pad) : 'next'.padEnd(pad), d: true }, ...l]))
+  } else if (!runLive) {
+    // 0.28.0: the launch card of the next phase, in place of [ Resume command in the prompt ]
+    const next = launchOf(inst, now, launch)
+    if (next) lines.push(...launchLines(next, inner))
   }
   const marker = runLive ? '' : r.status === 'finished' ? '✓ ' : r.status === 'error' ? '✗ ' : '■ '
   // The tasks that wait for a ruling (0.21.0), right of the title
@@ -1595,14 +1788,15 @@ const justMerged = (t, now) => isMerged(t) && t.end != null && now - t.end < NEW
 /**
  * The sign of life of a task in progress (0.27.0), at the end of its line: "active 0:12" (the age of the last activity of
  * its agents, from the hooks of the mod), "silent 12 min" in the alert color beyond QUIET_MS, or "limit reached" (dim, no
- * alert) when `$.session.usage()` says a limit of the plan is reached: the run waits, nobody is silent. Without activity
- * known for the task (no hooks, or no agent tied to it), the age of its last step read in progress.json stands in. null
- * when `life` is not given (a mod without the hooks that feed it), for the demo, outside an active run, or when no age is known.
+ * alert) when `$.session.usage()` says a limit of the plan is reached: the run waits, nobody is silent. null (no sign, as
+ * in 0.26.0: DO7) without activity known for the task (no hooks, or no event that tied an agent to it yet): the age of its
+ * last step is no sign of silence, a worker may work 15 minutes without writing a step (V15 of plan v1). null too when
+ * `life` is not given, for the demo, or outside an active run.
  * @param {Snapshot} inst @param {TaskView} t @param {number} now @param {import('../types/index.d.ts').Life | null | undefined} life @returns {Piece | null}
  */
 export function signOf(inst, t, now, life) {
   if (!life || inst.demo || !activeRun(inst, now) || !t.step || isMerged(t)) return null
-  const from = life.activity[t.id] ?? stepsOf(inst, t, now).at(-1)?.[0] ?? null
+  const from = life.activity[t.id] ?? null
   if (from == null) return null
   const age = Math.max(0, now - from)
   if (age < QUIET_MS) return { t: `active ${chrono(age)}`, d: true }
@@ -1821,8 +2015,12 @@ function groupIds(ids) {
   for (const id of ids) n.set(id, (n.get(id) ?? 0) + 1)
   return [...n].map(([id, k]) => (k > 1 ? `${id} ×${k}` : id)).join(' ')
 }
-/** The log in columns: age, colored source, message; the last entries, or all of them with `full`; not grouped with `full`. @param {Snapshot} inst @param {number} now @param {number} columns @param {boolean} full @returns {Card} */
-export function logCard(inst, now, columns, full) {
+/**
+ * The log in columns: age, colored source, message; the last entries, or all of them with `full`; not grouped with `full`.
+ * 0.28.0: `keys` false (a surface without shortcuts): its counter, "all (24)" or "less", does not remind of the key l.
+ * @param {Snapshot} inst @param {number} now @param {number} columns @param {boolean} full @param {boolean} [keys] @returns {Card}
+ */
+export function logCard(inst, now, columns, full, keys = true) {
   const inner = columns - 4
   const groups = (full ? inst.log.slice(-LONG_LOG).map(j => ({ j, ids: /** @type {string[]} */ ([]), size: 1, text: j.text })) : logGroups(inst.log.slice(-LONG_LOG)).slice(-SHORT_LOG))
   const shown = groups.reduce((k, g) => k + g.size, 0)
@@ -1835,7 +2033,8 @@ export function logCard(inst, now, columns, full) {
     })
     : [[{ t: 'Empty log.', d: true }]]
   const rest = inst.log.length - shown
-  return { id: 'log', color: 'subtle', title: [{ t: 'log', b: true }], meta: [{ t: full ? 'l: less' : rest > 0 || groups.some(g => g.size > 1) ? `l: all (${inst.log.length})` : '', d: true }], lines }
+  const counter = full ? 'less' : rest > 0 || groups.some(g => g.size > 1) ? `all (${inst.log.length})` : ''
+  return { id: 'log', color: 'subtle', title: [{ t: 'log', b: true }], meta: [{ t: counter && keys ? `l: ${counter}` : counter, d: true }], lines }
 }
 
 /**
@@ -1878,18 +2077,20 @@ export function since(inst, t0, now) {
  * The whole pane: a header (overall state, legend, legend of the demo, what changed since the last visit), then the
  * cards. Below BORDER_COLUMNS columns, the cards lose their border.
  * @param {Snapshot} inst @param {number} now @param {number} columns
- * @param {{ animated?: boolean, fullLog?: boolean, since?: number | null, selected?: string | null, page?: number, editing?: boolean, draft?: string | null, last?: LastAction | null, unfolded?: boolean, expanded?: boolean, helpSeen?: boolean, version?: string | null, life?: import('../types/index.d.ts').Life | null }} [options]
+ * @param {{ animated?: boolean, fullLog?: boolean, since?: number | null, selected?: string | null, page?: number, editing?: boolean, draft?: string | null, last?: LastAction | null, unfolded?: boolean, expanded?: boolean, helpSeen?: boolean, version?: string | null, life?: import('../types/index.d.ts').Life | null, launch?: import('../types/index.d.ts').LaunchInput | null, keys?: boolean }} [options]
  * page, editing, draft and last: the page of "Your turn", the text of the detail card being edited, what is typed in its
  * field, the last action of the pane (0.16.0); unfolded: the auto-decisions have their own lines (0.26.0); expanded, helpSeen: the whole
  * detail card, no help note in it any more (0.26.0); version: the version of the plugin, after ORCHESTRE in the header (0.26.0), null
- * when plugin.json cannot be read; life: the signs of life of the tasks in progress and the limit reached (0.27.0), null: no sign, as in 0.26.0
+ * when plugin.json cannot be read; life: the signs of life of the tasks in progress and the limit reached (0.27.0), null: no sign, as in 0.26.0;
+ * launch: the configuration and the choice the launch card reads (0.28.0), null: the last run gives the mode and the parallelism;
+ * keys: false on a surface without shortcuts (0.28.0, see hasKeys): no reminder of the keys 1 to 9, l and x in the texts; true, as in 0.27.0
  * @returns {{ header: Line[], cards: Card[], borders: boolean, selection: string | null }}
  */
-export function pane(inst, now, columns, { animated = false, fullLog = false, since: t0 = null, selected = null, page = 0, editing = false, draft = null, last = null, unfolded = false, expanded = false, helpSeen = false, version = null, life = null } = {}) {
+export function pane(inst, now, columns, { animated = false, fullLog = false, since: t0 = null, selected = null, page = 0, editing = false, draft = null, last = null, unfolded = false, expanded = false, helpSeen = false, version = null, life = null, launch = null, keys = true } = {}) {
   const s = summarize(inst, now), r = inst.run
   const yourTurn = yourTurnCard(inst, now, columns, selected, { page, last, unfolded })
   // The detail card of the selected item of "Your turn", right above it (0.14.0); its text being edited (0.16.0)
-  const detail = detailCard(inst, now, columns, selected, { page, editing, draft, unfolded, expanded, helpSeen })
+  const detail = detailCard(inst, now, columns, selected, { page, editing, draft, unfolded, expanded, helpSeen, keys })
   const closed = inst.planClosed != null
   /** @type {Piece} */
   const state = closed ? { t: 'PLAN CLOSED', c: 'success', b: true }
@@ -1919,9 +2120,9 @@ export function pane(inst, now, columns, { animated = false, fullLog = false, si
     if (detail) cards.push(detail)
     if (yourTurn) cards.push(yourTurn)
   }
-  cards.push(runCard(inst, now, columns, animated, life))
+  cards.push(runCard(inst, now, columns, animated, life, launch))
   cards.push({ id: 'tasks', color: null, title: [{ t: 'tasks', b: true }, { t: ` · ${s.inProgress.length} in progress · ${s.total} in total`, d: true }], meta: [], lines: taskLines(inst, now, columns, animated, life) })
-  cards.push(logCard(inst, now, columns, fullLog))
+  cards.push(logCard(inst, now, columns, fullLog, keys))
   // selection: the selected item, if still there; register.tsx forgets it otherwise
   return { header, cards, borders: columns >= BORDER_COLUMNS, selection: detail && !closed ? selected : null }
 }
@@ -1957,11 +2158,15 @@ export function statusLine(inst, now) {
 /** A line as plain text. @param {Line} l */
 export const plainText = l => l.map(m => m.t).join('').replace(/\s+$/, '')
 
-/** The state as text, where nothing is drawn (`/progress text`, pane refused): the version, the banner, then the cards. @param {Snapshot} inst @param {number} now @param {string | null} [version] @param {import('../types/index.d.ts').Life | null} [life] */
-export function stateText(inst, now, version = null, life = null) {
+/**
+ * The state as text, where nothing is drawn (`/progress text`, pane refused): the version, the banner, then the cards.
+ * @param {Snapshot} inst @param {number} now @param {string | null} [version] @param {import('../types/index.d.ts').Life | null} [life]
+ * @param {import('../types/index.d.ts').LaunchInput | null} [launch] @param {boolean} [keys] false on a surface without shortcuts (0.28.0, see hasKeys)
+ */
+export function stateText(inst, now, version = null, life = null, launch = null, keys = true) {
   const b = banner(inst, now, 120)
   const out = [...(version ? [`orchestre ${version}`] : []), b ? plainText(b) : inst.planClosed != null ? `${inst.plan}: plan closed` : `${inst.plan}: no run noted in progress.json`]
-  for (const c of pane(inst, now, 104, { version, life }).cards) {
+  for (const c of pane(inst, now, 104, { version, life, launch, keys }).cards) {
     out.push('', plainText([...c.title, ...(c.meta.length ? [{ t: '   ' }, ...c.meta] : [])]))
     for (const l of c.lines) out.push(plainText(l))
   }

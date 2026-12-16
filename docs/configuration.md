@@ -37,7 +37,21 @@ Limits of these settings (managed settings, Bash sandbox, what a denial does not
 
 Each plan has its own `plans/<name>/orchestre.config.json`, written by `/orchestre:prepare`. It holds the integration and base branches, the default mode and the parallelism (`default_mode` and `max_parallelism`: when both are given, `/orchestre:run` announces them in one line. To change them, edit `default_mode` and `max_parallelism` in `orchestre.config.json` and commit the file on the integration branch between two runs, or ask for another mode and the pilot edits and commits it; a run already launched is not interrupted, and the change holds from the next `/orchestre:run`.), the fixes and their model ladder, the fable setting, the cap on auto-decisions, the deadline for a ruling (`ruling_wait_minutes`, 15 minutes by default, 0 to never wait), counted from the close of the task that raised the issue, the context cap of the pilot session, the language of the plan, and the environment setup (`setup`, `shared_setup`). `/orchestre:ready` proposes the setup when it is missing.
 
+**For one launch: the arguments of `/orchestre:run`** (0.28.0). `--mode <auto|deviation|phase>` and `--parallelism <n>` (1 to 8) replace `default_mode` and `max_parallelism` for that launch only, and leave `orchestre.config.json` as it is. With both, the pilot asks nothing and says in one line that they come from the arguments; with one, it takes the place of its key, and the other comes from the configuration as above. A value outside those is left out, and the pilot says so in one line. The launch card of `/progress` passes both.
+
 Every key, with an example and its default where there is one: [`format.md`, `orchestre.config.json`](../plugins/orchestre/skills/prepare/format.md#orchestreconfigjson). The same file describes the rest of a plan: tasks, `PROGRESS.md`, `PREREQUISITES.md`, `HANDOFF.md` and `DISCOVERY.md`.
+
+## Mod settings: `userConfig`
+
+The `/progress` mod has three settings (0.28.0), declared in `userConfig` of `plugins/orchestre/.claude-plugin/plugin.json`. Where the host carries them, they are rows of `/config`:
+
+| Setting | `/config` row | Default | What it does |
+| :- | :- | :- | :- |
+| `sound` | Sound | off | Plays a sound with the toast when something waits for you (macOS). |
+| `notify` | Notification | on | Sends what waits for you as a notification of your terminal or host, outside Claude Code. When it is sent, neither the toast nor the sound plays; when nothing is sent, they do. |
+| `openPane` | Open the pane | on | Opens the `/progress` pane by itself at the first run started in the session. |
+
+For the notification and the opening of the pane, the `/config` value wins, and the store of the mod is read only when the host gives none. For the sound it is the other way round: once `/progress sound` has been used, the sound it keeps in the store wins over the `/config` row, and a later change of that row has no effect. The VS Code extension has no `/config` row for these settings: change them from the terminal. On a host that carries no `userConfig`, the mod falls back on its store, then on these defaults. Details: [the settings of the mod](reference.md#banner-pane-notifications).
 
 ## Task setting: `effort`
 

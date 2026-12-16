@@ -267,6 +267,71 @@ try {
     assert.equal(readFileSync(R.file, 'utf8'), before)
   })
 
+  await test('V19: the harness notes of the workflow, poured with the measures ({ run, records, harness }): one record per note under the run, a note poured again is not added twice, a bad shape is refused', () => {
+    const R = repo()
+    // A usage.json written before V19: its run has neither harness nor receipt
+    writeFileSync(R.file, JSON.stringify({ format: 'orchestre-usage/1', plan: 'plans/demo', updated: null, runs: [{ run: 2, plugin: '0.27.0', pilot_model: null, updated: null, tokens: { total: ZERO, pilot: ZERO, models: {}, agents: {}, tasks: {} }, silences: [], workflow: [] }] }))
+    // The `harness` of the workflow's return (V18), as it is
+    const harness = { T05: [{ step: 'worker', note: 'git log refused by a hook' }, { step: 'fix 1', note: 'npm test timed out once' }], T06: [{ step: 'verification', note: 'no tests/fixtures folder' }] }
+    const measures = [{ kind: 'workflow', measure: 'tasks-in-progress', value: 1, task: 'T05', unit: 'tasks' }]
+    const r = R.add({ run: 2, records: measures, harness })
+    assert.equal(r.code, 0, r.err)
+    assert.equal(r.out.split('\n')[0], 'usage: 4 records added to plans/demo/usage.json')
+    let run = R.doc().runs.find(x => x.run === 2)
+    assert.deepEqual(run.harness, [
+      { task: 'T05', step: 'worker', note: 'git log refused by a hook' },
+      { task: 'T05', step: 'fix 1', note: 'npm test timed out once' },
+      { task: 'T06', step: 'verification', note: 'no tests/fixtures folder' },
+    ])
+    assert.equal(run.workflow.length, 1)
+    // Poured again: nothing twice; a new note of the same task and step is added
+    assert.equal(R.add({ run: 2, records: measures, harness }).code, 0)
+    assert.equal(R.add({ run: 2, records: [], harness: { T05: [{ step: 'worker', note: 'a second note' }] } }).code, 0)
+    run = R.doc().runs.find(x => x.run === 2)
+    assert.equal(run.harness.length, 4)
+    assert.equal(run.workflow.length, 1)
+    // A run without notes (the return has no `harness` key): no harness record, an empty list on a new run
+    assert.equal(R.add({ run: 3, records: measures }).code, 0)
+    assert.deepEqual(R.doc().runs.find(x => x.run === 3).harness, [])
+    // A bad shape, or a note without its text: refused, usage.json unchanged
+    const before = readFileSync(R.file, 'utf8')
+    for (const [bad, re] of [[[{ step: 'worker', note: 'x' }], /harness: an object \{ <task>: \[ \{ step, note \} \] \} is expected/], [{ T05: { step: 'worker' } }, /harness\.T05: a list is expected/], [{ T05: [{ step: 'worker', note: '' }] }, /harness\.T05\[0\]\.note: a text is expected/]]) {
+      const x = R.add({ run: 2, records: measures, harness: bad })
+      assert.equal(x.code, 1, JSON.stringify(bad))
+      assert.match(x.err, re)
+    }
+    assert.equal(readFileSync(R.file, 'utf8'), before)
+  })
+
+  await test('V19: the receipt of a run, recorded by the mod; the pour of the pilot prints whether it is placed — placed, not placed, none', () => {
+    const R = repo()
+    const measures = [{ kind: 'workflow', measure: 'tasks-in-progress', value: 1, task: 'T01', unit: 'tasks' }]
+    // The mod writes { records } without a run of its batch: no line on the receipt
+    const mod = R.add({ records: [{ kind: 'receipt', run: 1, placed: true }, { kind: 'receipt', run: 2, placed: false, reason: 'no attached surface draws placed rows yet' }] })
+    assert.equal(mod.code, 0, mod.err)
+    assert.equal(mod.out, 'usage: 2 records added to plans/demo/usage.json\n')
+    assert.deepEqual(R.doc().runs.map(x => [x.run, x.receipt.placed, x.receipt.reason]), [[1, true, null], [2, false, 'no attached surface draws placed rows yet']])
+    assert.ok(!Number.isNaN(Date.parse(R.doc().runs[0].receipt.at)))
+    // Branch 1: the receipt is placed, the pilot's summary does not repeat its figures
+    const one = R.add({ run: 1, records: measures, harness: { T01: [{ step: 'worker', note: 'x' }] } })
+    assert.equal(one.code, 0, one.err)
+    assert.deepEqual(one.out.split('\n'), ['usage: 2 records added to plans/demo/usage.json', 'receipt: placed in the conversation by /progress for run 1', ''])
+    // Branch 2: not placed (VS Code, R5), or none recorded (no mod, an older Claude Code, a pilot in the background): the summary as before
+    const two = R.add({ run: 2, records: measures })
+    assert.equal(two.out.split('\n')[1], 'receipt: not placed for run 2 (no attached surface draws placed rows yet)')
+    const three = R.add({ run: 3, records: measures })
+    assert.equal(three.out.split('\n')[1], 'receipt: none recorded for run 3')
+    // The pour is never refused for the receipt: its records land whatever it says
+    assert.deepEqual(R.doc().runs.map(x => [x.run, x.workflow.length]), [[1, 1], [2, 1], [3, 1]])
+    // A later record of the mod for the same run replaces the earlier one
+    assert.equal(R.add({ kind: 'receipt', run: 3, placed: true }).out, 'usage: 1 record added to plans/demo/usage.json\n')
+    assert.equal(R.add({ run: 3, records: [] }).out.split('\n')[1], 'receipt: placed in the conversation by /progress for run 3')
+    // An invalid receipt is refused
+    const bad = R.add({ kind: 'receipt', run: 4, placed: 'yes' })
+    assert.equal(bad.code, 1)
+    assert.match(bad.err, /record\.placed: true or false is expected/)
+  })
+
   console.log(`ALL GREEN (${n} usage tests)`)
 } finally {
   for (const d of temporaries) rmSync(d, { recursive: true, force: true })

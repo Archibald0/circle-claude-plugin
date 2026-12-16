@@ -10,6 +10,9 @@ const ROOT = '/repo'
 const PROGRESS = `${ROOT}/plans/demo/progress.json`
 // The issue register (0.21.0), served by world() when the test gives it a text
 const ISSUES = `${ROOT}/plans/demo/ISSUES.json`
+const CONFIG = `${ROOT}/plans/demo/orchestre.config.json`
+// The measures file (0.27.0), served by world() when the test gives it a text (the receipt reads it, 0.28.0)
+const USAGE = `${ROOT}/plans/demo/usage.json`
 const T0 = Date.parse('2026-10-08T12:00:00+02:00')
 
 const task = (id: string, phase: number, extra: object = {}) => ({ id, title: `Task ${id}`, phase, batch: null, depends_on: [], model: 'sonnet', model_used: null, status: 'todo', attempts: 0, branch: null, token_estimate: 1, actual_tokens: null, added_by: null, step: null, isolated: null, start: null, end: null, waiting: [], rejections: [], flaky: [], unverifiable: [], blocker: [], ...extra })
@@ -37,19 +40,22 @@ function down(on: On, commandLine: 'ok' | 'taken' = 'ok') {
 function world(on: On, commandLine: 'ok' | 'taken' = 'ok') {
   const file = { text: doc([task('T01', 1, { step: 'worker', isolated: true, start: '2026-10-08T11:31:00+02:00' }), task('T02', 1), task('T03', 2)]), mtime: 1 }
   const register = { text: null as string | null }
+  // The plan's orchestre.config.json (0.28.0, the launch card), served when the test gives it a text
+  const config = { text: null as string | null, mtime: 1 }
+  const usage = { text: null as string | null, mtime: 1 }
   const toasts: string[] = [], opened: string[] = [], filled: string[] = [], closed: string[] = [], statuses: (string | undefined)[] = [], sounds: string[] = []
   down(on, commandLine)
   on('ui.status', ($, e) => { statuses.push(e.text); return { value: undefined } })
   on('audio.play', ($, e) => { sounds.push('asset' in e.clip ? String(e.clip.asset) : '?'); return { value: undefined } })
-  on('fs.exists', ($, e) => ({ value: e.path === `${ROOT}/plans` || e.path === PROGRESS || (e.path === ISSUES && register.text != null) }))
+  on('fs.exists', ($, e) => ({ value: e.path === `${ROOT}/plans` || e.path === PROGRESS || (e.path === ISSUES && register.text != null) || (e.path === CONFIG && config.text != null) || (e.path === USAGE && usage.text != null) }))
   on('fs.list', () => ({ value: [{ name: 'demo', kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false }, { name: 'README.md', kind: 'file' as const, size: 3, mtimeMs: 0, isLink: false }] }))
-  on('fs.stat', ($, e) => (e.path === PROGRESS ? { value: { kind: 'file' as const, size: file.text.length, mtimeMs: file.mtime, isLink: false } } : { deny: 'ENOENT' }))
-  on('fs.read', ($, e) => (e.path === PROGRESS ? { value: file.text } : e.path === ISSUES && register.text != null ? { value: register.text } : { deny: 'ENOENT' }))
+  on('fs.stat', ($, e) => (e.path === PROGRESS ? { value: { kind: 'file' as const, size: file.text.length, mtimeMs: file.mtime, isLink: false } } : e.path === CONFIG && config.text != null ? { value: { kind: 'file' as const, size: config.text.length, mtimeMs: config.mtime, isLink: false } } : e.path === USAGE && usage.text != null ? { value: { kind: 'file' as const, size: usage.text.length, mtimeMs: usage.mtime, isLink: false } } : { deny: 'ENOENT' }))
+  on('fs.read', ($, e) => (e.path === PROGRESS ? { value: file.text } : e.path === ISSUES && register.text != null ? { value: register.text } : e.path === CONFIG && config.text != null ? { value: config.text } : e.path === USAGE && usage.text != null ? { value: usage.text } : { deny: 'ENOENT' }))
   on('ui.toast', ($, e) => { toasts.push(e.text + (e.timeoutMs ? ` (${e.timeoutMs} ms)` : '')); return { value: undefined } })
   on('ui.open', ($, e) => { opened.push(e.id + (e.closeOnEscape ? ' (Esc closes)' : '')); return { value: { isPlaced: true as const } } })
   on('ui.close', ($, e) => { closed.push(e.id); return { value: undefined } })
   on('prompt.fill', ($, e) => { filled.push(`${e.mode}:${e.text}`); return { isFilled: true } })
-  return { file, register, toasts, opened, filled, closed, statuses, sounds }
+  return { file, register, config, usage, toasts, opened, filled, closed, statuses, sounds }
 }
 
 // The head of the banner during a run: a spinning wheel
@@ -146,7 +152,7 @@ test('/progress pane: a view in cards, its keys, its buttons; the actions prepar
     expect((await action('2'))?.props.label).toBe('T01 · .env.example: add MR_MAX')
     expect((await action('3'))?.props.label).toBe('T01 · Threshold: A (cap at 30 s)')
     const next = await action('next')
-    expect([next?.props.label, next?.props.hotkey, next?.props.plain]).toEqual(['Resume command in the prompt', undefined, undefined])
+    expect([next?.props.label, next?.props.hotkey, next?.props.plain]).toEqual(['Command in the prompt', undefined, undefined])
     expect(await action('c')).toBeUndefined()
     expect(await action('p')).toBeUndefined()
     // An empty log: nothing for l to show
@@ -211,8 +217,8 @@ test('/progress pane: a view in cards, its keys, its buttons; the actions prepar
     await closed.unmount()
   }
   expect(w.filled).toEqual([
-    'append:Review with me, before the PR, then close it with /orchestre:done once I say it is dealt with (review of T01): .env.example: add MR_MAX', 'append:/orchestre:run plans/demo --resume',
-    'append:Review with me, before the PR, then close it with /orchestre:done once I say it is dealt with (review of T01): .env.example: add MR_MAX', 'append:/orchestre:run plans/demo --resume',
+    'append:Review with me, before the PR, then close it with /orchestre:done once I say it is dealt with (review of T01): .env.example: add MR_MAX', 'append:/orchestre:run plans/demo --resume --mode phase --parallelism 2',
+    'append:Review with me, before the PR, then close it with /orchestre:done once I say it is dealt with (review of T01): .env.example: add MR_MAX', 'append:/orchestre:run plans/demo --resume --mode phase --parallelism 2',
   ])
   // Scrolling to a card ($.ui.scroll) needs the layout of the engine, which the test kit does not have
   expect(w.toasts.filter(t => t === 'In the prompt: read it, complete it, then send it. Nothing was sent.').length).toBe(4)
@@ -997,6 +1003,143 @@ test('sound setting: "sound" wins over the old "son"', async ($, on) => {
   expect(w.sounds).toEqual([])
 })
 
+// 0.28.0 (V16): what asks for someone goes through $.ui.notify first; the toast and the sound of 0.27.0 play only when it sent
+// nothing (whatever the reason), failed, or is missing (DO7). Each case: T02 comes to wait for a human, then one line is read.
+const WAITS = () => doc([task('T01', 1), task('T02', 1, { status: 'needs-human', blocker: ['secret'] }), task('T03', 2)])
+type Answer = 'sent' | 'no-channel' | 'no-surface' | 'fails' | 'absent'
+async function notified($: Engine, on: On, answer: Answer, options?: Record<string, boolean>) {
+  const clock = mock.clock(on, { now: T0 })
+  const saved = store(on, { sound: true })
+  const w = world(on)
+  const calls: string[] = []
+  if (answer !== 'absent') {
+    on('ui.notify', ($, e) => {
+      calls.push(e.text)
+      if (answer === 'fails') throw new Error('no channel works')
+      return { value: answer === 'sent' ? { isSent: true as const, channel: 'iterm2' as const } : { isSent: false as const, reason: answer } } as never
+    })
+  }
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  w.file.text = WAITS()
+  w.file.mtime = 2
+  await clock.advance(2100)
+  return { w, calls, saved, clock }
+}
+
+test('notification outside Claude Code (0.28.0): sent, the native notification replaces the toast and the sound', async ($, on) => {
+  const { w, calls } = await notified($, on, 'sent')
+  expect(calls).toEqual(['⚑ T02 waits for a human'])
+  expect(w.toasts).toEqual([])
+  expect(w.sounds).toEqual([])
+})
+
+for (const [where, reason] of [['a terminal with no channel', 'no-channel'], ['VS Code', 'no-surface']] as const) {
+  test(`notification outside Claude Code (0.28.0): not sent (${reason}, ${where}), the toast and the sound of 0.27.0 play`, async ($, on) => {
+    const { w, calls } = await notified($, on, reason)
+    expect(calls).toEqual(['⚑ T02 waits for a human'])
+    expect(w.toasts).toEqual(['⚑ T02 waits for a human (15000 ms)'])
+    expect(w.sounds).toEqual(['sounds/waiting.wav'])
+  })
+}
+
+test('notification outside Claude Code (0.28.0): $.ui.notify refused or failing, the toast and the sound play', async ($, on) => {
+  const { w, calls } = await notified($, on, 'fails')
+  expect(calls).toEqual(['⚑ T02 waits for a human'])
+  expect(w.toasts).toEqual(['⚑ T02 waits for a human (15000 ms)'])
+  expect(w.sounds).toEqual(['sounds/waiting.wav'])
+})
+
+test('notification outside Claude Code (0.28.0): nothing answers $.ui.notify (the API missing), the toast and the sound play', async ($, on) => {
+  const { w } = await notified($, on, 'absent')
+  expect(w.toasts).toEqual(['⚑ T02 waits for a human (15000 ms)'])
+  expect(w.sounds).toEqual(['sounds/waiting.wav'])
+})
+
+test('notification outside Claude Code (0.28.0): a line that is not important is never sent', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const w = world(on)
+  const calls: string[] = []
+  on('ui.notify', ($, e) => { calls.push(e.text); return { value: { isSent: true as const, channel: 'iterm2' as const } } as never })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  w.file.text = doc([task('T01', 1, { status: 'merged', attempts: 1 }), task('T02', 1), task('T03', 2)], { reviews: [{ task: 'T01', phase: 1, text: 'x', run: 1, at: '2026-10-08T11:59:00+02:00' }] })
+  w.file.mtime = 2
+  await clock.advance(2100)
+  expect(calls).toEqual([])
+  expect(w.toasts).toEqual([])
+})
+
+test('settings of the manifest (0.28.0): notify off, $.ui.notify is not called and the toast plays', { options: { notify: false, sound: true } }, async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const w = world(on)
+  const calls: string[] = []
+  on('ui.notify', ($, e) => { calls.push(e.text); return { value: { isSent: true as const, channel: 'iterm2' as const } } as never })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  w.file.text = WAITS()
+  w.file.mtime = 2
+  await clock.advance(2100)
+  expect(calls).toEqual([])
+  expect(w.toasts).toEqual(['⚑ T02 waits for a human (15000 ms)'])
+  // The sound of the manifest, with nothing kept in the store
+  expect(w.sounds).toEqual(['sounds/waiting.wav'])
+})
+
+test('settings of the manifest (0.28.0): the defaults notify and keep the sound off', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const w = world(on)
+  const calls: string[] = []
+  on('ui.notify', ($, e) => { calls.push(e.text); return { value: { isSent: false as const, reason: 'no-channel' as const } } as never })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  w.file.text = WAITS()
+  w.file.mtime = 2
+  await clock.advance(2100)
+  expect(calls).toEqual(['⚑ T02 waits for a human'])
+  expect(w.toasts).toEqual(['⚑ T02 waits for a human (15000 ms)'])
+  expect(w.sounds).toEqual([])
+})
+
+test('settings of the manifest (0.28.0): /progress sound writes $.store, which wins over the sound of the manifest', { options: { sound: true } }, async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const saved = store(on, {})
+  const w = world(on)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  // The manifest says on: the command turns it off, and says so
+  expect((await $.command.run(CMD('sound'))).text ?? '').toBe('orchestre: sound off. /progress sound to turn it back on.')
+  expect(saved.get('sound')).toBe(false)
+  w.file.text = WAITS()
+  w.file.mtime = 2
+  await clock.advance(2100)
+  expect(w.toasts).toEqual(['⚑ T02 waits for a human (15000 ms)'])
+  expect(w.sounds).toEqual([])
+  // A new session reads the store first: the manifest's sound does not come back
+  expect(saved.get('sound')).toBe(false)
+})
+
+test('settings of the manifest (0.28.0): the store keeps the sound over a manifest that says off', { options: { sound: false } }, async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  store(on, { sound: true })
+  const w = world(on)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  w.file.text = WAITS()
+  w.file.mtime = 2
+  await clock.advance(2100)
+  expect(w.sounds).toEqual(['sounds/waiting.wav'])
+})
+
+test('settings of the manifest (0.28.0): the pane does not open by itself when openPane is off', { options: { openPane: false } }, async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const memory = state(on)
+  const w = autoWorld(on)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  w.startRun(2, '2026-10-08T12:00:05+02:00')
+  await clock.advance(5000)
+  expect(w.opens).toEqual([])
+  expect(w.toasts.filter(t => /pane/.test(t))).toEqual([])
+  expect(memory.get('autoOpened')).toBeFalsy()
+  // /progress still opens it
+  await $.command.run(CMD(''))
+  expect(w.opens.at(-1)).toBe('orchestre (focus) (Esc closes)')
+})
+
 test('back after 15 min without a prompt: a notification says what changed', { timeoutMs: 60000 }, async ($, on) => {
   const clock = mock.clock(on, { now: T0 })
   const w = world(on)
@@ -1727,7 +1870,7 @@ test('sign of life (0.27.0, R3): a limit of the plan reached is the cause, said 
   expect(silencesOf(writes).map(s => [s.task, s.cause, s.to])).toEqual([['T01', 'usage-limit', null]])
 })
 
-test('sign of life (0.27.0, DO7): without the hooks that feed it, or an agent tied to the task, the age of the last step of progress.json stands in', { timeoutMs: 120000 }, async ($, on) => {
+test('sign of life (V15, DO7): without the hooks that feed it, or before an event has tied an agent to the task, no sign, as in 0.26.0', { timeoutMs: 120000 }, async ($, on) => {
   const clock = mock.clock(on, { now: T0 })
   const w = world(on)
   w.file.text = doc([task('T01', 1, { step: 'worker', isolated: true, start: '2026-10-08T11:31:00+02:00' }), task('T02', 1), task('T03', 2)], { log: [STARTS] })
@@ -1735,10 +1878,461 @@ test('sign of life (0.27.0, DO7): without the hooks that feed it, or an agent ti
   on('process.run', ($, e) => { runs.push(e.argv.join(' ')); return { deny: 'no process here' } })
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   const pane = async () => { const ui = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE }); const f = await ui.find({ type: 'Text', text: /^(active|silent) / }); await ui.unmount(); return f ? String(f.text ?? '') : null }
-  // 29 minutes after the step started (11:31), no event ever seen: the pane says so, without a notification nor a write
-  expect(await pane()).toBe('silent 29 min')
+  // 29 minutes after the step started (11:31), no event ever seen: no sign (the age of a step is no silence), no notification,
+  // no write
+  expect(await pane()).toBeNull()
   await clock.advance(60000)
-  expect(await pane()).toBe('silent 30 min')
+  expect(await pane()).toBeNull()
   expect(w.toasts.filter(t => /silent/.test(t))).toEqual([])
   expect(runs).toEqual([])
 })
+
+test('token counter (V15): the requests of the pilot between two runs go to the run that ended, so that pilot is no longer 0', { timeoutMs: 20000 }, async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const w = world(on)
+  const writes = counterWorld(on)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  // During run 1 (in progress since 11:30), one request of the pilot, then the run ends at 12:01
+  await step($, 'claude-opus-5-5')
+  await clock.advance(31000)
+  expect(writes.map(x => x.records.map(r => r.run))).toEqual([[1]])
+  w.file.text = doc([task('T01', 1, { status: 'merged', attempts: 1 }), task('T02', 1), task('T03', 2)], { runs: [run({ status: 'finished', end: '2026-10-08T12:01:00+02:00' })] })
+  w.file.mtime = 2
+  await clock.advance(60000)
+  // The pilot reads the report, pours the measures, settles the points, launches the next run: no run is in progress
+  for (let i = 0; i < 3; i++) await step($, 'claude-opus-5-5')
+  await endTurn($)
+  await clock.advance(10)
+  const pilot = writes.flatMap(x => x.records).filter(r => r.run === 1).flatMap(r => r.sums).filter(x => x.agent === null)
+  expect(pilot.reduce((k, x) => k + x.requests, 0)).toBe(4)
+  expect(writes.flatMap(x => x.records).every(r => r.run === 1)).toBe(true)
+})
+
+// 0.28.0 (V17): the launch card. Run 1 stopped, T02 to do again, nothing waits; the configuration gives the mode and the
+// parallelism. Each case opens the pane, presses buttons (the pane is mounted again after each press: $.state does not redraw
+// under the kit), and looks at what the mod ran, put in the prompt and drew.
+const READY = doc([task('T01', 1, { status: 'merged', attempts: 1 }), task('T02', 1), task('T03', 2)], {
+  runs: [run({ mode: 'phase', parallelism: 2, status: 'finished', end: '2026-10-08T11:50:00+02:00' })],
+})
+// absent: the TypeError a Claude Code without $.command.run throws at the call; unanswered: nothing beneath answers the command
+type Launch = 'sent' | 'refused' | 'absent' | 'unanswered'
+async function launchWorld($: Engine, on: On, answer: Launch) {
+  const clock = mock.clock(on, { now: T0 })
+  state(on)
+  const w = world(on)
+  w.file.text = READY
+  w.config.text = JSON.stringify({ integration_branch: 'plan/demo', default_mode: 'deviation', max_parallelism: 3 })
+  const runs: string[] = []
+  if (answer !== 'unanswered') {
+    on('command.run', { command: 'orchestre:run' }, ($, e) => {
+      runs.push(e.args)
+      if (answer === 'refused') throw new Error('not now')
+      if (answer === 'absent') throw new TypeError('$.command.run is not a function')
+      return { text: '' }
+    })
+  }
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.command.run({ ...(CMD('') as object), presentation: { isFullscreen: true, columns: 160 } } as never)
+  const mount = () => $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE })
+  const press = async (key: string) => { const ui = await mount(); await ui.press({ key }); await ui.unmount() }
+  const label = async (key: string) => { const ui = await mount(); const b = await ui.find({ type: 'Button', key }); await ui.unmount(); return b ? String(b.props.label) : null }
+  const shows = async (text: RegExp) => { const ui = await mount(); const t = await ui.find({ type: 'Text', text }); await ui.unmount(); return t ? { text: String(t.children?.[0] ?? ''), color: t.props.color } : null }
+  return { w, clock, runs, press, label, shows }
+}
+
+test('launch card (V17): the configuration prefills, the buttons cycle, [ ▶ Run phase 1 ] runs /orchestre:run through $.command.run with the values chosen', async ($, on) => {
+  const { w, runs, press, label, shows } = await launchWorld($, on, 'sent')
+  expect(await shows(/^phase 1 is ready · nothing waits for you$/)).not.toBeNull()
+  expect([await label('launch-mode'), await label('launch-parallel'), await label('launch-run'), await label('action-next')]).toEqual(['stop on deviation ▾', '3 ▾', '▶ Run phase 1', 'Command in the prompt'])
+  expect(await shows(/^runs \/orchestre:run as if typed, on a click only$/)).not.toBeNull()
+  // The mode: deviation → phase → auto; the parallelism: 3 → 4
+  await press('launch-mode')
+  await press('launch-mode')
+  await press('launch-parallel')
+  expect([await label('launch-mode'), await label('launch-parallel')]).toEqual(['autonomous ▾', '4 ▾'])
+  // Nothing ran yet: the buttons of the values run nothing, fill nothing
+  expect([runs, w.filled]).toEqual([[], []])
+  // Two clicks before the card is drawn again: one run
+  const drawn = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE })
+  await drawn.press({ key: 'launch-run' })
+  await drawn.press({ key: 'launch-run' })
+  await drawn.unmount()
+  expect(runs).toEqual(['plans/demo --resume --mode auto --parallelism 4'])
+  expect(w.filled).toEqual([])
+  // Sent: the card says when it starts, and offers no second run until the next one
+  expect(await shows(/^sent: \/orchestre:run runs, or waits for the current turn to end$/)).not.toBeNull()
+  expect(await label('launch-run')).toBeNull()
+  // [ Command in the prompt ] still prepares the same command, without sending it
+  await press('action-next')
+  expect(w.filled).toEqual(['append:/orchestre:run plans/demo --resume --mode auto --parallelism 4'])
+  expect(runs.length).toBe(1)
+})
+
+// The kit cannot take $.command.run away from the mod: the API missing is played as nothing beneath to answer it (as V16
+// plays a missing $.ui.notify), and as the TypeError an older Claude Code throws at the call, which the kit hands back as a rejection
+for (const [answer, why] of [['refused', 'rejects'], ['unanswered', 'has nothing to answer it (the API missing)'], ['absent', 'throws a TypeError (the API missing)']] as const) {
+  test(`launch card (V17): $.command.run ${why}, the command goes into the prompt as before and the card says so`, async ($, on) => {
+    const { w, runs, press, label, shows } = await launchWorld($, on, answer)
+    await press('launch-parallel')
+    await press('launch-run')
+    expect(runs).toEqual(answer === 'unanswered' ? [] : ['plans/demo --resume --mode deviation --parallelism 4'])
+    expect(w.filled).toEqual(['append:/orchestre:run plans/demo --resume --mode deviation --parallelism 4'])
+    expect(w.toasts).toEqual(['In the prompt: read it, complete it, then send it. Nothing was sent.'])
+    const said = await shows(/^not run from the pane: the command is in the prompt, send it$/)
+    expect(said?.color).toBe('warning')
+    // The button stays, to try again
+    expect(await label('launch-run')).toBe('▶ Run phase 1')
+  })
+}
+
+test('launch card (V17, D2): no drawing, hook or timer runs /orchestre:run; only the click on [ ▶ Run phase N ] does', { timeoutMs: 20000 }, async ($, on) => {
+  const { w, clock, runs, press, label, shows } = await launchWorld($, on, 'sent')
+  // Drawings of the pane and of the banner, prompts, minutes of timers, a new read of progress.json and of the configuration
+  for (let i = 0; i < 3; i++) {
+    const pane = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE })
+    await pane.unmount()
+    const band = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...BAND })
+    await band.unmount()
+    await $.prompt.submit({ text: `hello ${i}` } as never)
+    await clock.advance(5 * 60000)
+  }
+  w.config.text = JSON.stringify({ default_mode: 'auto', max_parallelism: 2 })
+  w.config.mtime = 2
+  w.file.text = READY.replace('"updated":"2026-10-08T11:59:00+02:00"', '"updated":"2026-10-08T12:15:00+02:00"')
+  w.file.mtime = 2
+  await clock.advance(2100)
+  expect(await label('launch-mode')).toBe('autonomous ▾')
+  // Every other button of the card: the values and the command in the prompt
+  await press('launch-mode')
+  await press('launch-parallel')
+  await press('action-next')
+  await clock.advance(60000)
+  expect(runs).toEqual([])
+  // During a run: no button, so nothing to press
+  w.file.text = doc([task('T01', 1, { status: 'merged', attempts: 1 }), task('T02', 1, { step: 'worker', start: '2026-10-08T12:16:00+02:00' }), task('T03', 2)], { runs: [run({ number: 2, start: '2026-10-08T12:16:00+02:00' })], updated: '2026-10-08T12:16:00+02:00' })
+  w.file.mtime = 3
+  await clock.advance(2100)
+  expect([await label('launch-run'), await label('launch-mode')]).toEqual([null, null])
+  expect(await shows(/^runs \/orchestre:run as if typed/)).toBeNull()
+  await clock.advance(10 * 60000)
+  expect(runs).toEqual([])
+})
+
+// V21F: the turns of the main conversation hold [ ▶ Run phase N ]. Beneath the mod, the engine answers the turn events; a turn
+// of the main conversation has no agentId, an agent's turn has one
+function turns(on: On) {
+  on('turn.start', ($, e) => ({ turnId: e.turnId }))
+  on('turn.complete', ($, e) => ({ text: e.answer }))
+}
+const MAIN = { turnId: 'turn-main', text: 'phase 1 finished: go on with phase 2, or stop?' }
+const mainEnds = ($: Engine, isAborted = false) => $.turn.complete({ turnId: 'turn-main', answer: isAborted ? '' : 'ok', durationMs: 1, isAborted, reason: isAborted ? 'aborted' : 'answer' })
+const BUSY = /^no Run while Claude is in a turn: the button comes back once the turn ends$/
+
+test('launch card (V21F): during a turn of the main conversation, a click on [ ▶ Run phase N ] runs nothing and puts the command into the prompt; the button comes back once the turn ends; an agent\'s turn holds nothing', async ($, on) => {
+  turns(on)
+  const { w, clock, runs, press, label, shows } = await launchWorld($, on, 'sent')
+  // A card drawn before the turn: its button is there
+  const before = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE })
+  expect(await before.find({ type: 'Button', key: 'launch-run' })).toBeDefined()
+  await $.turn.start(MAIN)
+  // The click on that card, during the turn: no $.command.run, the command in the prompt
+  await before.press({ key: 'launch-run' })
+  await before.unmount()
+  expect(runs).toEqual([])
+  expect(w.filled).toEqual(['append:/orchestre:run plans/demo --resume --mode deviation --parallelism 3'])
+  // Drawn during the turn: no Run, [ Command in the prompt ] stays, and the card says why
+  expect([await label('launch-run'), await label('action-next')]).toEqual([null, 'Command in the prompt'])
+  expect(await shows(BUSY)).not.toBeNull()
+  // An agent's turn that ends does not end the pilot's
+  await $.turn.start({ turnId: 'turn-a1', agentId: 'a1', text: 'Look at the README' })
+  await endTurn($, 'a1')
+  await clock.advance(10)
+  expect(await label('launch-run')).toBeNull()
+  // The turn of the main conversation ends: the button is back
+  await mainEnds($)
+  await clock.advance(10)
+  expect(await label('launch-run')).toBe('▶ Run phase 1')
+  expect(await shows(BUSY)).toBeNull()
+  // An agent's turn in progress holds nothing: one click, one run
+  await $.turn.start({ turnId: 'turn-a2', agentId: 'a2', text: 'Look at the README' })
+  expect(await label('launch-run')).toBe('▶ Run phase 1')
+  await press('launch-run')
+  expect(runs).toEqual(['plans/demo --resume --mode deviation --parallelism 3'])
+})
+
+test('launch card (V21F): a turn of the main conversation that is aborted (isAborted) gives [ ▶ Run phase N ] back too', async ($, on) => {
+  turns(on)
+  const { clock, runs, press, label } = await launchWorld($, on, 'sent')
+  await $.turn.start(MAIN)
+  expect(await label('launch-run')).toBeNull()
+  await mainEnds($, true)
+  await clock.advance(10)
+  expect(await label('launch-run')).toBe('▶ Run phase 1')
+  await press('launch-run')
+  expect(runs.length).toBe(1)
+})
+
+test('launch card (V21F): a "sent" whose turn ends without a new run gives [ ▶ Run phase N ] back; followed by a new run, no button during it, as in V17', { timeoutMs: 20000 }, async ($, on) => {
+  turns(on)
+  const { w, clock, runs, press, label, shows } = await launchWorld($, on, 'sent')
+  // Sent while idle; the command's turn runs the pre-flight, which stops without a run
+  await press('launch-run')
+  expect(runs.length).toBe(1)
+  expect(await label('launch-run')).toBeNull()
+  await $.turn.start({ turnId: 'turn-main', text: '' })
+  await mainEnds($)
+  await clock.advance(10)
+  expect(await label('launch-run')).toBe('▶ Run phase 1')
+  expect(await shows(/^sent: /)).toBeNull()
+  expect(await shows(/^runs \/orchestre:run as if typed, on a click only$/)).not.toBeNull()
+  // Sent again; this time the turn opens run 2: no button while it runs, even once the turn ends
+  await press('launch-run')
+  expect(runs.length).toBe(2)
+  await $.turn.start({ turnId: 'turn-main', text: '' })
+  w.file.text = doc([task('T01', 1, { status: 'merged', attempts: 1 }), task('T02', 1, { step: 'worker', start: '2026-10-08T12:01:00+02:00' }), task('T03', 2)], { runs: [run({ mode: 'phase', parallelism: 2, status: 'finished', end: '2026-10-08T11:50:00+02:00' }), run({ number: 2, start: '2026-10-08T12:01:00+02:00' })], updated: '2026-10-08T12:01:00+02:00' })
+  w.file.mtime = 2
+  await clock.advance(2100)
+  await mainEnds($)
+  await clock.advance(10)
+  expect([await label('launch-run'), await label('launch-mode')]).toEqual([null, null])
+  expect(runs.length).toBe(2)
+})
+
+// The kit cannot make a registration throw: a plugin above the mod answers the turn events without passing them on, so that
+// the mod never sees one, as on a Claude Code without them. That each registration sits in its own try, and that the turns are
+// followed only when both registered, is pinned in tests/mod-progress.test.mjs
+const NO_TURNS = { name: 'no-turns', tier: 'prepend' as const, register(on: On) { on('turn.start', ($, e) => ({ turnId: e.turnId })); on('turn.complete', ($, e) => ({ text: e.answer })) } }
+
+test('launch card (V21F, DO7): on a Claude Code without turn events, the card of V17: Run during a turn calls $.command.run, and "sent" stays until the next run', { plugins: [NO_TURNS] }, async ($, on) => {
+  turns(on)
+  const { runs, clock, press, label, shows } = await launchWorld($, on, 'sent')
+  await $.turn.start(MAIN)
+  expect(await label('launch-run')).toBe('▶ Run phase 1')
+  expect(await shows(BUSY)).toBeNull()
+  await press('launch-run')
+  expect(runs).toEqual(['plans/demo --resume --mode deviation --parallelism 3'])
+  await mainEnds($)
+  await clock.advance(10)
+  expect(await label('launch-run')).toBeNull()
+  expect(await shows(/^sent: \/orchestre:run runs, or waits for the current turn to end$/)).not.toBeNull()
+})
+
+// 0.28.0 (V19): the receipt of a run. Run 1 (11:30, in progress) ends at 12:01 while the session (12:00) runs its agents: T01
+// merged after a rejection [text], T02 merged; a review and two auto-decisions open; usage.json gives the tokens of run 1 and a
+// harness note. The mod places one row, records through usage.mjs whether it was placed, and draws the row from that state.
+const ENDED = doc([task('T01', 1, { status: 'merged', attempts: 2, start: '2026-10-08T11:31:00+02:00', end: '2026-10-08T12:00:40+02:00', rejections: [{ attempt: 1, by: 'evaluation', gaps: ['[text] the README says 3 lines'] }] }), task('T02', 1, { status: 'merged', attempts: 1, start: '2026-10-08T11:31:00+02:00', end: '2026-10-08T12:00:50+02:00' }), task('T03', 2)], {
+  runs: [run({ status: 'finished', end: '2026-10-08T12:01:00+02:00' })],
+  reviews: [{ task: 'T01', phase: 1, text: '.env.example: add MR_MAX', run: 1, at: '2026-10-08T11:40:00+02:00' }],
+  auto_decisions: [{ run: 1, task: 'T01', title: 'Threshold', option: 'A', description: 'cap at 30 s' }, { run: 1, task: 'T02', title: 'Cache', option: 'B', description: 'keep it' }],
+  updated: '2026-10-08T12:01:00+02:00',
+})
+const USED = (notes: { task: string; step: string; note: string }[]) => JSON.stringify({ format: 'orchestre-usage/1', plan: 'plans/demo', updated: null, runs: [{ run: 1, tokens: { total: { requests: 9, input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 8000, cache_creation_input_tokens: 100 }, pilot: { requests: 0, input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, models: {}, agents: {}, tasks: {} }, silences: [], workflow: [], harness: notes }] })
+const PLACED = (id: string) => ({ component: 'Placed' as const, requestId: `row-${id}`, props: { id, plugin: 'orchestre' } })
+type Place = 'placed' | 'not-placed' | 'throws' | 'unanswered'
+async function receiptWorld($: Engine, on: On, answer: Place, { agents = true as boolean | 'untied' } = {}) {
+  const clock = mock.clock(on, { now: T0 })
+  const w = world(on)
+  const writes = counterWorld(on)
+  const places: string[] = []
+  if (answer !== 'unanswered') {
+    on('ui.place', ($, e) => {
+      places.push(e.id)
+      if (answer === 'throws') throw new TypeError('$.ui.place is not a function')
+      return { value: answer === 'placed' ? { isPlaced: true as const, requestId: `row-${e.id}` } : { isPlaced: false as const, reason: 'no attached surface draws placed rows yet' } }
+    })
+  }
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  // An agent of run 1 works in this session: the pilot's
+  if (agents === true) { await $.turn.start({ turnId: 'turn-w1', agentId: 'w1', text: TIE_T01 }); await step($, 'claude-sonnet-4-6', 'w1') }
+  // A subagent of this session that no task ties (V21F): a session that follows the plan and works on something else
+  if (agents === 'untied') { await $.turn.start({ turnId: 'turn-s1', agentId: 's1', text: 'Look at the README' }); await step($, 'claude-haiku-4-5', 's1') }
+  w.usage.text = USED([{ task: 'T01', step: 'worker', note: 'git log refused by a hook' }])
+  // The clerk writes the run end
+  w.file.text = ENDED
+  w.file.mtime = 2
+  await clock.advance(2100)
+  const receipts = () => writes.flatMap(x => x.records as unknown as { kind: string; run: number; placed: boolean; reason: string | null }[]).filter(r => r.kind === 'receipt')
+  const texts = async () => {
+    const ui = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PLACED('receipt-1') })
+    const found = await ui.findAll({ type: 'Text' })
+    await ui.unmount()
+    return found.map(t => String(t.children?.join('') ?? ''))
+  }
+  return { w, clock, places, receipts, texts }
+}
+
+test('receipt (V19): at the end of a run, one block placed in the conversation with the merged tasks, the extra attempts, what waits by kind, the harness notes, the tokens and what comes next; recorded once through usage.mjs', { timeoutMs: 20000 }, async ($, on) => {
+  const { w, clock, places, receipts, texts } = await receiptWorld($, on, 'placed')
+  expect(places).toEqual(['receipt-1'])
+  expect(receipts()).toEqual([{ kind: 'receipt', run: 1, placed: true, reason: null }])
+  const shown = (await texts()).join('|')
+  expect(shown).toMatch(/orchestre · run 1 · phase 1 finished · 31 min/)
+  expect(shown).toMatch(/✓ merged \|T01 T02/)
+  expect(shown).toMatch(/attempts \|1 more\| · \|T01 \[text\]/)
+  expect(shown).toMatch(/waits {4}\|⚑ 1 review/)
+  expect(shown).toMatch(/⇒ 2 auto-decisions/)
+  expect(shown).toMatch(/harness {2}\|T01 worker: git log refused by a hook/)
+  expect(shown).toMatch(/1\.3k this run · 86% from the cache/)
+  expect(shown).toMatch(/next {5}\|phase 2 is ready/)
+  // The pilot's pour brings a second note: the row reads usage.json again
+  w.usage.text = USED([{ task: 'T01', step: 'worker', note: 'git log refused by a hook' }, { task: 'T02', step: 'verification', note: 'no tests/fixtures folder' }])
+  w.usage.mtime = 2
+  await clock.advance(2100)
+  expect((await texts()).join('|')).toMatch(/T02 verification: no tests\/fixtures folder/)
+  // Once per run: later reads of progress.json place nothing more and record nothing more
+  w.file.mtime = 3
+  await clock.advance(60000)
+  expect(places).toEqual(['receipt-1'])
+  expect(receipts()).toHaveLength(1)
+  // Another plugin's row, or a row of the mod that is not a receipt, is left to the others
+  const other = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', component: 'Placed' as const, requestId: 'row-x', props: { id: 'receipt-1', plugin: 'notes' } })
+  expect(await other.find({ type: 'Text', text: /orchestre · run 1/ })).toBeUndefined()
+  await other.unmount()
+})
+
+for (const [answer, reason] of [['not-placed', 'no attached surface draws placed rows yet'], ['throws', /^\$\.ui\.place failed or is missing: /], ['unanswered', /^\$\.ui\.place failed or is missing: /]] as const) {
+  test(`receipt (V19, DO7): $.ui.place ${answer === 'not-placed' ? 'answers isPlaced: false (VS Code at R5)' : answer === 'throws' ? 'throws (a Claude Code without it)' : 'unanswered by the engine'}: nothing breaks, and the record tells the pilot the receipt is not placed`, { timeoutMs: 20000 }, async ($, on) => {
+    const { w, places, receipts } = await receiptWorld($, on, answer)
+    expect(places).toEqual(answer === 'unanswered' ? [] : ['receipt-1'])
+    const [r] = receipts()
+    expect(receipts()).toHaveLength(1)
+    expect([r!.run, r!.placed]).toEqual([1, false])
+    if (typeof reason === 'string') expect(r!.reason).toBe(reason)
+    else expect(r!.reason ?? '').toMatch(reason)
+    // The banner and the pane work as before
+    const band = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...BAND })
+    expect(await band.find({ text: /2\/3/ })).toBeDefined()
+    await band.unmount()
+    const pane = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE })
+    expect(await pane.find({ type: 'Text', text: /Run 1/ })).toBeDefined()
+    await pane.unmount()
+    expect(w.toasts.filter(t => /receipt|place/i.test(t))).toEqual([])
+  })
+}
+
+test('receipt (V19): a session that only follows the plan (no agent of the run seen) places nothing and records nothing', { timeoutMs: 20000 }, async ($, on) => {
+  const { places, receipts } = await receiptWorld($, on, 'placed', { agents: false })
+  expect(places).toEqual([])
+  expect(receipts()).toEqual([])
+})
+
+test('receipt (V21F): a session that follows the plan, whose own subagent (tied to no task) works during the run, places nothing and records nothing', { timeoutMs: 20000 }, async ($, on) => {
+  const { places, receipts } = await receiptWorld($, on, 'placed', { agents: 'untied' })
+  expect(places).toEqual([])
+  expect(receipts()).toEqual([])
+})
+
+// VS Code (0.28.0, V20): the extension draws the pane without keyboard shortcuts. A click does what the keys do on the terminal,
+// the reminders of the keys (1:, l:, x:) are not drawn, and a toast and the status line are cut to what the extension holds
+const WITH_LOG = JSON.stringify({ ...JSON.parse(STOPPED), log: JSON.parse(MODELS).log })
+
+test('VS Code (0.28.0): the lines of "Your turn", the counter of the log and ✕ Close are clicked, without a key, and open the same cards as the keys do on the terminal', { timeoutMs: 30000 }, async ($, on) => {
+  mock.clock(on, { now: T0 })
+  state(on)
+  const w = world(on)
+  w.file.text = WITH_LOG
+  await $.session.start({ cwd: ROOT, surface: 'vscode', isInteractive: true })
+  await $.command.run({ ...(CMD('') as object), presentation: { isFullscreen: true, columns: 160 } } as never)
+  const seen: Record<string, unknown[]> = {}
+  for (const surface of ['terminal', 'vscode'] as const) {
+    const pane = () => $.ui.mount({ plugin: 'orchestre', surface, ...PANE })
+    const props = async (view: Awaited<ReturnType<typeof pane>>, key: string) => (await view.find({ type: 'Button', key }))?.props
+    const ui = await pane()
+    // The line of "Your turn": a button named after its number, with the key only where the surface has keys
+    const line = await props(ui, 'action-1')
+    const log = await props(ui, 'log-full')
+    expect([line?.label, line?.plain, log?.label]).toEqual(['T02 · Missing secret (human)', true, 'all (7)'])
+    expect([line?.hotkey, log?.hotkey]).toEqual(surface === 'terminal' ? ['1', 'l'] : [undefined, undefined])
+    // The line is one button on the extension: its glyph and its label are under it, a click wherever on it opens the card
+    if (surface === 'vscode') {
+      expect((await ui.find({ type: 'Button', key: 'action-1', text: /⚑.*now/ }))?.props.label).toBe('T02 · Missing secret (human)')
+    }
+    // The reminders of the keys: none on the extension
+    expect(await ui.find({ type: 'Text', text: /^l: / })).toBeUndefined()
+    // A click opens the detail card of the line, as the key 1 does on the terminal
+    await ui.press({ key: 'action-1' })
+    await ui.unmount()
+    const open = await pane()
+    expect(await open.find({ key: 'card-detail' })).toBeDefined()
+    const title = await open.find({ type: 'Text', text: surface === 'terminal' ? '1 · T02' : 'T02' })
+    expect(title).toBeDefined()
+    expect(await open.find({ type: 'Text', text: /^1 · T02$/ }) !== undefined).toBe(surface === 'terminal')
+    const act = await props(open, 'detail-act')
+    const close = await props(open, 'detail-close')
+    expect([close?.label, close?.hotkey]).toEqual(['✕ Close', surface === 'terminal' ? 'x' : undefined])
+    seen[surface] = [act?.label, (await open.find({ type: 'Text', text: /^Here: applied when the next run starts$/ })) !== undefined]
+    // ✕ Close closes it, a click on the counter of the log shows the whole log, and back
+    await open.press({ key: 'detail-close' })
+    await open.unmount()
+    const closed = await pane()
+    expect(await closed.find({ key: 'card-detail' })).toBeUndefined()
+    await closed.press({ key: 'log-full' })
+    await closed.unmount()
+    const whole = await pane()
+    expect((await props(whole, 'log-full'))?.label).toBe('less')
+    expect(await whole.find({ type: 'Text', text: /run 1: phase 1, mode auto/ })).toBeDefined()
+    await whole.press({ key: 'log-full' })
+    await whole.unmount()
+    const short = await pane()
+    expect((await props(short, 'log-full'))?.label).toBe('all (7)')
+    await short.unmount()
+  }
+  // The same card on both: the same action, the same note
+  expect(seen.vscode).toEqual(seen.terminal)
+  expect(seen.terminal).toEqual(['Ask Claude', true])
+})
+
+// A surface the mod cannot read (a session that declares none): the pane keeps its reminders of keys, as in 0.27.0 (DO7)
+test('VS Code (0.28.0, DO7): where the surface is not read, the buttons keep their keys and the lines stay as in 0.27.0', { timeoutMs: 30000 }, async ($, on) => {
+  mock.clock(on, { now: T0 })
+  state(on)
+  const w = world(on)
+  w.file.text = WITH_LOG
+  await $.session.start({ cwd: ROOT, surface: null, isInteractive: true })
+  await $.command.run({ ...(CMD('') as object), presentation: { isFullscreen: true, columns: 160 } } as never)
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ plugin: 'orchestre', surface, ...PANE })
+    expect((await ui.find({ type: 'Button', key: 'action-1' }))?.props.hotkey).toBe('1')
+    expect((await ui.find({ type: 'Button', key: 'log-full' }))?.props.hotkey).toBe('l')
+    await ui.press({ key: 'action-1' })
+    await ui.unmount()
+    const open = await $.ui.mount({ plugin: 'orchestre', surface, ...PANE })
+    expect(await open.find({ type: 'Text', text: '1 · T02' })).toBeDefined()
+    expect((await open.find({ type: 'Button', key: 'detail-close' }))?.props.hotkey).toBe('x')
+    await open.press({ key: 'action-1' })
+    await open.unmount()
+  }
+})
+
+// The long toast: a task whose id is 700 characters long waits for a human
+const LONG_ID = `T${'9'.repeat(700)}`
+async function longToast($: Engine, on: On, start: 'vscode' | 'terminal' | null, attach?: 'vscode' | 'desktop') {
+  const clock = mock.clock(on, { now: T0 })
+  const w = world(on)
+  w.file.text = doc([task(LONG_ID, 1), task('T02', 1)])
+  await $.session.start({ cwd: ROOT, surface: start, isInteractive: true })
+  if (attach) await $.session.attach({ surface: attach, clientId: `${attach}:default` })
+  w.file.text = doc([task(LONG_ID, 1, { status: 'needs-human', blocker: ['secret'] }), task('T02', 1)])
+  w.file.mtime = 2
+  await clock.advance(2100)
+  return w.toasts.map(t => t.replace(/ \(15000 ms\)$/, ''))
+}
+const WHOLE = `⚑ ${LONG_ID} waits for a human`
+
+test('VS Code (0.28.0): a toast holds in 500 characters', async ($, on) => {
+  const toasts = await longToast($, on, 'vscode')
+  expect(toasts).toHaveLength(1)
+  expect([...toasts[0]!].length).toBe(500)
+  expect(toasts[0]).toBe(`${[...WHOLE].slice(0, 499).join('')}…`)
+})
+
+test('VS Code (0.28.0): a vscode that attaches later to a terminal session cuts the toast too', async ($, on) => {
+  const toasts = await longToast($, on, 'terminal', 'vscode')
+  expect(toasts.map(t => [...t].length)).toEqual([500])
+})
+
+for (const [name, start, attach] of [['a terminal', 'terminal', undefined], ['a terminal and the desktop app', 'terminal', 'desktop'], ['a surface the session does not declare', null, undefined]] as const) {
+  test(`VS Code (0.28.0, DO7): on ${name}, a long toast comes whole`, async ($, on) => {
+    expect(await longToast($, on, start, attach)).toEqual([WHOLE])
+  })
+}

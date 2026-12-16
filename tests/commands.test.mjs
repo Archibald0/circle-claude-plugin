@@ -83,7 +83,7 @@ try {
   test('six commands in English: folders, names, descriptions, arguments, model invocation', () => {
     const dirs = readdirSync(join(PLUGIN, 'skills')).filter(d => statSync(join(PLUGIN, 'skills', d)).isDirectory())
     assert.deepEqual(sorted(dirs), sorted(SKILLS))
-    const hints = { install: '[--team]', prepare: '<existing plan (file or folder) | goal of the plan>', ready: '<plan-dir> [--no-dry-run]', run: '<plan-dir> [--resume]', status: '[<plan-dir>]', done: '<plan-dir> [ticket] [review|decision <task|-> <text>]' }
+    const hints = { install: '[--team]', prepare: '<existing plan (file or folder) | goal of the plan>', ready: '<plan-dir> [--no-dry-run]', run: '<plan-dir> [--resume] [--mode <auto|deviation|phase>] [--parallelism <n>]', status: '[<plan-dir>]', done: '<plan-dir> [ticket] [review|decision <task|-> <text>]' }
     for (const s of SKILLS) {
       const { fm, body } = FM[s]
       assert.equal(fm.name, s, `${s}: name`)
@@ -1001,7 +1001,8 @@ try {
     for (const x of ['never the branch itself, which the main checkout or the worker\'s worktree holds', 'never a test']) { assert.ok(ch.includes(x), `challenger.md: ${x}`); assert.ok(inWF(x), `run-phase.js: ${x}`) }
     // The fields it returns: those of CHALLENGE_S and MUTATION_S, each cited in its rules, as the workflow names them
     const keys = name => [...def(name).replace(/\[[^\]]*\]\)$/m, '').matchAll(/(\w+): (?:str|bool|\{)/g)].map(m => m[1])
-    const fields = [...keys('MUTATION_S'), ...keys('CHALLENGE_S').filter(k => k !== 'type' && k !== 'items')]
+    // harness (V18): optional, in the rules of the agent and not in the prompt (see the test of the harness notes)
+    const fields = [...keys('MUTATION_S'), ...keys('CHALLENGE_S').filter(k => k !== 'type' && k !== 'items' && k !== 'harness')]
     assert.deepEqual(sorted(fields), sorted(['file', 'line', 'change', 'detected', 'by', 'equivalent', 'reason', 'ok', 'path', 'mutations', 'detail']))
     for (const k of fields) { assert.ok(ch.includes(`\`${k}\``), `challenger.md: ${k}`); assert.ok(def('pChallenge').includes(`"${k}"`) || def('pChallenge').includes(` ${k}=`), `run-phase.js, pChallenge: ${k}`) }
     // Equivalent mutants (0.22.1, #17): `equivalent` and `reason` in the schema, the rules and the instructions; only a reason makes a
@@ -1078,7 +1079,7 @@ try {
     const VMS = read(join(PLUGIN, 'hooks', 'view-model.mjs')), prefix = VMS.match(/const MUTATION_PREFIX = '([^']+)'/)
     assert.ok(prefix && WF.includes('`' + prefix[1] + '${where(m)}'), 'view-model.mjs strips the prefix run-phase.js writes on each challenger gap')
     // #14: README
-    for (const w of ['`[ Other… ]`', '`[ Accept the N recommended ]`', '`[ ✓ I did it ]`', 'withdraws a ruling or a `did`', 'challenge{"challenge<br/>', '**Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`.', 'to 0.27.0.']) assert.ok(README.includes(w), `README.md: ${w}`)
+    for (const w of ['`[ Other… ]`', '`[ Accept the N recommended ]`', '`[ ✓ I did it ]`', 'withdraws a ruling or a `did`', 'challenge{"challenge<br/>', '**Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`.', 'to 0.28.0.']) assert.ok(README.includes(w), `README.md: ${w}`)
     assert.ok(!README.includes('from 0.12 and from 0.11'), 'README.md: no stale upgrading line')
     // #15: the pre-flight and the challenger's worktrees; the downgrade text of 0.22.0 is pinned as that of 0.21.0 is
     assert.ok(REF.includes("the challenger's detached worktrees go with them when the run has no progress, and one that has changes or commits of its own is kept and reported"), 'reference.md: the challenger worktrees at the pre-flight')
@@ -1284,22 +1285,148 @@ try {
     const PANELESS = 'a session that draws no pane (a pilot in the background) still counts, which no test covers'
     for (const w of [UNTIED, NOT_SEEN, TIMEOUT, '10 minutes at most unless `BASH_MAX_TIMEOUT_MS` raises it', MARKS, 'a long verification usually shows as `no-activity`', PANELESS, 'A session where the mod\'s hooks do not run (a Claude Code without the events) counts nothing', '(`Task <id> of the plan <plan>. First read`, `Challenge of the task <id> of the plan <plan>: `)', 'which ties nothing, so its requests never go under the task\'s `worker` step', 'The sign of a parallel task follows its worker, not the clerk that noted its start', 'taken once the scheduling pass has launched every task it can', 'the ready tasks left waiting for a slot']) assert.ok(sec.includes(w), `CHANGELOG.md: ${w}`)
     for (const w of [UNTIED, NOT_SEEN, TIMEOUT, '10 minutes at most unless `BASH_MAX_TIMEOUT_MS` raises it', MARKS, 'a long verification usually shows as `no-activity`', PANELESS, 'a session where the mod\'s hooks do not run counts nothing', '`Task <id> of the plan <plan>. First read` ties the worker isolated in a worktree to the `worker` step of `<id>`', '`Challenge of the task <id> of the plan <plan>: ` ties the challenger to its `challenge` step', 'a step marked so ties nothing: that clerk stays untied', 'the requests of the start clerk never go under the task\'s `worker` step', 'taken once the pass of the scheduling loop that launched it has launched every task it can', 'the ready tasks the pass left waiting for a slot; a task that waits for the checkout counts as not ready', '`ready-not-launched` above zero: every slot was taken']) assert.ok(flat(REF).includes(flat(w)), `reference.md: ${w}`)
-    for (const w of ['### The measures file', '### Replay the benchmark plan', '**The sign of life** (0.27.0)', '**The usage-limit line** (0.27.0)', '**The cost line** (0.27.0)', '**Tokens in the end-of-plan summary** (0.27.0)', '`sh tests/toy-repo.sh <folder> --benchmark`', 'the highest `number` of `runs` in `<plan>/progress.json`', 'A `workflow` record with the same run, measure, task and step as an earlier one replaces it, so that pouring a run again counts it once', 'falls back on the age of the last step of `progress.json`', 'found in its prompt (`turn.start`) or, failing that, in the first of its Bash calls that carries one', 'becomes `command-running` or `no-activity`, the way a new silence would', 'so the sign of a parallel task follows its worker, not that clerk', 'A token count that is missing or zero is not shown; the context and a limit show only when `$.session.usage()` gives them (0% included)', '`usage-limit`', '`command-running`', '`no-activity`', 'is shown as a duration', 'input + output + cache creation; the cache reads are left out of the count', 'cache reads over input + output + cache creation + cache reads', 'also relies on Claude Code keeping the `tool.call` hook open until the call ends']) assert.ok(flat(REF).includes(flat(w)), `reference.md: ${w}`)
+    for (const w of ['### The measures file', '### Replay the benchmark plan', '**The sign of life** (0.27.0)', '**The usage-limit line** (0.27.0)', '**The cost line** (0.27.0)', '**Tokens in the end-of-plan summary** (0.27.0)', '`sh tests/toy-repo.sh <folder> --benchmark`', 'it pours nothing, and says so in one line, when the return carries no `run` or no `measures`', 'which the workflow reads from the line `progress.mjs run-start` printed', 'A `workflow` record with the same run, measure, task and step as an earlier one replaces it, so that pouring a run again counts it once', 'the task shows no sign, a reached limit included, while the run card still names the limit', 'to the run that ended last before the request, bounded by the time of the first request the counter saw', 'pilot\'s pre-flight before the plan\'s first run is not counted, and the launch of run N+1 is counted for run N', 'found in its prompt (`turn.start`) or, failing that, in the first of its Bash calls that carries one', 'becomes `command-running` or `no-activity`, the way a new silence would', 'so the sign of a parallel task follows its worker, not that clerk', 'A token count that is missing or zero is not shown; the context and a limit show only when `$.session.usage()` gives them (0% included)', '`usage-limit`', '`command-running`', '`no-activity`', 'is shown as a duration', 'input + output + cache creation; the cache reads are left out of the count', 'cache reads over input + output + cache creation + cache reads', '`command-running` relies on Claude Code keeping the `tool.call` hook open until the call ends: the acceptance of 0.27.0 saw it do so']) assert.ok(flat(REF).includes(flat(w)), `reference.md: ${w}`)
+  })
+
+  test('docs of 0.28.0: the CHANGELOG section, the upgrade section, the reference and the README say the same about the notification, the settings, the launch card, the receipt, the harness notes and the VS Code pane', () => {
+    const REF = read(join(ROOT, 'docs', 'reference.md')), UPG = read(join(ROOT, 'docs', 'upgrading.md')), CL = read(join(ROOT, 'CHANGELOG.md')), RD = read(join(ROOT, 'README.md')), flat = t => t.replace(/\s+/g, ' ')
+    const sec = CL.slice(CL.indexOf('## 0.28.0 '), CL.indexOf('## 0.27.0 '))
+    assert.ok(sec.length > 0 && JSON.parse(read(join(PLUGIN, '.claude-plugin', 'plugin.json'))).version === '0.28.0' && RD.includes('orchestre-0.28.0-E8743B'), 'the version, the badge and the section of 0.28.0')
+    assert.ok(sec.includes('`progress.json` stays `orchestre-progress/4`') && sec.includes('stays in format `orchestre-usage/1` and gains the record kinds `harness` and `receipt`') && sec.includes('a `usage.json` written by 0.27.0 is read as is') && sec.includes('Going back to 0.27.0 stays possible') && sec.includes('refuses to write a record of the kind `harness` or `receipt`') && sec.includes('`userConfig`'), 'CHANGELOG.md: the 0.28.0 section')
+    assert.ok(UPG.includes('## From 0.27.0 to 0.28.0') && UPG.includes('`orchestre-progress/4`') && UPG.includes('`orchestre-usage/1`') && UPG.includes('Going back to 0.27.0 is supported') && UPG.includes('refuses a record of the kind `harness` or `receipt`') && UPG.includes('read as is'), 'upgrading.md: the 0.28.0 section')
+    for (const w of ['Fixes of the measures', 'Notification outside Claude Code', 'Settings of the mod', 'Launch card', 'Arguments of `/orchestre:run`', 'Harness notes', 'Measures file', 'Run receipt', 'The pane in the VS Code extension', 'neither plays', 'the sound it keeps wins over its `/config` row', 'the mod has no `/config` row', '`receipt: placed in the conversation by /progress for run <run>`', '`receipt: none recorded for run <run>`', 'a pilot started with `claude --bg`', 'Not checked in a real session', 'the three rows of the mod in `/config`', 'its redraw with the harness notes after the pilot\'s pour', 'whether the receipt record lands before the pour', 'the whole-line click on the lines of "Your turn" and on the log counter', 'a toast to 500 characters and of the status line to 200', 'these two limits come from the plan, not from the documentation of Claude Code']) assert.ok(sec.includes(w), `CHANGELOG.md: ${w}`)
+    for (const w of ['It also draws in the VS Code extension since 2.1.299, without keyboard shortcuts and with clickable lines', '**The settings of the mod** (0.28.0)', '**The launch card** (0.28.0)', '**The run receipt** (0.28.0)', '**The pane in the VS Code extension** (0.28.0)', '**The harness notes** (0.28.0)', 'When it is sent, neither the toast nor the sound plays', 'once `/progress sound` has been used, the sound it keeps in the store wins over the `/config` row', 'In the VS Code extension the mod has no `/config` row (R5', 'so its settings are changed from the terminal', '`[ Command in the prompt ]`', '`--mode <auto|deviation|phase>` and `--parallelism <n>`', 'stays in format `orchestre-usage/1`', 'a `usage.json` written by 0.27.0 is read as is', 'read as `harness: []` and `receipt: null`', '`receipt: placed in the conversation by /progress for run <run>`, `receipt: not placed for run <run>`', '`receipt: none recorded for run <run>`', 'nly the session that ran the run\'s agents places it and records it', 'There is no receipt for a pilot started with `claude --bg`: a session that draws nothing never starts following the plan, so the reread of `progress.json` that places the receipt never runs there', 'It is not placed in the VS Code extension', 'the pilot writes its full summary', 'ilot\'s requests go to the run in progress; between two runs, to the run that ended last before the request', 'the key reminders (`1:`, `l:`, `x:`)', 'a click does what the key does in a terminal: it opens the detail card of the line, switches between the last entries and the whole log, or closes the card', 'a toast is cut to 500 characters and the status line to 200, on every surface of that session, until the next session start', 'A surface the mod does not know keeps the keys and cuts nothing', 'the native notification on each surface (terminal, Desktop app, VS Code extension) and the three rows of the mod in `/config`', 'its redraw with the harness notes after the pilot\'s pour, and whether the receipt record lands before the pour', 'the whole-line click on the lines of "Your turn" and on the log counter']) assert.ok(flat(REF).includes(flat(w)), `reference.md: ${w}`)
+    assert.ok(!REF.includes('nothing is drawn.') || !REF.includes('In the VS Code extension panel, under'), 'reference.md: the VS Code extension draws')
+    assert.ok(!REF.includes('Resume command in the prompt') && RD.includes('`[ Command in the prompt ]`') && !RD.includes('Resume command in the prompt'), 'the button is `[ Command in the prompt ]` in the README and the reference')
+    for (const w of ['## What the `/progress` mod reaches', '**Reads:**', '**Writes:**', '**Launches:**', '**Submits:**', '`$.process.run`', '--mode <auto\\|deviation\\|phase>']) assert.ok(RD.includes(w), `README.md: ${w}`)
+    // V21F (F1): a click during a turn of the pilot and a "sent" without a run, in one wording, in the five texts; the note of the card says the same
+    const CLICK = 'While Claude is in a turn of the main conversation, the card does not offer `[ ▶ Run phase N ]` and says why, and a click on a card drawn before that turn puts the command in the prompt: nothing runs.'
+    const SENT = 'A sent command whose turn ends without a new run gives `[ ▶ Run phase N ]` back.'
+    const line = (t, head) => { const i = t.indexOf(head); return i < 0 ? '' : t.slice(i, t.indexOf('\n', i)) }
+    const LAUNCH = { 'reference.md, the launch card': line(REF, '- **The launch card** (0.28.0)'), 'CHANGELOG.md, Launch card': line(sec, '- Launch card.'), 'README.md, the row of the launch card': line(RD, '| `[ ▶ Run phase N ]`'), 'README.md, Submits': line(RD, '- **Submits:**'), 'upgrading.md, item 3': line(UPG.slice(UPG.indexOf('## From 0.27.0 to 0.28.0')), '3. The run card offers') }
+    for (const [where, t] of Object.entries(LAUNCH)) {
+      assert.ok(t.includes(CLICK) && t.includes(SENT), `${where}: the click during a turn and the sent without a run`)
+      assert.ok(!t.includes('once the current turn ends'), `${where}: no run queued behind a turn`)
+    }
+    const VM = read(join(PLUGIN, 'hooks', 'view-model.mjs'))
+    assert.ok(VM.includes("busy: 'no Run while Claude is in a turn: the button comes back once the turn ends'") && VM.includes("idle: 'runs /orchestre:run as if typed, on a click only'"), 'LAUNCH_NOTES: the note during a turn, and an idle note that queues nothing')
+    // V21F (F2, F5 c): which session places the receipt, and why a pilot started with claude --bg gets none
+    for (const w of ['the session where an agent tied to a task of the plan (by its `progress.mjs step` command or the opening words of its prompt, as for the sign of life) was active since the run started', 'A session that only follows the plan places nothing, even when a subagent of its own works during the run']) assert.ok(flat(REF).includes(w), `reference.md: ${w}`)
+    for (const w of ['the one where an agent tied to a task of the plan was active since the run started, never a session that only follows the plan, even when a subagent of its own works during the run', 'because a session that draws nothing never starts following the plan, so the reread of `progress.json` that places the receipt never runs there']) assert.ok(sec.includes(w), `CHANGELOG.md: ${w}`)
+    assert.ok(SRC.usage.includes('never a session that only') && SRC.usage.includes('follows the plan), when it sees the run end'), 'usage.mjs: its header says which session writes the receipt')
+    // V21F (F5 a, b, d)
+    assert.ok(REF.includes('a toast says what changed; that note stays a toast only. Since 0.28.0 each of the others goes first through `$.ui.notify`') && !REF.includes('each of them goes first through'), 'reference.md: the note after 15 minutes stays a toast')
+    assert.ok(!REF.includes('It only reads `plans/<name>/progress.json`') && REF.includes('It writes `progress.json` only through `scripts/progress.mjs`, which its buttons run'), 'reference.md: what the mod reads and writes')
+    assert.ok(!RD.includes('It never writes the plan') && RD.includes('- **Writes:** `progress.json`, through its writer `scripts/progress.mjs`, which the buttons run'), 'README.md: the mod writes progress.json through progress.mjs')
+    assert.ok(RD.includes("The pilot asks no question when both are given, or when one is given and the plan's configuration gives the other"), 'README.md: when the arguments launch without a question')
+    // V21F (F6): what the acceptance of 0.27.0 saw is off the lists of what was not seen; usage.json and /workflows are two measures
+    for (const w of ['which has not been shown yet', 'the match of its totals with `/workflows`', 'a live `/orchestre:run` pouring them has not been seen', '`/workflows` stays the reference']) assert.ok(!REF.includes(w), `reference.md, no longer: ${w}`)
+    for (const w of ['came to 65–87% of the `totalTokens` of `/workflows` per phase run', 'Every agent of the run is counted in `usage.json`.', 'A benchmark therefore compares `usage.json` with `usage.json`.', 'saw the pilot pour 12 workflow records per phase run under that run\'s number', 'saw the rest of 0.27.0 in a real session']) assert.ok(REF.includes(w), `reference.md: ${w}`)
+    for (const t of [REF, sec]) for (const w of ['a click on `[ ▶ Run phase N ]` during a turn of the pilot', 'the pilot reading the two arguments the card passes', 'the plan reader on haiku copying `run_start_output` (if it does not, no measures are poured, with no message)', 'a harness note given by a real agent']) assert.ok(t.includes(w), `not seen in a real session: ${w}`)
+    // V21F (F6 e): the settings of the mod and the arguments in docs/configuration.md, as the manifest gives them
+    const CONF = read(join(ROOT, 'docs', 'configuration.md'))
+    assert.ok(CONF.includes('## Mod settings: `userConfig`'), 'configuration.md: the settings of the mod')
+    for (const [k, v] of Object.entries(JSON.parse(read(join(PLUGIN, '.claude-plugin', 'plugin.json'))).userConfig)) assert.ok(CONF.includes(`| \`${k}\` | ${v.title} | ${v.default ? 'on' : 'off'} |`), `configuration.md: ${k}`)
+    for (const w of ['once `/progress sound` has been used, the sound it keeps in the store wins over the `/config` row', 'The VS Code extension has no `/config` row for these settings', '`--mode <auto|deviation|phase>` and `--parallelism <n>` (1 to 8) replace `default_mode` and `max_parallelism` for that launch only']) assert.ok(CONF.includes(w), `configuration.md: ${w}`)
+  })
+
+  test('harness notes (V18): the five reports accept `harness`, the six agents that write them carry one rule, the plan reader copies run_start_output, all and max_phase', () => {
+    const agent = a => read(join(PLUGIN, 'agents', `${a}.md`))
+    const def = name => { const i = WF.indexOf(`const ${name} = `); assert.ok(i >= 0, `run-phase.js: ${name}`); return WF.slice(i, WF.indexOf('\nconst ', i + 1)) }
+    // One rule, word for word: the worker's (the isolated worker carries it too), the verifier's, the evaluator's, the challenger's, the integrator's
+    const RULE = '- Harness notes: when the tooling around you fails you (a command it refused or lost, an expected file that is missing, a tool that does not answer), add one short text per fact to `harness`, in the language your instructions give, naming the command or the path. It is optional: leave it out when nothing failed. Never a deviation from the plan, a doubt about the work or a finding: those have their own fields, and `harness` changes no verdict.'
+    const WRITERS = ['worker', 'isolated-worker', 'verifier', 'evaluator', 'challenger', 'integrator']
+    for (const a of WRITERS) assert.ok(agent(a).split('\n').includes(RULE), `${a}.md: the rule of the harness notes, a bullet of its own`)
+    for (const a of AGENTS.filter(x => !WRITERS.includes(x))) assert.ok(!/harness/i.test(agent(a)), `${a}.md writes no harness note`)
+    // The rule sits outside the guard rules the isolated agents share (they stay identical, see the challenger test)
+    const guard = t => (t.match(/- Commands, in your worktree:[\s\S]*?\n(?=- |\n|$)/) || [''])[0]
+    assert.ok(!guard(agent('challenger')).includes('Harness notes') && !guard(agent('isolated-worker')).includes('Harness notes'), 'the rule is no part of the guard rules')
+    // The schemas: the five reports, the isolated worker's through REPORT_S, no other one
+    assert.ok(WF.includes("const HARNESS_P = { harness: strs }"), 'HARNESS_P: a list of texts, optional')
+    for (const n of ['REPORT_S', 'VERIF_S', 'EVAL_S', 'CHALLENGE_S', 'INTEG_S']) assert.ok(def(n).includes('...HARNESS_P'), `${n} accepts harness`)
+    for (const n of ['PLAN_S', 'SCRIBE_S', 'CLERK_S', 'REPLAN_S', 'SCOPE_S']) assert.ok(!def(n).includes('HARNESS_P'), `${n} has no harness`)
+    assert.ok(def('REPORT_ISOLATED_S').includes('Object.entries(REPORT_S.properties).filter(([k]) => !(k in PROGRESS_P))'), 'the isolated worker\'s schema derives from REPORT_S, harness included')
+    assert.equal(WF.split('...HARNESS_P').length - 1, 5, 'five schemas carry it')
+    // The key never enters a prompt of the workflow: the agents' rules carry the rule, the prompts the data
+    assert.ok(!/\$\{[^}]*harness/.test(WF), 'no prompt cites the notes')
+    for (const l of ['`harness: ${t.id} ${step}: ${short(n, 300)}`', 'const harnessOf = () => (harness.size ? { harness: Object.fromEntries(harness) } : {})']) assert.ok(WF.includes(l), `run-phase.js: ${l}`)
+    // The plan reader (V15 asked for it): the line run-start prints goes into run_start_output, as is; all and max_phase as plan-lint prints them
+    const reader = agent('plan-reader')
+    assert.ok(reader.includes('copy the line it printed (`progress: run <n> opened …`), as is, into `run_start_output`'), 'plan-reader.md: run_start_output')
+    assert.ok(reader.includes('`all` (every task of the plan, of every phase, with its status) and `max_phase` are copied as plan-lint prints them'), 'plan-reader.md: all and max_phase')
+    assert.ok(def('pRunStart').includes('(\\`progress: run <n> opened …\\`) in run_start_output, exactly as printed') && def('pReader').includes('Copy \\`all\\`'), 'the instructions of the workflow say the same')
   })
 
   test('0.27.0: the pilot pours the measures of the workflow into the measures file, with the command usage.mjs reads', () => {
     // The sentence of the skill, and the script it names: the verb, the shape of the batch, the run of the batch standing for its records
-    const sentence = 'pour its `measures` into the measures file of the plan, once, whatever its `status`: the run\'s number is the highest `number` of the `runs` of `<plan>/progress.json`, and the command is `node ${CLAUDE_PLUGIN_ROOT}/scripts/usage.mjs add <plan>`, with `{"run":<n>,"records":<measures>}` on standard input in a quoted heredoc, as for `rule` below, `measures` copied as it is. Pouring the same run again counts it once.'
+    // V15: under the run of the report, only when it carries both run and measures, never a number read from progress.json
+    // V19: the harness notes of the report go with the measures, in the same batch
+    const sentence = 'when it carries both `run` and `measures`, pour its `measures` and its `harness` notes into the measures file of the plan, once, whatever its `status`: the run\'s number is the report\'s `run`, never one read from `<plan>/progress.json`, and the command is `node ${CLAUDE_PLUGIN_ROOT}/scripts/usage.mjs add <plan>`, with `{"run":<run>,"records":<measures>,"harness":<harness>}` on standard input in a quoted heredoc, as for `rule` below, `run`, `measures` and `harness` copied as they are; without a `harness` key in the report, leave `"harness"` out. Pouring the same run again counts it once. A report without `run` or without `measures` (a run that did not open, or a plan reader that did not copy the line of `run-start`) pours nothing: say so in one line.'
     assert.ok(text.run.includes(`4. On receiving the report, ${sentence}`), 'run: the pour of the measures, first thing on the report')
-    assert.ok(SRC.usage.includes("argv[0] !== 'add'") && SRC.usage.includes('E.records') && SRC.usage.includes('E.run'), 'usage.mjs: add, { run, records }')
+    assert.ok(!text.run.includes('highest `number`'), 'run: no run number read again from progress.json')
+    assert.ok(SRC.usage.includes("argv[0] !== 'add'") && SRC.usage.includes('E.records') && SRC.usage.includes('E.run') && SRC.usage.includes('E.harness'), 'usage.mjs: add, { run, records, harness }')
     assert.ok(SRC.usage.includes('so that pouring a run twice counts it once'), 'usage.mjs: its header says what the skill says')
     // The workflow returns the key on every exit, through finish, and no step written by progress.mjs carries it
-    assert.ok(WF.includes('...v, measures, progress_failures') && WF.includes(': { ...v, measures }'), 'workflow: measures on every return')
+    assert.ok(WF.includes('...v, ...(runNumber != null ? { run: runNumber } : {}), measures, ...harnessOf(), progress_failures') && WF.includes(': { ...v, measures, ...harnessOf() }'), 'workflow: measures on every return, and the run opened when it is known')
     // Every measure the workflow records is one the skill's script validates: a name, a value that is a text, a number or null
     const names = [...WF.matchAll(/measure\('([a-z-]+)'/g)].map(m => m[1])
     assert.deepEqual(sorted([...new Set(names)]), ['model-choice-call', 'model-choice-ladder', 'not-ready', 'ready-not-launched', 'tasks-in-progress', 'worktree'])
     // The pilot runs the script itself: its rule is among those settings.mjs writes, never in a skill
     assert.ok(RULED.includes('usage.mjs') && !text.run.includes('`' + RULE('usage.mjs') + '`'), 'settings: the rule of usage.mjs')
+  })
+
+  test('receipt of a run (V19): the pilot learns from the output of its pour whether the receipt is placed, then leaves out its figures or writes its summary as without a receipt; each branch is what usage.mjs prints', () => {
+    const point4 = text.run.slice(text.run.indexOf('4. On receiving the report, '), text.run.indexOf('Then add its `auto_decisions`'))
+    const RECEIPT = [
+      'The receipt of the run. The `/progress` mod of this session places a receipt of the run in the conversation as soon as it sees the run end in `progress.json`, which the workflow writes before it returns, and records in the measures file whether it placed it; the harness notes appear in it once your pour has written them. The pour prints that record on its second line, so you know without waiting.',
+      '`receipt: placed in the conversation by /progress for run <run>`: the receipt shows the merged tasks, the extra attempts, what waits for the user by kind, the `harness` notes, the tokens of the run and what comes next; your summary of the run does not repeat these figures, and keeps what asks for a judgment: the auto-decisions to reread, the actions done by hand, your recommendations.',
+      '`receipt: not placed …` (a surface that does not draw it, a Claude Code without `$.ui.place`), `receipt: none recorded …` (no mod in this session, or it has not seen the run end yet), no pour, or a pour that failed: write your summary with its figures, as without a receipt.',
+    ]
+    for (const s of RECEIPT) assert.ok(point4.includes(s), `run, point 4: ${s.slice(0, 60)}`)
+    assert.ok(text.run.includes('The text of the question itself starts with the summary of the phase, 5 lines at most (without the figures of a placed receipt, point 4):'), 'run: the end-of-phase summary follows the receipt')
+    // The prefixes the skill cites are the constants of usage.mjs, and the mod writes the record usage.mjs reads
+    const constant = name => (SRC.usage.match(new RegExp(`export const ${name} = '([^']+)'`)) || [])[1]
+    assert.ok(RECEIPT[1].startsWith('`' + constant('RECEIPT_PLACED') + ' for run'), 'placed: the prefix of usage.mjs')
+    assert.ok(RECEIPT[2].startsWith('`' + constant('RECEIPT_NOT_PLACED') + ' …`') && RECEIPT[2].includes('`' + constant('RECEIPT_NONE') + ' …`'), 'not placed, none: the prefixes of usage.mjs')
+    assert.ok(read(join(PLUGIN, 'hooks', 'register.tsx')).includes("{ kind: 'receipt', run: r.number, placed, reason }"), 'the mod writes the record of kind receipt')
+    // Each branch, from the real usage.mjs in a temporary repository: the mod's record, then the pilot's pour as point 4 gives it
+    const d = tempDir('receipt-')
+    const git = (...a) => execFileSync('git', a, { cwd: d, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    git('init', '-q', '-b', 'main')
+    mkdirSync(join(d, 'plans', 'demo', 'tasks'), { recursive: true })
+    const add = E => spawnSync('node', [join(SCRIPTS, 'usage.mjs'), 'add', 'plans/demo'], { cwd: d, input: JSON.stringify(E), encoding: 'utf8' })
+    const report = { run: 1, measures: [{ kind: 'workflow', measure: 'tasks-in-progress', value: 1, task: 'T01', unit: 'tasks' }], harness: { T01: [{ step: 'worker', note: 'git log refused by a hook' }] } }
+    const pour = rep => add({ run: rep.run, records: rep.measures, ...(rep.harness ? { harness: rep.harness } : {}) })
+    // Branch 1: placed
+    assert.equal(add({ records: [{ kind: 'receipt', run: 1, placed: true }] }).status, 0)
+    const placed = pour(report)
+    assert.equal(placed.status, 0, placed.stderr)
+    assert.equal(placed.stdout.split('\n')[1], `${constant('RECEIPT_PLACED')} for run 1`)
+    // Branch 2: not placed (VS Code), or none recorded (no mod, or not seen yet), and a report without harness
+    assert.equal(add({ records: [{ kind: 'receipt', run: 2, placed: false, reason: 'no attached surface draws placed rows yet' }] }).status, 0)
+    assert.ok(pour({ ...report, run: 2 }).stdout.split('\n')[1].startsWith(constant('RECEIPT_NOT_PLACED') + ' '))
+    const none = pour({ run: 3, measures: report.measures })
+    assert.equal(none.status, 0, none.stderr)
+    assert.ok(none.stdout.split('\n')[1].startsWith(constant('RECEIPT_NONE') + ' '))
+    const runs = JSON.parse(read(join(d, 'plans', 'demo', 'usage.json'))).runs
+    assert.deepEqual(runs.map(r => [r.run, r.harness.length, r.workflow.length]), [[1, 1, 1], [2, 1, 1], [3, 0, 1]])
+  })
+
+  test('launch card (V17): /orchestre:run reads the mode and the parallelism the card passes, before the announce from the configuration, and does not ask them again', () => {
+    assert.equal(FM.run.fm['argument-hint'], '<plan-dir> [--resume] [--mode <auto|deviation|phase>] [--parallelism <n>]')
+    const choices = text.run.slice(text.run.indexOf("## 2. The user's choices"), text.run.indexOf('## 3.'))
+    const ARGS = 'Arguments first. The plan folder is the first argument; the options follow it. `--mode` (`auto`, `deviation` or `phase`) and `--parallelism` (an integer from 1 to 8), when the arguments give them, are the user\'s choice for this launch, made before it, as the launch card of `/progress` passes them: read them before the two cases below and do not ask them again.'
+    assert.ok(choices.includes(ARGS), 'run: the arguments are read and not asked again')
+    assert.ok(choices.includes('When both are given, ask nothing: announce in one line the mode and the number of simultaneous tasks, say that they come from the arguments, and go on. They hold for this `/orchestre:run` only and do not change `orchestre.config.json`.'), 'run: both given, announced, config unchanged')
+    assert.ok(choices.includes('When only one of the two is given, it takes the place of its key of `orchestre.config.json` in the two cases below.'), 'run: one given')
+    // Read before the announce of V06 (D3), which still holds without them
+    assert.ok(choices.indexOf(ARGS) >= 0 && choices.indexOf(ARGS) < choices.indexOf('Two cases. When `orchestre.config.json` gives both'), 'run: the arguments come before the two cases')
+    // The values the skill takes are those the card cycles through and the workflow takes (run-phase.js PAR: 1 to 8)
+    const VM = read(join(PLUGIN, 'hooks', 'view-model.mjs')), REG = read(join(PLUGIN, 'hooks', 'register.tsx'))
+    assert.ok(VM.includes("export const LAUNCH_MODES = ['auto', 'deviation', 'phase']") && VM.includes('export const MAX_PARALLELISM = 8') && WF.includes('Math.min(Number(A.parallelism) || 4, 8)'), 'the card, the skill and the workflow take the same values')
+    // The card passes exactly the options the skill reads, after --resume
+    assert.ok(VM.includes('`${dirOf(inst)} --resume --mode ${mode} --parallelism ${parallelism}`'), 'view-model: the arguments of the card')
+    assert.ok(REG.includes("await $.command.run({ command: 'orchestre:run', args: l.args })"), 'register: the button runs /orchestre:run with the arguments of the card')
   })
 
   console.log(`commands: ALL GREEN (${n} tests)`)

@@ -35,10 +35,14 @@ const sealClose = (E, a) => { const o = { task: E.task, status: E.status, commit
 const sealApply = o => ({ ...o, digest: payloadDigest(o, 'digest') })
 const NO_RULING = sealApply({ applied: [], rejected: [], discarded: [], amended: [], added_tasks: [], commit: null, message: 'no ruling to apply' })
 const applyCmdIn = prompt => (String(prompt).match(/~~~sh\n(node "?[^\n"]*progress\.mjs"? apply [^\n]*)\n~~~/) || [])[1] || null
+// The line progress.mjs run-start prints, for the first run of the plan, with the phase and the mode of the instruction
+const RUN_START_LINE = prompt => { const m = String(prompt).match(/"phase":(\d+),"mode":"(\w+)"/); return `progress: run 1 opened (phase ${m ? m[1] : 1}, mode ${m ? m[2] : 'phase'})` }
 const sealed = (k, a, prompt) => {
   if (!a || typeof a !== 'object') return a
   if (k.startsWith('plan-reader')) {
-    const b = 'digest' in a ? a : { ...a, digest: planDigest(a) }
+    const b0 = 'digest' in a ? a : { ...a, digest: planDigest(a) }
+    // V15: a plan reader that opened the run copies the line of run-start, unless the scenario gives the key
+    const b = a.run_start_ok === true && !('run_start_output' in a) ? { ...b0, run_start_output: RUN_START_LINE(prompt) } : b0
     return a.run_start_ok === true && !('apply' in a) && !('apply_ok' in a) && applyCmdIn(prompt) ? { ...b, apply_ok: true, apply: NO_RULING } : b
   }
   if (k.endsWith(' · verification') && !('scope' in a)) return { ...a, scope: scopeIn(prompt) }
@@ -751,7 +755,7 @@ await test('V1: progress — the plan reader opens the run, each agent first run
   assert.deepEqual(re.E.tasks, [{ id: 'T00', status: 'merged', attempts: 1, branch: 'task/T00' }], 'summary without the workers\' summaries')
   for (const x of ['1. `git switch plan/p`', '`git diff --quiet HEAD -- plans/p/PROGRESS.md`', '`git commit -m "progress: end of the run of phase 1" -- plans/p/PROGRESS.md`']) assert.ok(clerk[0].prompt.includes(x), 'clerk: ' + x)
   assert.ok(!clerk[0].prompt.includes('git add'), 'the clerk only commits PROGRESS.md')
-  assert.deepEqual([byLabel(calls, 'plan-reader')[0].opts.schema.required, byLabel(calls, 'T00 · progress')[0].opts.schema.required, byLabel(calls, 'T00 · worker')[0].opts.schema.required], [['ok', 'tasks', 'digest', 'run_start_ok', 'apply_ok'], ['progress_ok'], ['status', 'summary', 'branch', 'path']], 'result required only where it decides what follows')
+  assert.deepEqual([byLabel(calls, 'plan-reader')[0].opts.schema.required, byLabel(calls, 'T00 · progress')[0].opts.schema.required, byLabel(calls, 'T00 · worker')[0].opts.schema.required], [['ok', 'tasks', 'all', 'max_phase', 'digest', 'run_start_ok', 'run_start_output', 'apply_ok'], ['progress_ok'], ['status', 'summary', 'branch', 'path']], 'result required only where it decides what follows')
   drained('V1', q)
 })
 await test('V2: progress — fix and its rejection, escaped text; full close in autonomous mode (auto-decision, added task, amendment, replanning)', async () => {
@@ -951,7 +955,7 @@ async function play(name, D, q, args = {}) {
     calls.push({ label: k, prompt })
     cut.push(...cutPayloads(prompt).map(v => `${k}: ${v}`))
     if (!(k in q) || !q[k].length) { unexpected.push(k); throw new Error(`[${name}] unexpected call: ${k}`) }
-    const v0 = q[k].shift(), cs = progressCommands(prompt)
+    const v0 = q[k].shift(), cs = progressCommands(prompt), firstRun = launched.length
     // null: an agent that did not answer (expired login, usage limit) ran nothing either (0.19.0)
     if (v0 === null) return null
     if (opts.isolation === 'worktree') for (const c of givenCommands(prompt)) if (refusedByGuard(c)) launched.push({ label: k, code: 1, out: '', err: `${GUARD} ${c}` })
@@ -990,7 +994,8 @@ async function play(name, D, q, args = {}) {
       const r = spawnSync('sh', ['-c', applyCmdIn(prompt)], { cwd: D.root, encoding: 'utf8' }); launched.push({ label: k, code: r.status, out: r.stdout.trim(), err: r.stderr.trim() })
       applied = r.status === 0 ? { apply_ok: true, apply: JSON.parse(r.stdout) } : { apply_ok: false, apply_error: r.stderr.trim().split('\n')[0] }
     }
-    return { ...answer, ...(opens ? { run_start_ok: codes[0] === 0 } : {}), ...applied, progress_ok: codes[codes.length - 1] === 0, ...failed, ...(closeOutput && !('close' in answer) ? { close: closeOutput } : {}), ...(waitOutput && !('wait' in answer) ? { wait: waitOutput } : {}), ...(cleaning ? { worktrees: cleaning } : {}) }
+    const startLine = opens && codes[0] === 0 && !('run_start_output' in answer) ? { run_start_output: launched[firstRun].out } : {}
+    return { ...answer, ...(opens ? { run_start_ok: codes[0] === 0 } : {}), ...startLine, ...applied, progress_ok: codes[codes.length - 1] === 0, ...failed, ...(closeOutput && !('close' in answer) ? { close: closeOutput } : {}), ...(waitOutput && !('wait' in answer) ? { wait: waitOutput } : {}), ...(cleaning ? { worktrees: cleaning } : {}) }
   }
   last = null
   const res = await run({ ...ARGS, progress: PROGRESS_SCRIPT, ...args }, agent, () => {}, () => {})
@@ -1539,7 +1544,7 @@ await test('R1: a copy that does not match its digest (status of T00 changed) �
   assert.deepEqual(calls.slice(0, 3).map(c => c.opts.label), ['plan-reader', SECOND, 'T00 · worker'])
   const p2 = byLabel(calls, SECOND)[0]
   assert.ok(p2.prompt.startsWith('Your first copy of this output did not match its digest. Run `node /plug/scripts/plan-lint.mjs plans/p --reader --phase 1 --integration plan/p`'), p2.prompt)
-  assert.equal(p2.opts.agentType, 'orchestre:plan-reader'); assert.equal(p2.opts.model, 'haiku'); assert.deepEqual(p2.opts.schema.required, ['ok', 'tasks', 'digest'])
+  assert.equal(p2.opts.agentType, 'orchestre:plan-reader'); assert.equal(p2.opts.model, 'haiku'); assert.deepEqual(p2.opts.schema.required, ['ok', 'tasks', 'all', 'max_phase', 'digest'])
   assert.ok(logs.some(l => l.startsWith(`plan-reader: copy of plan-lint that does not match its digest (${planDigest(plan(T00))}, ${planDigest(wrong)} computed); second reading`)), JSON.stringify(logs))
   drained('R1', q)
 })
@@ -1607,6 +1612,23 @@ await test('R5: real plan-lint --reader read by a plan-reader that copies its ou
     assert.equal(printed.digest, planDigest(printed), 'plan-lint and the workflow compute the same digest')
     assert.equal(res.status, 'partial'); assert.deepEqual(res.tasks.map(t => [t.id, t.status]), [['T00', 'merged'], ['T01', 'blocked']])
   } finally { fs.rmSync(D.root, { recursive: true, force: true }) }
+})
+// V15 of plan v1: a plan reader on haiku dropped `all`, and the digest check stopped 3 of 5 openings of a phase 2
+const COPY_ALL = 'Copy `all` (every task of the plan, of every phase, with its status) and `max_phase` as printed too, even where `all` repeats the tasks.'
+await test('R6: the schema of the plan reader requires all and max_phase, at the first reading, the second and the one that opens the run, and its prompt names both as fields to copy as printed', async () => {
+  const wrong = { ...plan(T00), digest: planDigest(plan({ ...T00, status: 'merged' })) }
+  const { calls, q } = await scenario('R6', { 'plan-reader': [wrong], [SECOND]: [plan(T00)], ...t00(), 'T00 · progress': [SOK] })
+  const o = await scenario('R6 opens', { 'plan-reader': [{ ok: false, errors: ['T09: unknown dependency'], tasks: [], run_start_ok: true }], 'run end · progress': [COK] }, AP)
+  for (const c of [byLabel(calls, 'plan-reader')[0], byLabel(calls, SECOND)[0], byLabel(o.calls, 'plan-reader')[0]]) {
+    assert.ok(['all', 'max_phase'].every(k => c.opts.schema.required.includes(k)), `${c.opts.label}: all and max_phase required`)
+    assert.deepEqual([c.opts.schema.properties.all.type, c.opts.schema.properties.max_phase.type], ['array', 'integer'])
+    assert.ok(c.prompt.includes(COPY_ALL), `${c.opts.label}: the prompt names both`)
+  }
+  // A copy without `all` (read as empty) does not match the digest of a plan that has it: the second reading, then the stop
+  const full = { ...plan(T00), all: [{ id: 'T00', phase: 1, status: 'todo' }, { id: 'T09', phase: 1, status: 'merged' }], max_phase: 2 }
+  assert.notEqual(planDigest({ ...full, all: undefined }), planDigest(full))
+  assert.notEqual(planDigest({ ...full, max_phase: undefined }), planDigest(full))
+  drained('R6', q); drained('R6 opens', o.q)
 })
 // ——— 0.18.2: the start of a task that works in a worktree is noted by the clerk, from the main checkout ———
 // Claude Code's isolation guard refuses a progress command to an agent isolated in a worktree: the worker step was never
@@ -3476,18 +3498,19 @@ await test('MS3: a model choice — what the call returned beside what the ladde
   drained('MS3 c', c.q)
 })
 // The pour of the measures, end to end (V12T): the real return of the workflow, poured as step 4 of skills/run/SKILL.md says
-await test('MS4: real progress.mjs and usage.mjs — the measures of the return poured with the run number of progress.json: once per entry, twice changes nothing, a second run leaves the first alone', async () => {
+await test('MS4: real progress.mjs and usage.mjs — the measures of the return poured with the run number of the return: once per entry, twice changes nothing, a second run leaves the first alone', async () => {
   const D = toyRepo()
   try {
     const USAGE_SCRIPT = join(resolve(dirname(SRC), '..'), 'scripts', 'usage.mjs')
     const usageFile = join(D.root, 'plans', 'p', 'usage.json')
     const records = () => JSON.parse(fs.readFileSync(usageFile, 'utf8')).runs.flatMap(r => r.workflow.map(({ at, ...w }) => ({ ...w, run: r.run })))
-    // The command of the pilot: highest number of runs in progress.json, JSON on standard input, no shell
-    const pour = measures => {
-      const n = Math.max(...D.doc().runs.map(r => r.number))
-      const r = spawnSync(process.execPath, [USAGE_SCRIPT, 'add', 'plans/p'], { cwd: D.root, encoding: 'utf8', input: JSON.stringify({ run: n, records: measures }) })
+    // The command of the pilot (V15): the run of the return, JSON on standard input, no shell; here it is also the highest
+    // number of runs in progress.json
+    const pour = res => {
+      assert.equal(res.run, Math.max(...D.doc().runs.map(r => r.number)), 'the run of the return is the run opened')
+      const r = spawnSync(process.execPath, [USAGE_SCRIPT, 'add', 'plans/p'], { cwd: D.root, encoding: 'utf8', input: JSON.stringify({ run: res.run, records: res.measures }) })
       assert.equal(r.status, 0, `usage.mjs add: ${r.stderr}`)
-      return n
+      return res.run
     }
     const play1 = async (id, extra) => {
       const { res, launched } = await play('MS4 ' + id, D, {
@@ -3496,23 +3519,23 @@ await test('MS4: real progress.mjs and usage.mjs — the measures of the return 
         [`${id} · fix 1`]: [report(2, { branch: `task/${id}` })], [`${id} · merge`]: [MOK], [`${id} · progress`]: [SOK], 'run end · progress': [{ commit: '', detail: '' }], ...extra })
       assert.deepEqual(launched.filter(l => l.code !== 0), [], 'all the progress commands pass')
       assert.equal(res.status, 'finished')
-      return res.measures
+      return res
     }
     // Run 1
-    const m1 = await play1('T01')
+    const r1 = await play1('T01'), m1 = r1.measures
     assert.ok(m1.some(x => x.measure === 'tasks-in-progress' && x.task === 'T01'), 'the start of the task')
     assert.ok(m1.some(x => x.measure === 'model-choice-call' && x.value === null && x.note === 'call without an answer'), 'a model choice whose call gives nothing')
-    const n1 = pour(m1)
+    const n1 = pour(r1)
     assert.equal(n1, 1)
     const after1 = records()
     assert.deepEqual([after1.length, after1.every(w => w.run === 1)], [m1.length, true], 'one workflow record of run 1 per entry of measures')
     assert.deepEqual(after1.map(w => [w.measure, w.task ?? null, w.step ?? null, w.value ?? null]).sort(), m1.map(w => [w.measure, w.task ?? null, w.step ?? null, w.value ?? null]).sort())
-    pour(m1)
+    pour(r1)
     assert.deepEqual(records(), after1, 'a second identical pour changes nothing')
     // Run 2, on the same repository: the number is read again
     D.git('switch', '-q', 'plan/p')
-    const m2 = await play1('T00')
-    const n2 = pour(m2)
+    const r2 = await play1('T00'), m2 = r2.measures
+    const n2 = pour(r2)
     assert.equal(n2, 2)
     const after2 = records()
     assert.deepEqual(after2.filter(w => w.run === 1), after1, 'the records of run 1 are unchanged')
@@ -3573,5 +3596,105 @@ await test('MS6: the prompts the workflow sends, after an indented harness frame
     assert.deepEqual(tieBy(label), { task: label.slice(0, 3), step }, label)
   for (const label of ['plan-reader', 'T05 · model choice 1', 'T05 · replanning', 'run end · progress']) assert.equal(tieBy(label), null, label)
   drained('MS6', q)
+})
+// V15 of plan v1 (F4 of V14R): the run number travels in the return, from the line run-start printed
+await test('MS7: real progress.mjs and usage.mjs — the return carries the run it opened; poured as step 4 of the run skill says while progress.json already names a later run, the measures land under the run of the return; a report without run pours nothing', async () => {
+  const D = toyRepo()
+  try {
+    const USAGE_SCRIPT = join(resolve(dirname(SRC), '..'), 'scripts', 'usage.mjs')
+    const usageFile = join(D.root, 'plans', 'p', 'usage.json')
+    const runsOf = () => (fs.existsSync(usageFile) ? JSON.parse(fs.readFileSync(usageFile, 'utf8')).runs : [])
+    // Step 4 of skills/run/SKILL.md: only a report with both run and measures is poured, under its run, never under a number
+    // read again from progress.json
+    const pour = rep => {
+      if (!Number.isInteger(rep.run) || !Array.isArray(rep.measures)) return null
+      const r = spawnSync(process.execPath, [USAGE_SCRIPT, 'add', 'plans/p'], { cwd: D.root, encoding: 'utf8', input: JSON.stringify({ run: rep.run, records: rep.measures }) })
+      assert.equal(r.status, 0, `usage.mjs add: ${r.stderr}`)
+      return rep.run
+    }
+    const one = await play('MS7 run 1', D, { 'plan-reader': [plan(T0)], 'T00 · worker': [report(0)], 'T00 · verification': [ok(1)], 'T00 · evaluation': [{ verdict: 'pass' }], 'T00 · merge': [MOK], 'T00 · progress': [SOK], 'run end · progress': [{ commit: '', detail: '' }] })
+    assert.equal(one.res.status, 'finished')
+    assert.ok(one.res.measures.length, 'run 1 has measures')
+    assert.equal(one.res.run, 1, 'the run run-start opened, from the line it printed')
+    assert.ok(one.launched.some(l => l.out === 'progress: run 1 opened (phase 1, mode phase)'), JSON.stringify(one.launched.slice(0, 2)))
+    // A second run opens before the measures of the first are poured: progress.json now names run 2
+    D.git('switch', '-q', 'plan/p')
+    const two = await play('MS7 run 2', D, { 'plan-reader': [{ ok: false, errors: ['stop'], tasks: [] }], 'run end · progress': [{ commit: '', detail: '' }] })
+    assert.deepEqual([two.res.status, two.res.run], ['error', 2])
+    const stale = Math.max(...D.doc().runs.map(r => r.number))
+    assert.equal(stale, 2, 'the highest number of progress.json is no longer the run of the report')
+    // The report of run 1, poured now: under run 1, and run 2 gets none of its records
+    assert.equal(pour(one.res), 1)
+    const runs = runsOf()
+    assert.deepEqual(runs.filter(r => r.workflow.length).map(r => [r.run, r.workflow.length]), [[1, one.res.measures.length]])
+    assert.deepEqual(runs.find(r => r.run === 1).workflow.map(w => w.measure).sort(), one.res.measures.map(w => w.measure).sort())
+    // A report without run (a plan reader that did not copy the line of run-start) or without measures: nothing poured
+    const before = fs.readFileSync(usageFile, 'utf8')
+    assert.equal(pour({ ...one.res, run: undefined }), null)
+    assert.equal(pour({ ...two.res, measures: undefined }), null)
+    assert.equal(fs.readFileSync(usageFile, 'utf8'), before)
+  } finally { fs.rmSync(D.root, { recursive: true, force: true }) }
+})
+await test('MS8: the return carries "run" only when the run opened and its number was read — not without progress, not when run-start was refused, not when the plan reader did not copy its line (logged)', async () => {
+  const a = await scenario('MS8 opened', { 'plan-reader': [planOpened(T00)], ...t00(), 'T00 · progress': [withProgress(SOK)], 'run end · progress': [COK] }, AP)
+  assert.deepEqual([a.res.status, a.res.run], ['finished', 1])
+  const n7 = await scenario('MS8 run 7', { 'plan-reader': [{ ...planOpened(T00), run_start_output: 'progress: run 7 opened (phase 1, mode phase)' }], ...t00(), 'T00 · progress': [withProgress(SOK)], 'run end · progress': [COK] }, AP)
+  assert.equal(n7.res.run, 7)
+  const none = await scenario('MS8 no line', { 'plan-reader': [{ ...planOpened(T00), run_start_output: '' }], ...t00(), 'T00 · progress': [withProgress(SOK)], 'run end · progress': [COK] }, AP)
+  assert.equal(none.res.status, 'finished'); assert.ok(!('run' in none.res) && Array.isArray(none.res.measures))
+  assert.ok(none.logs.includes('plan-reader: run number not read from the output of run-start (none); the return carries no "run", so the pilot pours no measures'), none.logs.join('\n'))
+  const refused = await scenario('MS8 refused', { 'plan-reader': [{ ...plan(T00), run_start_ok: false, progress_error: 'lock held' }] }, AP)
+  assert.equal(refused.res.status, 'error'); assert.ok(!('run' in refused.res))
+  const without = await scenario('MS8 without progress', { 'plan-reader': [plan(T00)], ...t00(), 'T00 · progress': [SOK] })
+  assert.ok(!('run' in without.res) && Array.isArray(without.res.measures))
+  // The clerk of the run end never gets it
+  assert.ok(!byLabel(a.calls, 'run end · progress')[0].prompt.includes('"run":1'))
+  for (const x of [a, n7, none, refused, without]) drained('MS8', x.q)
+})
+// V18 of plan v1: the field "harness" of the reports (worker, verifier, evaluator, challenger, integrator)
+const noNotes = x => { const { harness, ...rest } = x; return rest }
+await test('HN1: harness notes of a worker, a verifier, an evaluator, a challenger and an integrator, and of a fix — the return carries them per task, the log writes them, the run does not stop, and nothing else changes: every prompt, so every JSON of progress.mjs, is the same as without them', async () => {
+  const T5 = TM('sonnet', { effort: 'medium', challenge: true })
+  const play = notes => {
+    const h = (...xs) => (notes ? { harness: xs } : {})
+    return scenario(notes ? 'HN1 notes' : 'HN1 none', { 'plan-reader': [planOpened(T5)],
+      'T05 · worker': [withProgress(report(0, { branch: 'task/T05', path: '/repo', ...h('`git fetch` refused by the tooling') }))],
+      'T05 · verification': [{ ...ok5(1), ...h('the file `.env.test` the command reads is missing') }, ok5(2)],
+      'T05 · evaluation': [{ ...fail5('[code] the empty input throws'), ...h('Read of `src/secret.ts` refused', '  ') }, withProgress({ verdict: 'pass', ...h('the tool Grep does not answer') })],
+      'T05 · model choice 1': [{ model: 'sonnet', effort: 'xhigh', reason: 'a case skipped' }],
+      'T05 · fix 1': [withProgress(report(1, { branch: 'task/T05', path: '/repo', ...h('`pnpm test` lost its output') }))],
+      'T05 · challenge · start': [COK], 'T05 · challenge': [{ ok: true, path: '/wt/c', mutations: [MUT('src/a.ts', 12, true)], ...h('the worktree has no `node_modules`') }],
+      'T05 · merge': [withProgress({ ...MOK, ...h('`git switch` took 3 tries') })], 'T05 · progress': [withProgress(SOK)], 'run end · progress': [COK] }, AP)
+  }
+  const a = await play(true), b = await play(false)
+  for (const x of [a, b]) { assert.equal(x.res.status, 'finished'); assert.equal(x.res.tasks.find(t => t.id === 'T05').status, 'merged'); drained('HN1', x.q) }
+  // The return: per task, in the order the agents answered, an empty text left out
+  assert.deepEqual(a.res.harness, { T05: [
+    { step: 'worker', note: '`git fetch` refused by the tooling' }, { step: 'verification', note: 'the file `.env.test` the command reads is missing' },
+    { step: 'evaluation', note: 'Read of `src/secret.ts` refused' }, { step: 'fix 1', note: '`pnpm test` lost its output' },
+    { step: 'evaluation', note: 'the tool Grep does not answer' }, { step: 'challenge', note: 'the worktree has no `node_modules`' }, { step: 'merge', note: '`git switch` took 3 tries' }] })
+  assert.ok(!('harness' in b.res), 'without a note, no key')
+  assert.deepEqual(noNotes(a.res), b.res, 'the rest of the return is the same')
+  // The log writes each note; without them, the logs are the same
+  const noted = a.logs.filter(l => l.startsWith('harness: '))
+  assert.equal(noted.length, 7); assert.equal(noted[0], 'harness: T05 worker: `git fetch` refused by the tooling')
+  assert.deepEqual(a.logs.filter(l => !l.startsWith('harness: ')), b.logs)
+  // Nothing downstream sees a note: every prompt (the scribe's and the clerk's, which carry the JSON of progress.mjs, included) is the same
+  assert.deepEqual(a.calls.map(c => [c.opts.label, c.prompt]), b.calls.map(c => [c.opts.label, c.prompt]))
+  assert.ok(!a.calls.some(c => /harness|\.env\.test|git fetch/.test(c.prompt)), 'no prompt cites a note')
+  // The five schemas accept the field, as a list of texts; the others do not
+  const has = l => byLabel(a.calls, l)[0].opts.schema.properties.harness
+  for (const l of ['T05 · worker', 'T05 · verification', 'T05 · evaluation', 'T05 · challenge', 'T05 · merge', 'T05 · fix 1']) assert.deepEqual(has(l), { type: 'array', items: { type: 'string' } }, l)
+  for (const l of ['plan-reader', 'T05 · progress', 'run end · progress', 'T05 · challenge · start']) assert.ok(!('harness' in byLabel(a.calls, l)[0].opts.schema.properties), l)
+})
+await test('HN2: the isolated worker may carry notes too, next to a task of the main checkout without any: the return lists only the task that has them', async () => {
+  const T02 = { ...T00, id: 'T02', title: 'First', file: 'plans/p/tasks/T02.md', resources: [] }
+  const T03 = { ...T02, id: 'T03', title: 'Second', file: 'plans/p/tasks/T03.md' }
+  const tt = (id, extra = {}) => ({ [`${id} · worker`]: [report(id, { branch: `task/${id}`, path: `/wt/${id}`, ...extra })], [`${id} · verification`]: [ok(id)], [`${id} · evaluation`]: [{ verdict: 'pass' }], [`${id} · merge`]: [MOK], [`${id} · progress`]: [SOK] })
+  const { res, calls, q } = await scenario('HN2', { 'plan-reader': [plan(T02, T03)], ...tt('T02'), ...tt('T03', { harness: ['progress.mjs is not reachable from the worktree'] }) }, { parallelism: 2 })
+  assert.equal(res.status, 'finished')
+  assert.deepEqual(res.harness, { T03: [{ step: 'worker', note: 'progress.mjs is not reachable from the worktree' }] })
+  for (const l of ['T02 · worker', 'T03 · worker']) assert.ok('harness' in byLabel(calls, l)[0].opts.schema.properties && !('progress_ok' in byLabel(calls, l)[0].opts.schema.properties), `${l}: the isolated worker's schema has harness and no progress field`)
+  drained('HN2', q)
 })
 console.log(`scenarios: ALL GREEN (${n} cases)`)

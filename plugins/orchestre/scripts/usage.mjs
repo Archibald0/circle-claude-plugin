@@ -13,7 +13,8 @@
 //               output_tokens, cache_read_input_tokens, cache_creation_input_tokens } ] }
 //             written by the mod (hooks/register.tsx, from the turn.step events), in batches: each line is what one agent
 //             (agent: its agentId) or the pilot (agent: null) spent on one model since the previous batch, added to the run's
-//             sums. task and step: the task and the step of the agent, when the mod could tie it (hooks/usage-model.mjs tieOf);
+//             sums. task and step: the task and the step of the agent, when the mod could tie it (hooks/usage-model.mjs
+//             noteTie: tieOf, from a progress.mjs step command, else tieOfPrompt, from the opening words of a prompt);
 //             a later batch can give them for an agent already counted. pilot_model: the model of the pilot session.
 //   silence   { kind: "silence", run, task, step, agent?, from, to?, cause }   (V10)
 //             a task or an agent without activity, from <date> to <date> (null or absent: still silent), and its cause; a
@@ -21,12 +22,27 @@
 //   workflow  { kind: "workflow", run, measure, value, task?, step?, unit?, note? }   (V12)
 //             a measure of the workflow that the pilot pours at the end of a run, dated by this script (at). A record with the
 //             same run, measure, task and step replaces the earlier one, so that pouring a run twice counts it once. The
-//             workflow (run-phase.js, key "measures") returns its records ready, without the run: the pilot pours
-//             { "run": <n>, "records": <measures> }, the run of the batch standing for the records that carry none.
+//             workflow (run-phase.js, key "measures") returns its records ready, without the run, and the number of the run
+//             it opened in "run": the pilot pours { "run": <run>, "records": <measures> }, the run of the batch standing for
+//             the records that carry none.
+//   harness   { kind: "harness", run, task, step, note }   (V19)
+//             a note an agent gave on what the tooling did to it (the `harness` of the workflow's return, V18). The pilot pours
+//             them with the measures: { "run": <run>, "records": <measures>, "harness": <harness> }, the `harness` of the return
+//             ({ <task>: [ { step, note } ] }) as it is, each note becoming one record of the run of the batch. A note with the
+//             same task, step and text as an earlier one of the run is not added again.
+//   receipt   { kind: "receipt", run, placed, reason? }   (V19)
+//             written once per run by the mod (hooks/register.tsx) of the session that ran the run's agents (one where an
+//             agent tied to a task of the plan was active since the run started: the pilot's, never a session that only
+//             follows the plan), when it sees the run end in progress.json: whether $.ui.place placed the receipt of the run in the conversation (placed: true or
+//             false) and, if not, why (reason). A later one for the same run replaces it.
+// The pour of the pilot (a batch with a run) prints a second line, on the receipt of that run as the file holds it after the
+// write: "receipt: placed …" (RECEIPT_PLACED), "receipt: not placed …" (RECEIPT_NOT_PLACED) or "receipt: none …" (RECEIPT_NONE).
 // run: the number of the run in progress.json (an integer from 1). Dates: ISO 8601.
 //
 // The file, format orchestre-usage/1:
-//   { format, plan, updated, runs: [ { run, plugin, pilot_model, updated, tokens, silences, workflow } ] }, runs by number.
+//   { format, plan, updated, runs: [ { run, plugin, pilot_model, updated, tokens, silences, workflow, harness, receipt } ] },
+//   runs by number. harness: [ { task, step, note } ]; receipt: { at, placed, reason } or null. A run written before V19 has
+//   neither key: read as [] and null.
 //   plugin: the version of the plugin that wrote last (its .claude-plugin/plugin.json); pilot_model: the last given.
 //   tokens: { total, pilot, models: { <model>: Sums }, agents: { <agentId>: Sums & { task, step, model } },
 //             tasks: { <task>: { <step>: Sums } } }, Sums = { requests, input_tokens, output_tokens,
@@ -44,7 +60,11 @@ import { fileURLToPath } from 'node:url'
 
 export const FORMAT = 'orchestre-usage/1'
 export const FILE = 'usage.json'
-export const KINDS = ['tokens', 'silence', 'workflow']
+export const KINDS = ['tokens', 'silence', 'workflow', 'harness', 'receipt']
+// The starts of the line on the receipt that the pilot's pour prints; skills/run/SKILL.md cites them
+export const RECEIPT_PLACED = 'receipt: placed in the conversation by /progress'
+export const RECEIPT_NOT_PLACED = 'receipt: not placed'
+export const RECEIPT_NONE = 'receipt: none recorded'
 export const COUNTS = ['requests', 'input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
 
 class Refusal extends Error { constructor(m) { super(m); this.code = 1 } }
@@ -145,6 +165,11 @@ export function check(r, at = 'record') {
     if (!isDate(r.from)) err.push(`${at}.from: a date is expected`)
     if (r.to != null && !isDate(r.to)) err.push(`${at}.to: a date or null is expected`)
     if (!isText(r.cause)) err.push(`${at}.cause: a text is expected`)
+  } else if (r.kind === 'harness') {
+    for (const k of ['task', 'step', 'note']) if (!isText(r[k])) err.push(`${at}.${k}: a text is expected`)
+  } else if (r.kind === 'receipt') {
+    if (typeof r.placed !== 'boolean') err.push(`${at}.placed: true or false is expected`)
+    if (!isTextOrNull(r.reason)) err.push(`${at}.reason: a text or null is expected`)
   } else {
     if (!isText(r.measure)) err.push(`${at}.measure: a text is expected`)
     if (!(r.value === null || typeof r.value === 'string' || (typeof r.value === 'number' && Number.isFinite(r.value)))) err.push(`${at}.value: a number, a text or null is expected`)
@@ -153,7 +178,7 @@ export function check(r, at = 'record') {
   return err
 }
 
-const emptyRun = run => ({ run, plugin: null, pilot_model: null, updated: null, tokens: { total: zero(), pilot: zero(), models: {}, agents: {}, tasks: {} }, silences: [], workflow: [] })
+const emptyRun = run => ({ run, plugin: null, pilot_model: null, updated: null, tokens: { total: zero(), pilot: zero(), models: {}, agents: {}, tasks: {} }, silences: [], workflow: [], harness: [], receipt: null })
 const emptyDoc = rel => ({ format: FORMAT, plan: rel, updated: null, runs: [] })
 
 // Adds a valid record to the document, in memory
@@ -183,6 +208,12 @@ export function apply(doc, r, { plugin = null, at = now() } = {}) {
     const i = run.silences.findIndex(x => x.task === s.task && x.step === s.step && x.agent === s.agent && x.from === s.from)
     if (i >= 0) run.silences[i] = s
     else run.silences.push(s)
+  } else if (r.kind === 'harness') {
+    const h = { task: r.task, step: r.step, note: r.note }
+    run.harness = Array.isArray(run.harness) ? run.harness : []
+    if (!run.harness.some(x => x.task === h.task && x.step === h.step && x.note === h.note)) run.harness.push(h)
+  } else if (r.kind === 'receipt') {
+    run.receipt = { at, placed: r.placed, reason: r.reason ?? null }
   } else {
     const w = { at, measure: r.measure, value: r.value, task: r.task ?? null, step: r.step ?? null, unit: r.unit ?? null, note: r.note ?? null }
     const i = run.workflow.findIndex(x => x.measure === w.measure && x.task === w.task && x.step === w.step)
@@ -191,6 +222,35 @@ export function apply(doc, r, { plugin = null, at = now() } = {}) {
   }
   doc.updated = at
   return doc
+}
+
+// The line on the receipt of run n, as the document holds it: what the pilot reads after its pour (skills/run/SKILL.md, point 4)
+export function receiptLine(doc, n) {
+  const r = doc.runs.find(x => x.run === n)?.receipt
+  if (r && r.placed === true) return `${RECEIPT_PLACED} for run ${n}`
+  if (r && r.placed === false) return `${RECEIPT_NOT_PLACED} for run ${n}${r.reason ? ` (${r.reason})` : ''}`
+  return `${RECEIPT_NONE} for run ${n}`
+}
+
+// The records of a batch: { records: [ … ] } and, for the pilot's pour, the `harness` of the workflow's return
+// ({ <task>: [ { step, note } ] }), one record per note; the run of the batch for the records that carry none
+function recordsOf(E) {
+  const batch = E.records !== undefined || E.harness !== undefined
+  if (!batch) return { batch, records: [E], err: check(E, 'record') }
+  const err = []
+  const given = E.records === undefined ? [] : Array.isArray(E.records) ? E.records : (err.push('records: a list is expected'), [])
+  const notes = [], places = []
+  if (E.harness !== undefined) {
+    if (!E.harness || typeof E.harness !== 'object' || Array.isArray(E.harness)) err.push('harness: an object { <task>: [ { step, note } ] } is expected')
+    else for (const [task, list] of Object.entries(E.harness)) {
+      if (!Array.isArray(list)) { err.push(`harness.${task}: a list is expected`); continue }
+      list.forEach((h, i) => { notes.push({ kind: 'harness', task, step: h?.step, note: h?.note }); places.push(`harness.${task}[${i}]`) })
+    }
+  }
+  const withRun = r => (r && typeof r === 'object' && !Array.isArray(r) && r.run === undefined && E.run !== undefined ? { ...r, run: E.run } : r)
+  const records = [...given, ...notes].map(withRun)
+  err.push(...records.flatMap((r, i) => check(r, i < given.length ? `records[${i}]` : places[i - given.length])))
+  return { batch, records, err }
 }
 
 // usage.json as found: null if absent; { rebuilt } if unreadable; refused if in another format
@@ -225,21 +285,23 @@ function main() {
   const arg = argv.slice(1).find((a, i, xs) => !a.startsWith('--') && xs[i - 1] !== '--json')
   const ctx = locate(arg)
   const E = input(ji >= 0 ? argv[ji + 1] : null)
-  // { run, records }: the run of the batch, for the records that do not carry their own (the pilot pours the measures of the workflow so)
-  const records = Array.isArray(E.records) ? E.records.map(r => (r && typeof r === 'object' && !Array.isArray(r) && r.run === undefined && E.run !== undefined ? { ...r, run: E.run } : r)) : [E]
-  const err = records.flatMap((r, i) => check(r, Array.isArray(E.records) ? `records[${i}]` : 'record'))
+  // { run, records, harness }: the run of the batch, for the records that do not carry their own (the pilot pours the measures
+  // and the harness notes of the workflow so)
+  const { batch, records, err } = recordsOf(E)
   if (err.length) refuse(`record refused, ${FILE} unchanged:\n${err.slice(0, 12).map(e => '  - ' + e).join('\n')}`)
   excludeFromGit(ctx)
   const plugin = pluginVersion()
-  const rebuilt = underLock(ctx, () => {
+  const { rebuilt, written } = underLock(ctx, () => {
     const { doc, rebuilt } = load(ctx)
     const next = doc ?? emptyDoc(ctx.rel)
     for (const r of records) apply(next, r, { plugin })
     const tmp = join(ctx.dir, `.usage.${process.pid}.tmp`)
     try { writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n'); renameSync(tmp, join(ctx.dir, FILE)) } finally { attempt(() => unlinkSync(tmp)) }
-    return !!rebuilt
+    return { rebuilt: !!rebuilt, written: next }
   })
   console.log(`usage: ${records.length} record${records.length > 1 ? 's' : ''} added to ${ctx.rel}/${FILE}${rebuilt ? ` (${FILE} was unreadable: rebuilt)` : ''}`)
+  // The pilot's pour (a batch with its run): whether the mod placed the receipt of that run, read under the same lock
+  if (batch && Number.isInteger(E.run) && E.run >= 1) console.log(receiptLine(written, E.run))
   return 0
 }
 
