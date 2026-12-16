@@ -1,0 +1,1 @@
+{ "max_parallelism": 3, "default_mode": "auto", "integration_branch": "plan/bench", "evaluator": "always", "max_fixes": 2, "escalation": ["sonnet", "opus"], "fable": false, "max_auto_decisions": 3, "pilot_context_cap": 0.65, "language": "en" }

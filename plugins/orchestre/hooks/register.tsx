@@ -11,17 +11,27 @@
 //   - in the detail card of an issue, its options, Other…, Ask Claude and Decide later; under the list, Accept the N
 //     recommended; in the card of a manual action, I did it (0.21.0);
 //   - from two open auto-decisions, one folded line under the others with Go over with Claude, All done (one ack of the
-//     list, one reopen to undo it) and Show the N; Fold goes back (1.0.0).
+//     list, one reopen to undo it) and Show the N; Fold goes back (0.26.0);
+//   - the token counter (0.27.0): what each request of the session costs (turn.step), the pilot's and each agent's, summed in
+//     memory and poured at most every 30 s, and at the end of a turn of the pilot, into plans/<name>/usage.json through
+//     scripts/usage.mjs, its sole writer (hooks/usage-model.mjs). Without turn.step, nothing is counted nor written;
+//   - the sign of life (0.27.0): at the end of the line of a task in progress, "active 0:12" or, after 10 minutes without
+//     activity of its agents, "silent 12 min" and one notification; the silence is poured into the same file (hooks/silence-model.mjs);
+//     when $.session.usage() says a limit of the plan is reached, the run card says so and nobody is silent.
 // In the repository, it writes only through scripts/progress.mjs, the sole writer of progress.json: the buttons Done,
 // Ticket, Edit text, the options of an issue (rule), Other… (rule with a text), Decide later (release), Accept the N
 // recommended (rule of a list), I did it (did) and Undo (reopen, relabel, unrule, undid) run it ($.process.run), with the
 // lock it takes. Its other writes are in $.state (display), $.store (the sound) and the prompt (the other actions prepare a
-// text there, never sent). It reads ISSUES.json next to progress.json, never writes it.
+// text there, never sent), and the measures through scripts/usage.mjs. It reads ISSUES.json next to progress.json, never
+// writes it.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Action, Card, ItemRef, LastAction, Snapshot, Line, Section } from '../types'
+import type { Action, Card, ItemRef, LastAction, Life, Snapshot, Line, Section } from '../types'
 import { FRAME_COUNT, DEMO_FRAME_MS, DEMO_PLAN, demoEnd, demoSnapshot, frameAt } from './demo.mjs'
+import { WRITE_MS, newCounter, noteTie, count, batches, usageCommand } from './usage-model.mjs'
+import { newActivity, touch, begin, finish, taskActivity, limitOf, reconcile } from './silence-model.mjs'
+import type { Limit, OpenSilence } from './silence-model.mjs'
 import { IMPORTANT_TOAST_MS, DETAILS_GAP, DETAILS_LABEL, DETAILS_RESERVE, HIDE_GAP, HIDE_LABEL, HIDE_RESERVE, CLOSE_LABEL, FORMAT, FORMATS, LEGACY_FORMATS, IMAGE_MS, banner, plainText, changes, cut, since, formatOf, isImportant, statusLine, normalize, news, pane, activeRun, runInProgress, runStartedSince, suffix, stateText, yourTurnItems, mergedTexts } from './view-model.mjs'
 
 const PANE_ID = 'orchestre'
@@ -43,9 +53,9 @@ const alert = atom({ plugin: 'orchestre', key: 'alert' } as const, null)
 const autoOpened = atom({ plugin: 'orchestre', key: 'autoOpened' } as const, false)
 // "Your turn" (0.16.0): its page, the text of the detail card being edited, the last action of the pane
 const page = atom({ plugin: 'orchestre', key: 'page' } as const, 0)
-// 1.0.0: the open auto-decisions are folded into one line, until [ Show the N ] gives each its own (view-model.mjs yourTurnRows)
+// 0.26.0: the open auto-decisions are folded into one line, until [ Show the N ] gives each its own (view-model.mjs yourTurnRows)
 const unfolded = atom({ plugin: 'orchestre', key: 'unfolded' } as const, false)
-// 1.0.0: the key of the item whose detail card shows whole ([ more ]); the card of any other item is compact
+// 0.26.0: the key of the item whose detail card shows whole ([ more ]); the card of any other item is compact
 const expandedKey = atom({ plugin: 'orchestre', key: 'expandedKey' } as const, null)
 const editing = atom({ plugin: 'orchestre', key: 'editing' } as const, false)
 const last = atom({ plugin: 'orchestre', key: 'last' } as const, null)
@@ -63,21 +73,21 @@ let alerted: string | null = null
 // $.state, so that neither /clear nor a reload of the module opens it again
 let autoOpenedHere = false
 let sessionStart: number | null = null
-// 1.0.0: a button of the detail card was used once: its help note no longer shows. Kept in $.store ('detailHelp'); without a store, it stays shown
+// 0.26.0: a button of the detail card was used once: its help note no longer shows. Kept in $.store ('detailHelp'); without a store, it stays shown
 let helpSeen = false
-// The version of the plugin, read once from its manifest (1.0.0); null when plugin.json cannot be read: the header stays as it was
-let versionRead = false
-let pluginVersion: string | null = null
-async function versionOf($: EngineInterface): Promise<string | null> {
-  if (versionRead) return pluginVersion
-  try {
-    const m = JSON.parse(String(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)))
-    pluginVersion = typeof m?.version === 'string' && m.version ? m.version : null
-    versionRead = true
-  } catch {
-    pluginVersion = null
-  }
-  return pluginVersion
+// The version of the plugin, read once from its manifest (0.26.0); null when plugin.json cannot be read: the header stays as it
+// was. Once, failure included: the read is kept, so a manifest that cannot be read is not read again at each render
+let versionRead: Promise<string | null> | null = null
+function versionOf($: EngineInterface): Promise<string | null> {
+  versionRead ??= (async () => {
+    try {
+      const m = JSON.parse(String(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)))
+      return typeof m?.version === 'string' && m.version ? m.version : null
+    } catch {
+      return null
+    }
+  })()
+  return versionRead
 }
 
 const parent = (p: string) => p.replace(/\/+$/, '').replace(/\/[^/]*$/, '') || '/'
@@ -315,6 +325,7 @@ async function startFollowing($: EngineInterface): Promise<void> {
   helpSeen = (await $.store.get('detailHelp').catch(() => null)) === true
   await refresh($, true).catch(() => undefined)
   $.clock.every(REREAD_MS, () => { void refresh($, false).catch(() => undefined) })
+  armWatch($)
   $.clock.every(IMAGE_MS, () => { void animate($).catch(() => undefined) })
   // Last: a name already taken makes the registration fail, and the progress must run anyway
   try {
@@ -422,8 +433,8 @@ export const register: Register = on => {
     }
     const elsewhere = chosenPlan ? await notFollowed($, chosenPlan, inst) : ''
     const now = await $.clock.now()
-    if (words.includes('text')) return { text: elsewhere + stateText(inst, now, await versionOf($)) }
-    return { text: elsewhere + ((await openPane($, inst)) ? `Progress of ${inst.plan} opened in the pane.` : stateText(inst, now, await versionOf($))) }
+    if (words.includes('text')) return { text: elsewhere + stateText(inst, now, await versionOf($), await lifeOf($, inst)) }
+    return { text: elsewhere + ((await openPane($, inst)) ? `Progress of ${inst.plan} opened in the pane.` : stateText(inst, now, await versionOf($), await lifeOf($, inst))) }
   })
 
   // The banner: during a run, then the end state until it is hidden or a run starts again. The band is shared: what the
@@ -473,7 +484,7 @@ export const register: Register = on => {
     const full = await read($, fullLog)
     const chosen = await read($, selected)
     const isEditing = await read($, editing)
-    const p = pane(inst, now, e.props.bodyColumns, { animated: true, fullLog: full, since: previousVisit, selected: chosen, page: await read($, page), editing: isEditing, draft, last: await read($, last), unfolded: await read($, unfolded), expanded: chosen != null && (await read($, expandedKey)) === chosen, helpSeen, version: await versionOf($) })
+    const p = pane(inst, now, e.props.bodyColumns, { animated: true, fullLog: full, since: previousVisit, selected: chosen, page: await read($, page), editing: isEditing, draft, last: await read($, last), unfolded: await read($, unfolded), expanded: chosen != null && (await read($, expandedKey)) === chosen, helpSeen, version: await versionOf($), life: await lifeOf($, inst) })
     // The selected item is gone (settled, merged): its detail card closes, and the edit with it
     if (chosen && !p.selection) void update($, selected, () => null).catch(() => undefined)
     if (isEditing && !p.selection) void update($, editing, () => false).catch(() => undefined)
@@ -485,6 +496,182 @@ export const register: Register = on => {
       </Box>
     )
   })
+
+  // The token counter (0.27.0). Each hook is registered in a try, and lets the event pass unchanged: on a Claude Code
+  // without these events, or where one fails, the mod stays as in 0.26.0 (DO7). The tie of an agent to its task and its
+  // step comes from the `progress.mjs step` command of its prompt (turn.start) or of the first of its Bash calls that carries
+  // one (tool.call), else from the opening words of its prompt (the isolated worker, the challenger); the agents that stay
+  // untied are listed at the head of hooks/usage-model.mjs.
+  try {
+    on('turn.step', async function* ($, e, next) {
+      const r = yield* next(e)
+      await noteActivity($, e.agentId)
+      if (r?.usage) void tally($, e.agentId ?? null, e.model, r.usage).catch(() => undefined)
+      return r
+    })
+  } catch { /* no turn.step on this engine: nothing is counted */ }
+  try {
+    on('turn.start', async ($, e, next) => {
+      if (e.agentId) noteTie(counter, e.agentId, e.text, true)
+      await noteActivity($, e.agentId)
+      return next(e)
+    }).catch(($, e, next) => next(e))
+  } catch { /* no turn.start: the tie comes from tool.call alone */ }
+  try {
+    on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+      if (e.agentId) noteTie(counter, e.agentId, (e as { command?: unknown }).command)
+      return next(e)
+    }).catch(($, e, next) => next(e))
+  } catch { /* no tie from the calls */ }
+  // The sign of life (0.27.0): an agent's call of any tool, at its start and at its end, is a sign that it works
+  try {
+    on('tool.call', async ($, e, next) => {
+      await noteActivity($, e.agentId)
+      // A call started and not ended is a command that may run long: its silence is `command-running`, not `no-activity`
+      begin(activity, e.agentId)
+      try {
+        return await next(e)
+      } finally {
+        finish(activity, e.agentId)
+        await noteActivity($, e.agentId)
+      }
+    }).catch(($, e, next) => next(e))
+  } catch { /* no sign of life from the calls: the age of the last step of progress.json stands in */ }
+  try {
+    on('turn.complete', async ($, e, next) => {
+      const r = await next(e)
+      if (e.agentId === undefined && counter.pending.length) void pour($)
+      return r
+    }).catch(($, e, next) => next(e))
+  } catch { /* no end of turn: the batches of every 30 s alone */ }
+}
+
+// ─── Token counter (0.27.0) ───────────────────────────────────────────────────────────────────────────────────────
+// Summed in memory (a reload of the module loses at most the last 30 s), poured through scripts/usage.mjs. A write that
+// fails or that usage.mjs refuses is not tried again: the measures are an estimate, never worth a loop of writes.
+const counter = newCounter()
+let pourTimer: ReturnType<EngineInterface['clock']['after']> | null = null
+let pouring: Promise<void> = Promise.resolve()
+
+async function tally($: EngineInterface, agentId: string | null, model: string, usage: object): Promise<void> {
+  if (!count(counter, { t: await $.clock.now(), agentId, model, usage })) return
+  // One write at most every 30 s: the first request after a write arms the next one
+  pourTimer ??= $.clock.after(WRITE_MS, () => { pourTimer = null; void pour($) })
+}
+
+// One write at a time (the timer and the end of a turn can meet)
+function pour($: EngineInterface): Promise<void> {
+  pouring = pouring.then(() => pourNow($)).catch(() => undefined)
+  return pouring
+}
+
+async function pourNow($: EngineInterface): Promise<void> {
+  if (!counter.pending.length) return
+  const inst = await tokensPlan($)
+  const records = batches(counter, inst?.runs ?? [], await $.clock.now())
+  // Requests of an agent whose run has not started yet: looked at again in 30 s
+  if (counter.pending.length) pourTimer ??= $.clock.after(WRITE_MS, () => { pourTimer = null; void pour($) })
+  if (!inst || !records.length) return
+  const base = await repoRoot($), bin = await findNode($)
+  if (!base || !bin) return
+  const c = usageCommand(bin, $.plugin.root, inst.dir || `plans/${inst.plan}`, records)
+  await $.process.run(c.argv, { cwd: base, stdin: c.stdin, timeoutMs: 60000 }).catch(() => null)
+}
+
+// The plan whose runs the tokens go to: the one followed. A session that draws nothing (no startFollowing, a pilot in the
+// background) reads it here, without notifying anything
+async function tokensPlan($: EngineInterface): Promise<Snapshot | null> {
+  const inst = await read($, snapshot)
+  if (inst) return inst.demo ? null : inst
+  if (started) return null
+  const base = await repoRoot($)
+  const plan = base ? await findPlan($, base) : null
+  const doc = plan ? await readJson($, `${base}/${plan}/progress.json`) : null
+  return doc && FORMATS.includes(formatOf(doc) ?? '') ? normalize(doc, null) : null
+}
+
+// ─── Sign of life (0.27.0) ──────────────────────────────────────────────────────────────────────────────────────────
+// When each agent last did something (turn.start, turn.step, tool.call, hooks above), and which task it works for (the tie of
+// the token counter): the pane shows "active 0:12" or "silent 12 min" at the end of a task line (view-model.mjs signOf). Every
+// WATCH_MS, a look (hooks/silence-model.mjs reconcile): a task whose agents did nothing for QUIET_MS is a silence, notified
+// once (cause no-activity or command-running), and poured into the measures file when it starts and when it ends. A limit
+// of the plan reached ($.session.usage(), asked in a try: absent on an older Claude Code) is the cause when the run waits
+// for it: no alert then.
+// Without these events, or without a tie, the pane falls back on the age of the last step of progress.json (DO7).
+const WATCH_MS = 30000
+const activity = newActivity()
+const openSilences: Record<string, OpenSilence> = {}
+let limit: Limit | null = null
+let watching = false
+
+async function noteActivity($: EngineInterface, agentId: string | undefined): Promise<void> {
+  if (!agentId) return
+  try {
+    touch(activity, agentId, await $.clock.now())
+    armWatch($)
+  } catch { /* no clock, no sign: the fallback stands */ }
+}
+
+// Armed once, by the first sign of an agent or by the pane's start: a pilot in the background has no pane and still watches
+function armWatch($: EngineInterface): void {
+  if (watching) return
+  watching = true
+  $.clock.every(WATCH_MS, () => { void watch($).catch(() => undefined) })
+}
+
+// What the pane draws: the last activity of each task, the limit reached, and the measures (the cost line and the tokens of the
+// summary): plans/<name>/usage.json read like progress.json (unreadable: absent), and what $.session.usage() answered
+async function lifeOf($: EngineInterface, inst: Snapshot): Promise<Life | null> {
+  if (inst.demo) return null
+  const found = taskActivity(activity, counter.ties, inst.run?.start ?? null)
+  return { activity: Object.fromEntries(Object.entries(found).map(([task, a]) => [task, a.at])), limit, measures: await measuresOf($, inst) }
+}
+
+// The session's own measures (context, limits), asked at most every WATCH_MS and only during a run; null where
+// $.session.usage() is absent or answers nothing (an older Claude Code: the cost line then shows what usage.json holds)
+let sessionAt = 0
+let sessionSeen: unknown = null
+async function sessionOf($: EngineInterface, inst: Snapshot): Promise<unknown> {
+  const now = await $.clock.now()
+  if (!runInProgress(inst) || !activeRun(inst, now)) return null
+  if (now - sessionAt >= WATCH_MS) { sessionAt = now; sessionSeen = await usageOf($) }
+  return sessionSeen
+}
+
+async function measuresOf($: EngineInterface, inst: Snapshot): Promise<Life['measures']> {
+  try {
+    const base = await repoRoot($)
+    const usage = base ? await readJson($, `${base}/${inst.dir || `plans/${inst.plan}`}/usage.json`) : null
+    return { usage, session: await sessionOf($, inst) }
+  } catch {
+    return null
+  }
+}
+
+async function usageOf($: EngineInterface): Promise<unknown> {
+  try { return await $.session.usage() } catch { return null }
+}
+
+async function watch($: EngineInterface): Promise<void> {
+  const inst = await tokensPlan($)
+  const now = await $.clock.now()
+  const run = inst ? runInProgress(inst) : null
+  const live = !!inst && !!run && !!activeRun(inst, now)
+  const seen = live ? await usageOf($) : null
+  if (live) { sessionAt = now; sessionSeen = seen }
+  limit = live ? limitOf(seen) : null
+  const tasks = live && inst ? inst.tasks.filter(t => t.step && t.status !== 'merged').map(t => ({ id: t.id, step: t.step })) : []
+  const { records, alerts } = reconcile(openSilences, { run: run?.number ?? 0, tasks, activity: taskActivity(activity, counter.ties, run?.start ?? null), now, limited: !!limit })
+  if (alerts.length) notify($, alerts.map(a => `◌ ${a.task} is silent: no activity for ${a.minutes} min${a.step ? ` (${a.step})` : ''}. /progress shows where.`))
+  if (!inst || !records.length) return
+  // Through the same queue as the tokens: one write at a time
+  pouring = pouring.then(async () => {
+    const base = await repoRoot($), bin = await findNode($)
+    if (!base || !bin) return
+    const c = usageCommand(bin, $.plugin.root, inst.dir || `plans/${inst.plan}`, records)
+    await $.process.run(c.argv, { cwd: base, stdin: c.stdin, timeoutMs: 60000 }).catch(() => null)
+  }).catch(() => undefined)
+  await pouring
 }
 
 // A card: border in its color (except below 60 columns, or without a color), title on the left, counter on the right.
@@ -572,7 +759,7 @@ async function press($: EngineInterface, action: Action): Promise<void> {
       await update($, editing, () => false)
       scrollTo($, 'yourTurn')
       return
-    // 1.0.0: [ more ] and [ less ] on the detail card; [ ✎ Edit text ] opens the card unfolded, so that Cancel leaves it whole
+    // 0.26.0: [ more ] and [ less ] on the detail card; [ ✎ Edit text ] opens the card unfolded, so that Cancel leaves it whole
     case 'more': case 'less': await update($, expandedKey, () => action.op === 'more' ? (action.key ?? null) : null); return
     case 'edit': draft = action.ref?.shown ?? null; await update($, expandedKey, () => action.key ?? null); await update($, editing, () => true); return
     // An issue (0.21.0): an option, all the recommended ones, the text field of Other…, Decide later; a manual action done
@@ -679,19 +866,24 @@ async function closeItem($: EngineInterface, action: Action): Promise<void> {
 }
 
 // [ ✓ All done ] on the folded line: one progress.mjs ack with the whole list, checked whole before any change; the last line
-// says it, with Undo (one progress.mjs reopen with the same list)
+// says it, with Undo (one progress.mjs reopen with the same list). progress.json is read again first: an auto-decision closed
+// elsewhere since the pane was drawn (/orchestre:done) is left out, so that Undo reopens only what this press closed
 async function closeAll($: EngineInterface, action: Action): Promise<void> {
-  const inst = await read($, snapshot), refs = action.refs ?? []
-  if (!inst || !refs.length) return
-  if (inst.demo) return demoToast($, `marks the ${refs.length} auto-decisions done; Undo brings them back`)
-  const items = refs.map(r => ({ kind: r.kind, task: r.task, text: r.text }))
+  const shown = await read($, snapshot), refs = action.refs ?? []
+  if (!shown || !refs.length) return
+  if (shown.demo) return demoToast($, `marks the ${refs.length} auto-decisions done; Undo brings them back`)
+  await refresh($, true).catch(() => undefined)
+  const inst = (await read($, snapshot)) ?? shown
+  const open = inst.plan === shown.plan ? inst.decisions : shown.decisions
+  const items = refs.filter(r => open.some(d => (d.task || null) === (r.task || null) && d.title === r.text)).map(r => ({ kind: r.kind, task: r.task, text: r.text }))
+  if (!items.length) return written($, null, `The ${refs.length} auto-decisions were already closed: nothing to do.`)
   const r = await runProgress($, 'ack', { items })
   if (!r) { $.ui.toast(`${NODE_MISSING} Nothing is closed.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
   if (!r.ok) return refused($, r.out)
   const out = r.out.replace(/^progress: /, '')
   // Every one was already closed elsewhere: nothing to undo
   if (/^0 done/.test(out)) return written($, null, out)
-  const text = `${items.length} auto-decisions done`
+  const text = `${items.length} auto-decision${items.length > 1 ? 's' : ''} done`
   return written($, { plan: inst.plan, op: 'done', items, prev: null, text, texts: [] }, out)
 }
 
@@ -829,7 +1021,7 @@ async function undoLast($: EngineInterface): Promise<void> {
     if (!r) { $.ui.toast(`${NODE_MISSING} Nothing is undone.`, { timeoutMs: IMPORTANT_TOAST_MS }); return }
     if (!r.ok) return refused($, r.out)
     undoStack.pop()
-    return written($, null, `Undone: ${u.items.length} auto-decisions are back in "Your turn".`)
+    return written($, null, `Undone: ${u.items.length} auto-decision${u.items.length > 1 ? 's are' : ' is'} back in "Your turn".`)
   }
   const ref = u.ref
   if (!ref) return

@@ -31,6 +31,12 @@ export const meta = {
 //   worktree, detached, is removed at the end of the run by worktrees.mjs clean. An equivalent mutation (equivalent: true with a
 //   reason, 0.22.1) is logged and not counted; the fix may answer a survivor it judges equivalent by a deviation, which the
 //   evaluator weighs; each later pass is told the mutations the earlier ones tried.
+// Measures (0.27.0, plan v1 V12): the return carries "measures", a list of records of kind "workflow" for scripts/usage.mjs
+//   (measure, value, task, step, unit, note), also written to the log ("measures: …"). Counted, never timed. At each start of a
+//   task: tasks-in-progress, ready-not-launched, not-ready (the other tasks and why: dependency, shared resource, open prerequisite,
+//   wait for a ruling) and, for a task launched in a worktree, worktree (running or canOverlap). At each model choice of a fix:
+//   model-choice-call (model/effort the call returned) and model-choice-ladder (model/effort the ladder gives, with the one chosen
+//   in the note). No decision, prompt or JSON of a step depends on them.
 // rerun: ids of "needs-human" tasks the user restarts, after their decision
 // progress (0.8.0): path of scripts/progress.mjs, sole writer of progress.json and of the PROGRESS.md view (contract orchestre-progress/4
 //   since 0.20.0, which converts a file of orchestre-progress/3, orchestre-suivi/2 or /1).
@@ -471,6 +477,12 @@ If step 1 fails, run step 2 anyway, skip steps 3 and 4 and say why in detail. If
 
 // Run state
 let stop = null
+// Measures of the run (0.27.0, plan v1 V12): counted, never timed (the workflow has no clock), returned in "measures" and written
+// to the log, outside the JSON of the steps that progress.mjs writes. Each entry is a record of kind "workflow" of
+// scripts/usage.mjs, ready to pour; the pilot adds the run number (see /orchestre:run). They change no decision.
+const measures = []
+const measure = (m, extra = {}) => { measures.push({ kind: 'workflow', measure: m, value: null, ...extra }); return measures[measures.length - 1] }
+const withEffort = (model, effort) => `${short(String(model), 30)}/${short(String(effort), 30)}`
 const issues = [], added = [], results = [], autoDecisions = [], deferred = [], discardedRun = [], rulingsApplied = []
 // Circuit breaker (0.19.0): agents not answering. On a real run (0.18.1), an expired login brought every agent back without an
 // answer, and each close turned that into issues ("Replanning without an answer", "Progress not committed"), for hours.
@@ -591,7 +603,8 @@ async function finish(v) {
       if (g.worktrees) worktrees = g.worktrees
     }
   }
-  return PROGRESS ? { ...v, progress_failures: progressFailures, ...(worktrees ? { worktrees } : {}) } : v
+  // measures (0.27.0): after the clerk, which never gets them: they are no part of what progress.mjs writes
+  return PROGRESS ? { ...v, measures, progress_failures: progressFailures, ...(worktrees ? { worktrees } : {}) } : { ...v, measures }
 }
 // Run start refused by the script (lock, unreadable PROGRESS.md or progress.json…): every following write would fail, nothing starts
 const notOpened = x => {
@@ -869,10 +882,10 @@ async function closeTask(t, status, attempts, r, gaps = [], trace = {}) {
 // one (absent, unknown, max), or without a call, the task's effort. The task's effort counts as high when the task has none
 async function chooseModel(t, rejection, models, efforts, previous) {
   const before = models[models.length - 1], floor = taskEffort(t), ladder = atLeast(ESC[Math.min(rejection.attempt - 1, ESC.length - 1)], t.model)
-  let model = ladder, effort = floor, reason = `no model in the plan: escalation ladder, fix ${rejection.attempt}`
+  let model = ladder, effort = floor, reason = `no model in the plan: escalation ladder, fix ${rejection.attempt}`, answered
   if (t.model === 'opus' || t.model === 'fable') { model = t.model; reason = `task on ${t.model}: the fix keeps the task's model, without a model choice` }
   else if (t.model) {
-    const c = await ask(pChoice(t, rejection, { model: before, effort: efforts[efforts.length - 1] }, previous.map((x, i) => ({ attempt: x.attempt, model: models[i], effort: efforts[i], by: x.by, gaps: shorts(x.gaps) }))), { label: `${t.id} · model choice ${rejection.attempt}`, agentType: AG('replanner'), model: 'opus', effort: 'low', schema: CHOICE_S })
+    const c = answered = await ask(pChoice(t, rejection, { model: before, effort: efforts[efforts.length - 1] }, previous.map((x, i) => ({ attempt: x.attempt, model: models[i], effort: efforts[i], by: x.by, gaps: shorts(x.gaps) }))), { label: `${t.id} · model choice ${rejection.attempt}`, agentType: AG('replanner'), model: 'opus', effort: 'low', schema: CHOICE_S })
     if (c && CHOICE_MODELS.includes(c.model)) {
       model = atLeast(c.model, t.model)
       reason = short(c.reason || 'no reason', 200) + (model !== c.model ? `; raised to the task's model (${t.model})` : '')
@@ -885,6 +898,12 @@ async function chooseModel(t, rejection, models, efforts, previous) {
       if (effort !== c.effort) log(`${t.id}: effort ${c.effort} of the model choice raised to the task's effort (${floor})`)
     } else if (c) log(`${t.id}: ${c.effort == null ? 'model choice without an effort' : `invalid effort in the model choice (${short(String(c.effort), 30)})`}: the fix keeps the task's effort (${floor})`)
   }
+  // Measures (0.27.0): what the call returned (null: a call without an answer; no entry: no call) and what the ladder would have given
+  const step = `fix ${rejection.attempt}`, byLadder = withEffort(ladder, floor)
+  const called = answered === undefined ? null : answered ? withEffort(answered.model, answered.effort ?? 'none') : null
+  if (answered !== undefined) measure('model-choice-call', { task: t.id, step, value: called, note: answered ? null : 'call without an answer' })
+  measure('model-choice-ladder', { task: t.id, step, value: byLadder, note: `chosen ${withEffort(model, effort)}` })
+  log(`measures: ${t.id} model choice, fix ${rejection.attempt}: call ${answered === undefined ? 'none' : called ?? 'without an answer'}, ladder ${byLadder}, chosen ${withEffort(model, effort)}`)
   return { model, effort, reason, ...(model !== before ? { change: { from: before, to: model, reason } } : {}) }
 }
 
@@ -1192,27 +1211,47 @@ const startStopWaits = () => {
     stopJobs.set(task, waitForStop(task, mine.map(x => x.id)).finally(() => stopJobs.delete(task)))
   }
 }
+// Measures (0.27.0): at each start of a task, taken once the pass of the scheduling loop that launched it has launched every
+// task it can, so that the tasks of one pass see each other: the tasks in progress (all those running, the ones of this pass
+// included), the ready tasks the pass left waiting for a free slot, and the reason each other task waits: a ruling, a
+// dependency, a shared resource (or the checkout), an open prerequisite. For a task launched in a worktree, the reason it is,
+// read when it was launched: another task running, or one that can overlap
+const notReady = u => waitJobs.has(u.id) || heldBy.has(u.id) ? 'wait for a ruling' : !depsDone(u) ? 'dependency' : (u.resources || []).some(r => locks.has(r)) || locks.has('checkout') ? 'shared resource' : null
+function measureStart(t, worktree) {
+  const others = [...pending.values()].map(u => [u.id, notReady(u)]), blocked = [...others.filter(([, why]) => why), ...waitingOnPrerequisites.map(a => [a.id, 'open prerequisite'])]
+  const ready = others.filter(([, why]) => !why).length
+  measure('tasks-in-progress', { task: t.id, value: running.size, unit: 'tasks' })
+  measure('ready-not-launched', { task: t.id, value: ready, unit: 'tasks' })
+  measure('not-ready', { task: t.id, value: blocked.length ? blocked.map(([id, why]) => `${id} (${why})`).join(', ') : null })
+  if (worktree) measure('worktree', { task: t.id, value: worktree })
+  log(`measures: ${t.id} starts, ${running.size} in progress, ${ready} ready not launched${blocked.length ? `, not ready: ${blocked.map(([id, why]) => `${id} (${why})`).join(', ')}` : ''}${worktree ? `, worktree: ${worktree}` : ''}`)
+}
 while (pending.size || running.size || applying || stopJobs.size || ((applyWanted || stopWaits.length) && !stop && !breaker)) {
   if (!stop && !breaker) {
     if (applyWanted && !applying && !locks.has('checkout')) startApply()
     if (stopWaits.length) { if (!running.size && !applying) startStopWaits() }
-    else for (const t of [...pending.values()]) {
-      if (waitJobs.has(t.id) || !depsDone(t)) continue
-      if (heldBy.has(t.id)) { if (!applying) startWait(t); continue }
-      if (running.size >= PAR || !ready(t)) continue
-      const others = [...pending.values(), ...[...running.keys()].map(id => T.get(id))].filter(o => o.id !== t.id)
-      // Worktree only if another task can run at the same time: never with a parallelism of 1
-      const isolated = PAR > 1 && (running.size > 0 || others.some(o => canOverlap(o, t)))
-      const taken = [...(t.resources || []), ...(isolated ? [] : ['checkout'])]
-      taken.forEach(x => locks.add(x))
-      pending.delete(t.id)
-      running.set(t.id, runTask(t, isolated).then(res => {
-        if (res.interrupted) interrupted.push(t.id)
-        else results.push(res)
-        if (res.status === 'merged') done.add(t.id)
-        taken.forEach(x => locks.delete(x))
-        running.delete(t.id)
-      }))
+    else {
+      const launched = []
+      for (const t of [...pending.values()]) {
+        if (waitJobs.has(t.id) || !depsDone(t)) continue
+        if (heldBy.has(t.id)) { if (!applying) startWait(t); continue }
+        if (running.size >= PAR || !ready(t)) continue
+        const others = [...pending.values(), ...[...running.keys()].map(id => T.get(id))].filter(o => o.id !== t.id)
+        // Worktree only if another task can run at the same time: never with a parallelism of 1
+        const isolated = PAR > 1 && (running.size > 0 || others.some(o => canOverlap(o, t)))
+        const taken = [...(t.resources || []), ...(isolated ? [] : ['checkout'])]
+        taken.forEach(x => locks.add(x))
+        pending.delete(t.id)
+        launched.push([t, isolated ? (running.size > 0 ? 'running' : 'canOverlap') : null])
+        running.set(t.id, runTask(t, isolated).then(res => {
+          if (res.interrupted) interrupted.push(t.id)
+          else results.push(res)
+          if (res.status === 'merged') done.add(t.id)
+          taken.forEach(x => locks.delete(x))
+          running.delete(t.id)
+        }))
+      }
+      for (const [t, worktree] of launched) measureStart(t, worktree)
     }
   }
   const live = [...running.values(), ...waitJobs.values(), ...stopJobs.values(), ...(applying ? [applying] : [])]

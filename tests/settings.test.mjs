@@ -15,7 +15,7 @@ const PLUGIN = join(REPO, 'plugins', 'orchestre')
 const SCRIPT = join(PLUGIN, 'scripts', 'settings.mjs')
 const TEMPLATE = JSON.parse(readFileSync(join(PLUGIN, 'skills', 'install', 'settings.local.template.json'), 'utf8'))
 const MANIFEST = JSON.parse(readFileSync(join(PLUGIN, '.claude-plugin', 'plugin.json'), 'utf8'))
-const SCRIPTS = ['plan-lint.mjs', 'progress.mjs', 'worktrees.mjs']
+const SCRIPTS = ['plan-lint.mjs', 'progress.mjs', 'worktrees.mjs', 'usage.mjs']
 // The rule as the workflow launches the script: its path between double quotes when it holds a space (run-phase.js)
 const RULE = (root, s) => (/\s/.test(root) ? `Bash(node "${root}/scripts/${s}" *)` : `Bash(node ${root}/scripts/${s} *)`)
 const OWN = SCRIPTS.map(s => RULE(PLUGIN, s))

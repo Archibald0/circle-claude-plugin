@@ -9,6 +9,8 @@ import { tmpdir } from 'node:os'
 import { execFileSync, spawnSync } from 'node:child_process'
 import * as M from '../plugins/orchestre/hooks/view-model.mjs'
 import * as D from '../plugins/orchestre/hooks/demo.mjs'
+import * as U from '../plugins/orchestre/hooks/usage-model.mjs'
+import * as S from '../plugins/orchestre/hooks/silence-model.mjs'
 import { INHERITED, convertV3 } from '../plugins/orchestre/scripts/progress.mjs'
 
 const PROGRESS = resolve('plugins/orchestre/scripts/progress.mjs')
@@ -23,7 +25,7 @@ const progress = (cmd, E) => {
 const rawFile = () => JSON.parse(readFileSync(join(d, 'progress.json'), 'utf8'))
 const readFile = () => M.normalize(rawFile())
 const text = lines => lines.map(M.plainText).join('\n')
-// 1.0.0: the counters of the "Your turn" card are the line under its title (`meta` stays empty); a long list takes two lines
+// 0.26.0: the counters of the "Your turn" card are the line under its title (`meta` stays empty); a long list takes two lines
 const counters = card => { if (!card) return ''; const i = card.lines.findIndex(l => l.some(m => m.x) || /^ {2}── later/.test(M.plainText(l))); return card.lines.slice(0, i < 0 ? undefined : i).map(l => M.plainText(l).trim()).join(' | ') }
 const EMPTY_SUMMARY = { open_issues: [], tasks: [], not_started: [], deferred: [], added_tasks: [], rulings_applied: [], auto_decisions: [], discarded_amendments: [], waiting: [], waiting_on_prerequisites: [] }
 const SECRET = { task: 'T02', title: 'Missing secret', context: '', human: true, options: [] }
@@ -299,7 +301,13 @@ try {
     assert.match(M.plainText(M.banner(H, tE, 140)), /^✓ demo {2}●● {2}\S+ {2}4\/4 /)
     assert.ok(M.changes(G2, H).includes('Run 2 (phases 1 to 2): finished'), M.changes(G2, H).join(' | '))
     assert.ok(M.changes(B, C).includes('Run 1 (phase 1): awaiting-ruling'), 'a run of one phase keeps "phase 1"')
-    assert.notEqual(M.phasesOf(H, tE)[1].duration, null, 'phase 2 has a duration, though run.phase is 1')
+    // Each phase has its duration, phase 2 too though run.phase is 1. Fixed run and task times: the runs the real progress.mjs
+    // writes can last under a second, and progress.json keeps the second, so their measured durations can be 0 (V04)
+    const t0 = H.runs[0].start, min = 60000, span = { T01: [1, 5], T02: [21, 25], T03: [22, 30], T04: [31, 38] }
+    const runs = [{ ...H.runs[0], start: t0, end: t0 + 10 * min }, { ...H.runs[1], start: t0 + 20 * min, end: t0 + 40 * min }]
+    const fixed = { ...H, runs, run: runs[1], tasks: H.tasks.map(t => ({ ...t, start: t0 + span[t.id][0] * min, end: t0 + span[t.id][1] * min })) }
+    assert.deepEqual([H.runs.length, H.runs[1].phase], [2, 1], 'run 2 went through phases 1 and 2 from phase 1')
+    assert.deepEqual(M.phasesOf(fixed, tE).map(p => p.duration), [8 * min, 16 * min], 'phase 1: 4 min in each run; phase 2: from the start of T03 to the end of T04 in run 2')
     // Plan finished: what comes next is the PR draft; the status line stays as long as there are reviews
     const next = M.runCard(H, tE, 100, false).lines.flat().find(m => m.x)
     assert.deepEqual([next.x.hotkey, next.x.prompt], [null, M.prText(H, tE)])
@@ -680,7 +688,9 @@ try {
       assert.equal(whatLines.every(l => l.every(m => m.b)), whatLines.length <= 2, `${columns} columns: in bold on two lines at most, ${whatLines.length} here`)
       assert.ok(!d.lines.some(l => /^ {2}› /.test(M.plainText(l))), 'no prompt line: it would repeat the text (0.17.0)')
       assert.ok(d.lines.length > 3)
-      const act = d.lines.flat().filter(m => m.x)
+      // [ less ] when the compact card would cut its when and where line (0.26.0): at 80 columns, not at 120
+      const act = d.lines.flat().filter(m => m.x && m.x.op !== 'less')
+      assert.equal(d.lines.flat().some(m => m.x?.op === 'less'), columns === 80)
       assert.deepEqual(act.map(m => [m.t, m.x.hotkey, m.x.op ?? null, m.x.bracket, m.x.key]), [
         ['[ Review with Claude ]', null, null, true, k], ['[ ✓ Done ]', null, 'done', true, k], ['[ → Ticket ]', null, 'ticket', true, k], ['[ ✎ Edit text ]', null, 'edit', true, k],
       ])
@@ -705,7 +715,8 @@ try {
     const tenth = M.yourTurnItems(many, tA).items[10]
     assert.equal(M.plainText(M.detailCard(many, tA, 100, tenth.key).title), '▸ Detail · T01 · review')
     assert.equal(M.plainText(M.detailCard(many, tA, 100, tenth.key, { page: 1 }).title), '▸ Detail · 2 · T01 · review')
-    assert.equal(M.detailCard(many, tA, 100, tenth.key).lines.flat().find(m => m.x).t, '[ Review with Claude ]')
+    // The first button after [ more ], which the compact card gives when its when and where line is cut (0.26.0)
+    assert.equal(M.detailCard(many, tA, 100, tenth.key).lines.flat().find(m => m.x && m.x.op !== 'more').t, '[ Review with Claude ]')
     // The same review twice: two keys
     const twice = { ...B, reviews: [B.reviews[0], B.reviews[0]] }
     assert.deepEqual(M.yourTurnItems(twice, tA).items.filter(it => it.group === 'review').map(it => it.key.replace(/^review\|.*?(#\d)?$/, '$1')), ['', '#2'])
@@ -768,7 +779,7 @@ try {
     const raw = rawFile()
     assert.deepEqual(M.normalize({ ...raw, prerequisites: [{ ...H1, status: 'open' }, { ...H1, id: 'H2', status: 'done' }] }).prerequisites, [{ id: 'H1', type: 'manual', text: H1.text, evidence: H1.evidence, how: H1.how, blocks: ['T04'] }])
   })
-  testCase('detail card (1.0.0): compact until [ more ]; the text bounded to 3 lines by the view model; the help note until a button is used', () => {
+  testCase('detail card (0.26.0): compact until [ more ]; the text bounded to 3 lines by the view model; the help note until a button is used', () => {
     // The text of the mockup (HW02): 7 lines at 58 columns, so "… 4 more lines …" are hidden by the compact card
     const title = 'Hotel sites served only over plain http cannot be read, and one such site could fail a whole run'
     const description = 'Keep the https-only reading as a documented limit, report the hotels that were skipped at the end of each run with one line each, and let the next run try them again over https before it counts them as lost, so that no hotel stays out'
@@ -806,19 +817,53 @@ try {
     const seen = at({ helpSeen: true }).lines.map(M.plainText)
     assert.ok(!seen.join(' ').includes('First button'), seen.join('\n'))
     assert.equal(seen.length, rows.length - 2)
-    // A text that holds in 3 lines and has nothing under it: no [ more ]
+    // A text that holds in 3 lines and has nothing under it, in a card wide enough for its when and where line: no [ more ]
     const S = { ...B, reviews: [], decisions: [{ task: 'T01', title: 'Retry threshold', option: 'A', description: '' }] }
-    const short = M.detailCard(S, tA, 58, M.yourTurnItems(S, tA).items.find(it => it.kind === 'auto-decision').key)
+    const short = M.detailCard(S, tA, 100, M.yourTurnItems(S, tA).items.find(it => it.kind === 'auto-decision').key)
     assert.ok(!short.lines.flat().some(m => m.x && (m.x.op === 'more' || m.x.op === 'less')))
     // A prerequisite keeps its steps under [ more ]
     const H1 = { id: 'H1', type: 'manual', text: 'API token', evidence: '`grep TOKEN .env`', how: ['Ask for a token.', 'Put it in .env.'], blocks: ['T04'] }
     const P = { ...B, prerequisites: [H1] }
     const pk = M.yourTurnItems(P, tA).items.find(x => x.task === 'H1').key
-    const pc = M.detailCard(P, tA, 58, pk).lines.map(M.plainText)
-    assert.ok(!pc.some(l => /Ask for a token|check /.test(l)), pc.join('\n'))
-    assert.ok(pc.some(l => l.includes('[ more ]')))
+    // At 120 columns its when and where line holds whole: what is under the text calls for [ more ]
+    for (const w of [58, 120]) {
+      const pc = M.detailCard(P, tA, w, pk).lines.map(M.plainText)
+      assert.ok(!pc.some(l => /Ask for a token|check /.test(l)), pc.join('\n'))
+      assert.ok(pc.some(l => l.includes('[ more ]')), `${w}`)
+    }
     const po = M.detailCard(P, tA, 58, pk, { expanded: true }).lines.map(M.plainText)
     assert.ok(po.some(l => /^ {2}1\. Ask for a token\.$/.test(l)) && po.some(l => /^ {2}check /.test(l)), po.join('\n'))
+  })
+
+  testCase('detail card (0.26.0): in a narrow pane only a review or an auto-decision shortens its first button; a when and where line cut calls for [ more ]', () => {
+    const H1 = { id: 'H1', type: 'manual', text: 'API token', evidence: '', how: [], blocks: ['T04'] }, E1 = { id: 'E1', type: 'environment', text: 'Docker up', evidence: '', how: [], blocks: ['T02'] }
+    const X = { ...B, reviews: [{ task: 'T01', phase: 1, text: 'README: reread', at: null }], decisions: [{ task: 'T01', title: 'Retry threshold', option: 'A', description: '' }], prerequisites: [H1, E1] }
+    const items = M.yourTurnItems(X, tA).items, keyOf = pred => items.find(pred).key
+    const firstButton = card => card.lines.flat().find(m => m.x && m.x.op !== 'more')
+    // F2 (V07R): at 44 columns the buttons take two lines; a manual action and an environment keep their label
+    for (const id of ['H1', 'E1']) {
+      const card = M.detailCard(X, tA, 44, keyOf(x => x.task === id))
+      assert.equal(firstButton(card).t, '[ Settle the prerequisites ]', id)
+      assert.equal(card.lines.filter(l => l.some(m => m.x && m.x.op !== 'more')).length, 2, `${id}: its buttons over two lines`)
+      for (const l of card.lines) assert.ok(M.width(l) <= 40, `${id}: ${M.plainText(l)}`)
+    }
+    // A review and an auto-decision still shorten theirs, so that their four buttons hold on fewer lines
+    assert.equal(firstButton(M.detailCard(X, tA, 44, keyOf(x => x.group === 'review'))).t, '[ Review ]')
+    assert.equal(firstButton(M.detailCard(X, tA, 44, keyOf(x => x.group === 'decision'))).t, '[ Go over ]')
+    // F3 (V07R): at 58 columns, the when and where line of a review is cut: [ more ] is offered, and shows it whole
+    const rk = keyOf(x => x.group === 'review'), review = items.find(x => x.key === rk)
+    const WHERE = 'This session once no run is going (the agents work in the main checkout), or the PR on GitHub'
+    assert.equal(review.where, WHERE)
+    const compact = M.detailCard(X, tA, 58, rk), rows = compact.lines.map(M.plainText)
+    assert.match(rows[0], /^After phase 1 · This session .*…$/, 'cut to the width of the card')
+    assert.ok(!rows.join(' ').includes('or the PR on GitHub'))
+    assert.equal(compact.lines.flat().filter(m => m.x?.op === 'more').length, 1, rows.join('\n'))
+    const open = M.detailCard(X, tA, 58, rk, { expanded: true }), openRows = open.lines.map(M.plainText)
+    const band = label => { const i = openRows.findIndex(l => l.startsWith(label.padEnd(9))); const out = [openRows[i].slice(9)]; for (let j = i + 1; openRows[j]?.startsWith(' '.repeat(9)); j++) out.push(openRows[j].slice(9)); return out.join(' ') }
+    assert.equal(band('when'), 'After phase 1'); assert.equal(band('where'), WHERE, openRows.join('\n'))
+    assert.equal(open.lines.flat().filter(m => m.x?.op === 'less').length, 1)
+    // Wide enough for the line, and nothing else hidden: no [ more ]
+    assert.equal(M.detailCard(X, tA, 120, rk).lines.flat().filter(m => m.x?.op === 'more').length, 0)
   })
 
   testCase('your turn by moment (0.19.0): label and rank, sorted, "later" line, counters, badge and banner, what waits behind, reviews in double', () => {
@@ -954,7 +999,7 @@ try {
     assert.match(during[0], /^ {2}1 to settle/); assert.match(during[1], /^ {2}── later ─+$/); assert.match(during[2], /^⚑ T02 · .* at run stop$/)
   })
 
-  testCase('your turn (1.0.0): the title alone on its line and the counters under it, never cut, at the width of a side pane', () => {
+  testCase('your turn (0.26.0): the title alone on its line and the counters under it, never cut, at the width of a side pane', () => {
     // 17 items: 3 to settle (prerequisites of phase 2), 2 reviews, 12 auto-decisions, nothing for now
     const tk = (id, phase, status = 'todo') => ({ ...C.tasks[0], id, phase, status, step: null })
     const seventeen = {
@@ -978,7 +1023,7 @@ try {
     assert.match(M.stateText(seventeen, tA), /\n✓ Nothing waits for you now\n {2}3 to settle · 2 reviews · 12 auto-decisions\n/)
   })
 
-  testCase('your turn (1.0.0, D1): an auto-decision whose next phase has started is `overdue`, under "later", at the head of the group, and counts for nothing now', () => {
+  testCase('your turn (0.26.0, D1): an auto-decision whose next phase has started is `overdue`, under "later", at the head of the group, and counts for nothing now', () => {
     const tk = (id, phase, status = 'todo', step = null) => ({ ...C.tasks[0], id, phase, status, step })
     const decision = task => ({ task, title: `Cap of ${task}`, option: 'A', description: '' })
     const moment = I => M.yourTurnItems(I, tA).items.filter(x => x.group === 'decision').map(x => [x.task, x.moment, x.rank])
@@ -996,6 +1041,8 @@ try {
       ['a task of phase 2 running', { ...phase1, tasks: phase1.tasks.map(t => (t.id === 'T03' ? { ...t, step: 'worker' } : t)) }],
       ['a task of phase 3 that left todo, phase 2 untouched', { ...phase1, tasks: phase1.tasks.map(t => (t.id === 'T05' ? { ...t, status: 'failed' } : t)) }],
       ['a run of phase 2', { ...phase1, runs: [...phase1.runs, { ...C.runs[0], number: 2, phase: 2 }] }],
+      // A run of a later phase starts the phases before it, as `r.phase >= k` says
+      ['a run of phase 3 only, phase 2 untouched', { ...phase1, runs: [...phase1.runs, { ...C.runs[0], number: 2, phase: 3 }] }],
     ]) assert.deepEqual(moment(I), [['T01', 'overdue', 0.1]], what)
     // What does not: a task of phase 2 cancelled, or still `added`; a run of phase 1
     assert.deepEqual(moment({ ...phase1, tasks: phase1.tasks.map(t => (t.id === 'T03' ? { ...t, status: 'cancelled' } : t.id === 'T04' ? { ...t, status: 'added' } : t)) }), [['T01', 'before phase 2', 1.5]])
@@ -1032,7 +1079,7 @@ try {
     assert.equal(M.yourTurnItems(without, tA).items.length, 0)
   })
 
-  testCase('your turn (1.0.0, Q4): from two open auto-decisions, one folded line with three buttons; the pages and the keys bear on the lines shown, folded or not', () => {
+  testCase('your turn (0.26.0, Q4): from two open auto-decisions, one folded line with three buttons; the pages and the keys bear on the lines shown, folded or not', () => {
     const tk = (id, phase, status = 'todo') => ({ ...C.tasks[0], id, phase, status, step: null })
     const decision = (task, i) => ({ task, title: `Decision ${i}`, option: 'A', description: '' })
     // 3 prerequisites and 2 reviews; 12 auto-decisions: 2 of phase 1, overdue since phase 2 has started, 10 of phase 2, before phase 3
@@ -1073,6 +1120,16 @@ try {
     assert.ok(rowsOf(narrow).some(l => /^⇒ 12 auto-decisions +2 overdue · 10 before phase 3$/.test(l)), 'the text drops "to go over" before it is cut')
     const widths = rowsOf(narrow).filter(l => /^[⇒⚑◇] /.test(l)).map(l => [...l].length)
     assert.equal(new Set(widths).size, 1, `the right edges are aligned: ${widths}`)
+    // F5 (V07R): narrower than a side pane, the label gets shorter (the moments become "later", then the whole count is "N
+    // later"), so that no line of the folded auto-decisions is wider than its card
+    for (const [w, label] of [[50, '2 overdue · 10 later'], [44, '12 later']]) {
+      const c = M.yourTurnCard(plan, tA, w), at = c.lines.findIndex(l => /^⇒ 12 auto-decisions/.test(M.plainText(l)))
+      assert.ok(at > 0, `${w}`)
+      for (const l of c.lines.slice(at)) assert.ok(M.width(l) <= w - 4, `${w}: ${M.width(l)} "${M.plainText(l)}"`)
+      assert.ok(M.plainText(c.lines[at]).endsWith(`  ${label}`), `${w}: ${M.plainText(c.lines[at])}`)
+      const ends = c.lines.filter(l => /^[⇒⚑◇] /.test(M.plainText(l))).map(M.width)
+      assert.equal(new Set(ends).size, 1, `${w}: the right edges are aligned: ${ends}`)
+    }
     // Q4: a single open auto-decision keeps its own line; the fold starts at two
     const one = M.yourTurnCard({ ...plan, decisions: [plan.decisions[0]] }, tA, 100), oneRows = rowsOf(one)
     assert.ok(oneRows.some(l => /^⇒ T01 · Decision 0: A +overdue$/.test(l))); assert.ok(!oneRows.some(l => /to go over/.test(l)))
@@ -1101,6 +1158,27 @@ try {
     assert.equal(text(M.pane(plan, tA, 100, { unfolded: true }).cards.find(c => c.id === 'yourTurn').lines).includes('to go over'), false)
     // `/progress text` says the same
     assert.match(M.stateText(plan, tA), /\n⇒ 12 auto-decisions to go over +2 overdue · 10 before phase 3\n {5}\[ Go over with Claude \]/)
+  })
+
+  testCase('your turn (0.26.0, Q4): the folded line goes after the last row, on the next page when the rows fill theirs, with the key of its place on that page', () => {
+    const tk = (id, phase, status = 'todo') => ({ ...C.tasks[0], id, phase, status, step: null })
+    const decisions = [0, 1].map(i => ({ task: 'T03', title: `Decision ${i}`, option: 'A', description: '' }))
+    const plan = n => ({ ...C, issues: [], prerequisites: [], runs: C.runs.slice(0, 1), tasks: [tk('T01', 1, 'merged'), tk('T02', 1, 'merged'), tk('T03', 2), tk('T05', 3)], decisions, reviews: Array.from({ length: n }, (_, i) => ({ task: 'T01', phase: 1, text: `review ${i}`, at: null })) })
+    const foldOf = card => card.lines.find(l => /^⇒ 2 auto-decisions/.test(M.plainText(l)))
+    const keys = card => card.lines.flat().filter(m => m.x?.hotkey).map(m => m.x.hotkey)
+    // 9 rows fill page 1: the folded line opens page 2 alone, under the key 1
+    const p1 = M.yourTurnCard(plan(9), tA, 100), p2 = M.yourTurnCard(plan(9), tA, 100, null, { page: 1 })
+    assert.equal(foldOf(p1), undefined, 'not on page 1'); assert.deepEqual(keys(p1), ['1', '2', '3', '4', '5', '6', '7', '8', '9'])
+    assert.match(text(p1.lines), /^ {2}page 1\/2 {2}\[ Next 1 › \]$/m)
+    assert.deepEqual(keys(p2), ['1']); assert.equal(foldOf(p2).find(m => m.x).x.hotkey, '1'); assert.equal(foldOf(p2).find(m => m.x).x.op, 'unfold')
+    assert.ok(p2.lines.flat().some(m => m.x?.op === 'doneAll'), 'its buttons go with it')
+    // 10 rows: page 2 has the tenth row (1), then the folded line (2)
+    const q2 = M.yourTurnCard(plan(10), tA, 100, null, { page: 1 })
+    assert.equal(foldOf(M.yourTurnCard(plan(10), tA, 100)), undefined)
+    assert.deepEqual(keys(q2), ['1', '2']); assert.equal(foldOf(q2).find(m => m.x).x.hotkey, '2')
+    // 8 rows: on page 1, after them, under the key 9
+    const r1 = M.yourTurnCard(plan(8), tA, 100)
+    assert.equal(foldOf(r1).find(m => m.x).x.hotkey, '9'); assert.ok(!text(r1.lines).includes('page 1/'))
   })
 
   testCase('demo (0.19.0): the frame where run 1 stops has an item for now and items for later', () => {
@@ -1789,7 +1867,7 @@ try {
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
 
-  testCase('log (1.0.0): neighboring pilot entries that differ only by the task id are one line, ids first; l gives them all', () => {
+  testCase('log (0.26.0): neighboring pilot entries that differ only by the task id are one line, ids first; l gives them all', () => {
     const ids = ['SC01', 'SC05', 'SC08', 'SC09', 'SC11', 'SC11']
     const log = ids.map((id, i) => ({ at: tA - 1000 * (6 - i), kind: 'pilot', task: id, text: `auto-decision of ${id} done by the pilot: The sites` }))
     const G = { ...H, log: [{ at: tA - 9000, kind: 'status', task: 'SC12', text: 'SC12: merged' }, ...log] }
@@ -1805,7 +1883,49 @@ try {
     assert.equal(text(M.logCard(D, tA, 100, false).lines).split('\n').length, 3)
   })
 
-  testCase('run card (1.0.0): a finished plan shows a summary, rejections by nature, then the PR draft and Close the plan', () => {
+  testCase('log (0.26.0): [ ✓ All done ] on several auto-decisions gives one line, written by the real progress.mjs; no stray colon; T1 and T10 do not split a group', () => {
+    const root = mkdtempSync(join(tmpdir(), 'mod-log-')), g = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    try {
+      g('init', '-q', '-b', 'main'); g('config', 'user.email', 't@t'); g('config', 'user.name', 't'); g('config', 'commit.gpgsign', 'false')
+      const w = join(root, 'plans', 'demo')
+      mkdirSync(join(w, 'tasks'), { recursive: true })
+      for (const [id, ph] of [['T1', 1], ['T10', 1], ['T2', 1], ['T3', 2], ['T4', 2]]) writeFileSync(join(w, 'tasks', `${id}-x.md`), task(id, ph))
+      writeFileSync(join(w, 'HANDOFF.md'), '# HANDOFF — demo\n')
+      writeFileSync(join(w, 'orchestre.config.json'), JSON.stringify({ integration_branch: 'plan/demo' }))
+      g('add', '.'); g('commit', '-qm', 'init'); g('switch', '-qc', 'plan/demo')
+      const run = (cmd, E) => { const r = spawnSync(process.execPath, [PROGRESS, cmd, 'plans/demo', '--json', JSON.stringify(E)], { cwd: root, encoding: 'utf8' }); assert.equal(r.status, 0, `${cmd}: ${r.stderr}`); return r.stdout }
+      const raw = () => JSON.parse(readFileSync(join(w, 'progress.json'), 'utf8'))
+      const decision = title => ({ title, option: 'A', description: 'x' })
+      run('run-start', { phase: 1, mode: 'auto', parallelism: 2, max_fixes: 2, max_auto_decisions: 3 })
+      run('close', { task: 'T1', status: 'merged', attempts: 1, branch: 'task/T1', auto_decisions: [decision('Cache key'), decision('Retry cap')] })
+      run('close', { task: 'T10', status: 'merged', attempts: 1, branch: 'task/T10', auto_decisions: [decision('Timeout')] })
+      run('close', { task: 'T2', status: 'merged', attempts: 1, branch: 'task/T2', auto_decisions: [decision('Batch size')] })
+      // What [ ✓ All done ] sends: one ack with the whole list
+      const items = raw().auto_decisions.map(d => ({ kind: 'decision', task: d.task, text: d.title }))
+      assert.equal(items.length, 4)
+      run('ack', { items })
+      // Two tasks cancelled for the same reason, which names T30: T3 is not the start of T30
+      run('pilot', { task: 'T3', status: 'cancelled', reason: 'covered by T30' })
+      run('pilot', { task: 'T4', status: 'cancelled', reason: 'covered by T30' })
+      const file = raw(), I = M.normalize(file), at = Date.parse(file.updated) + 1000
+      // The format of progress.json is unchanged: one entry per item closed, each with its own title
+      assert.equal(file.format, 'orchestre-progress/4')
+      const acks = file.log.filter(j => j.kind === 'pilot' && / done by the pilot: /.test(j.text))
+      assert.deepEqual(acks.map(j => Object.keys(j).sort().join()), Array(4).fill('at,kind,task,text'))
+      assert.deepEqual(acks.map(j => j.text), ['auto-decision of T1 done by the pilot: Cache key', 'auto-decision of T1 done by the pilot: Retry cap', 'auto-decision of T10 done by the pilot: Timeout', 'auto-decision of T2 done by the pilot: Batch size'])
+      const short = M.logCard(I, at, 100, false).lines.map(M.plainText)
+      assert.equal(short.filter(l => /done by the pilot/.test(l)).length, 1, short.join('\n'))
+      assert.match(short.join('\n'), /T1 ×2 T10 T2 · 4× auto-decision done by the pilot$/m)
+      assert.match(short.join('\n'), /T3 T4 · 2× cancelled by the pilot — covered by T30$/m)
+      assert.ok(!short.some(l => /× :/.test(l)), short.join('\n'))
+      // l gives every entry
+      assert.equal(M.logCard(I, at, 100, true).lines.map(M.plainText).filter(l => /done by the pilot: /.test(l)).length, 4)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  testCase('run card (0.26.0): a finished plan shows a summary, rejections by nature, then the PR draft and Close the plan', () => {
     const rej = (attempt, ...gaps) => ({ attempt, by: 'evaluation', gaps })
     const tasks = H.tasks.map((t, i) => (i === 0 ? { ...t, attempts: 3, rejections: [rej(1, '[code] a', '[text] b'), rej(2, '[test] c', '[text] d', '[other] e')] } : i === 1 ? { ...t, attempts: 2, rejections: [rej(1, '[report] f')] } : t))
     // Fixed run times, before those of H: the runs the real progress.mjs writes can last under a second on a fast
@@ -1830,13 +1950,428 @@ try {
     assert.match(M.plainText(M.runCard({ ...H, tasks: tasks.map((t, i) => (i === 0 ? { ...t, status: 'todo' } : t)) }, tE, 100, false).title), /^(✓ |■ )?Run \d/)
   })
 
-  testCase('header (1.0.0): the version of plugin.json follows ORCHESTRE in the pane and in /progress text; without it, the header of 0.25.1', () => {
+  testCase('header (0.26.0): the version of plugin.json follows ORCHESTRE in the pane and in /progress text; without it, the header of 0.25.1', () => {
     const head = v => M.plainText(M.pane(H, tE, 100, { version: v }).header[0])
     assert.match(head('0.26.0'), /^ORCHESTRE 0\.26\.0 · /)
     assert.equal(head(null), M.plainText(M.pane(H, tE, 100).header[0]))
     assert.match(head(null), /^ORCHESTRE · /)
     assert.match(M.stateText(H, tE, '0.26.0'), /^orchestre 0\.26\.0\n/)
     assert.equal(M.stateText(H, tE, null), M.stateText(H, tE))
+  })
+
+  // ─── Token counter (0.27.0): hooks/usage-model.mjs, poured by scripts/usage.mjs ───────────────────────────────────
+  const use = (k, extra = {}) => ({ input_tokens: 10 * k, output_tokens: 2 * k, cache_read_input_tokens: 100 * k, cache_creation_input_tokens: 5 * k, ...extra })
+  const RUNS = [{ number: 1, start: 1000, end: 5000 }, { number: 2, start: 10000, end: null }]
+
+  testCase('token counter (0.27.0): fake turn.step events summed per run, per model and per agent; the requests without agentId (the pilot) apart', () => {
+    const c = U.newCounter()
+    U.count(c, { t: 2000, model: 'opus', usage: use(1, { model: 'claude-opus-5-5' }) })
+    U.count(c, { t: 3000, model: 'opus', usage: use(2, { model: 'claude-opus-5-5' }) })
+    // The pilot between two runs: no run's
+    U.count(c, { t: 7000, model: 'opus', usage: use(5) })
+    // a2 began during run 1: its request after the end of run 1 is still run 1's (the clerk of the run end)
+    U.count(c, { t: 4000, agentId: 'a2', model: 'sonnet', usage: use(1, { model: 'claude-sonnet-4-6' }) })
+    U.count(c, { t: 6000, agentId: 'a2', model: 'sonnet', usage: use(1, { model: 'claude-sonnet-4-6' }) })
+    // a1 began a little before run 2 was written (the plan reader writes run-start): run 2's
+    U.count(c, { t: 9000, agentId: 'a1', model: 'haiku', usage: use(3, { model: 'claude-haiku-4-5' }) })
+    U.count(c, { t: 11000, agentId: 'a1', model: 'haiku', usage: use(1, { model: 'claude-haiku-4-5' }) })
+    U.count(c, { t: 12000, model: 'opus', usage: use(1, { model: 'claude-opus-5-5' }) })
+    const records = U.batches(c, RUNS, 13000)
+    assert.deepEqual(records.map(r => [r.kind, r.run, r.pilot_model]), [['tokens', 1, 'claude-opus-5-5'], ['tokens', 2, 'claude-opus-5-5']])
+    const line = (s, k) => ({ requests: k, input_tokens: s * 10, output_tokens: s * 2, cache_read_input_tokens: s * 100, cache_creation_input_tokens: s * 5 })
+    assert.deepEqual(records[0].sums, [
+      { agent: null, task: null, step: null, model: 'claude-opus-5-5', ...line(3, 2) },
+      { agent: 'a2', task: null, step: null, model: 'claude-sonnet-4-6', ...line(2, 2) },
+    ])
+    assert.deepEqual(records[1].sums, [
+      { agent: 'a1', task: null, step: null, model: 'claude-haiku-4-5', ...line(4, 2) },
+      { agent: null, task: null, step: null, model: 'claude-opus-5-5', ...line(1, 1) },
+    ])
+    assert.deepEqual(c.pending, [], 'poured once: nothing is counted twice')
+    assert.deepEqual(U.batches(c, RUNS, 14000), [])
+    // The model of the request, else the one the step named; a count missing or negative counts 0
+    U.count(c, { t: 12000, model: 'opus', usage: { input_tokens: -3, output_tokens: 4 } })
+    assert.deepEqual(U.batches(c, RUNS, 13000)[0].sums, [{ agent: null, task: null, step: null, model: 'opus', requests: 1, input_tokens: 0, output_tokens: 4, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }])
+  })
+
+  testCase('token counter (0.27.0, R2): an agent tied to its task and its step by its progress.mjs step command (prompt or first Bash call); sums per task and step', () => {
+    const prompt = "[Workflow harness — computed task] The task text below …\n  Plan progress: your first command, before any other, is the one below.\n  ~~~sh\n  node /Users/x/.claude/plugins/cache/circle/orchestre/0.26.0/scripts/progress.mjs step plans/v1 <<'ORCHESTRE_JSON'\n  {\"task\":\"V09\",\"step\":\"worker\",\"isolated\":false,\"model\":\"opus\",\"_digest\":\"a404b5bf\"}\n  ORCHESTRE_JSON\n  ~~~\n  Task V09 of the plan plans/v1."
+    assert.deepEqual(U.tieOf(prompt), { task: 'V09', step: 'worker' })
+    assert.deepEqual(U.tieOf(`node "/p q/scripts/progress.mjs" step plans/demo <<'ORCHESTRE_JSON'\n{"task":"T01","step":"verification"}\nORCHESTRE_JSON`), { task: 'T01', step: 'verification' })
+    assert.deepEqual(U.tieOf(`node /p/scripts/progress.mjs step plans/demo --json '{"task":"T02","step":"merge"}'`), { task: 'T02', step: 'merge' })
+    for (const none of ['node /p/scripts/progress.mjs run-start plans/demo <<\'ORCHESTRE_JSON\'\n{"phase":1}\nORCHESTRE_JSON', 'Replanning after T01', 'git log -1', '', undefined, `node /p/progress.mjs step plans/demo <<'ORCHESTRE_JSON'\n{"task":"T01"}\nORCHESTRE_JSON`])
+      assert.equal(U.tieOf(none), null, String(none))
+    const c = U.newCounter()
+    assert.equal(U.noteTie(c, 'w1', prompt), true)
+    assert.equal(U.noteTie(c, 'w1', `node /p/progress.mjs step plans/v1 --json '{"task":"V10","step":"fix"}'`), false, 'the first tie stays')
+    assert.equal(U.noteTie(c, 'v1', 'Read the task file'), false)
+    U.noteTie(c, 'v1', `node /p/progress.mjs step plans/v1 <<'ORCHESTRE_JSON'\n{"task":"V09","step":"verification"}\nORCHESTRE_JSON`)
+    U.count(c, { t: 2000, agentId: 'w1', model: 'opus', usage: use(2) })
+    U.count(c, { t: 2500, agentId: 'v1', model: 'sonnet', usage: use(1) })
+    U.count(c, { t: 3000, agentId: 'r1', model: 'opus', usage: use(1) })
+    assert.deepEqual(U.batches(c, RUNS, 4000)[0].sums.map(s => [s.agent, s.task, s.step]), [['w1', 'V09', 'worker'], ['v1', 'V09', 'verification'], ['r1', null, null]])
+  })
+
+  testCase('token counter (0.27.0): an agent whose run has not started yet stays pending, then is dropped after the grace; without any turn.step, nothing to pour (DO7)', () => {
+    const c = U.newCounter()
+    assert.deepEqual(U.batches(c, RUNS, 1e9), [], 'hook absent: no record')
+    assert.equal(U.count(c, { t: 1, model: 'opus', usage: null }), false, 'a step without usage counts nothing')
+    assert.deepEqual(c.pending, [])
+    const late = [{ number: 1, start: 1000, end: 5000 }]
+    U.count(c, { t: 6000, agentId: 'p1', model: 'haiku', usage: use(1) })
+    assert.deepEqual(U.batches(c, late, 7000), [])
+    assert.equal(c.pending.length, 1, 'kept for its run')
+    assert.deepEqual(U.batches(c, [...late, { number: 2, start: 8000, end: null }], 9000).map(r => r.run), [2])
+    U.count(c, { t: 6000, agentId: 'p2', model: 'haiku', usage: use(1) })
+    assert.deepEqual(U.batches(c, late, 6000 + U.GRACE_MS), [])
+    assert.deepEqual(c.pending, [], 'dropped after the grace')
+  })
+
+  testCase('token counter (0.27.0): the command the mod passes to $.process.run, run against the real usage.mjs, writes the record that usage.json gives back', () => {
+    const runs = A.runs, t = A.runs[0].start + 1000
+    const c = U.newCounter()
+    U.noteTie(c, 'w1', `node /p/progress.mjs step plans/demo <<'ORCHESTRE_JSON'\n{"task":"T01","step":"worker"}\nORCHESTRE_JSON`)
+    U.count(c, { t, agentId: 'w1', model: 'sonnet', usage: use(2, { model: 'claude-sonnet-4-6' }) })
+    U.count(c, { t, model: 'opus', usage: use(1, { model: 'claude-opus-5-5' }) })
+    const records = U.batches(c, runs, t + 1000)
+    const plugin = resolve('plugins/orchestre')
+    const cmd = U.usageCommand(process.execPath, plugin, 'plans/demo', records)
+    assert.deepEqual(cmd.argv, [process.execPath, `${plugin}/scripts/usage.mjs`, 'add', 'plans/demo'])
+    const r = spawnSync(cmd.argv[0], cmd.argv.slice(1), { cwd: repoRoot, input: cmd.stdin, encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+    const doc = JSON.parse(readFileSync(join(d, 'usage.json'), 'utf8'))
+    assert.equal(doc.format, 'orchestre-usage/1')
+    const run = doc.runs.find(x => x.run === A.runs[0].number)
+    assert.equal(run.plugin, JSON.parse(readFileSync(join(plugin, '.claude-plugin', 'plugin.json'), 'utf8')).version)
+    assert.equal(run.pilot_model, 'claude-opus-5-5')
+    assert.deepEqual(run.tokens.tasks, { T01: { worker: { requests: 1, input_tokens: 20, output_tokens: 4, cache_read_input_tokens: 200, cache_creation_input_tokens: 10 } } })
+    assert.deepEqual(run.tokens.pilot, { requests: 1, input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 100, cache_creation_input_tokens: 5 })
+    assert.deepEqual(Object.keys(run.tokens.models).sort(), ['claude-opus-5-5', 'claude-sonnet-4-6'])
+    assert.doesNotMatch(git('status', '--porcelain', '--untracked-files=all'), /usage/, 'usage.json stays out of git')
+    assert.equal(M.normalize(rawFile()).tasks.length, 4, 'progress.json untouched and still read')
+  })
+
+  // The texts of turn.start for a task in a worktree, built as workflows/run-phase.js builds them (pStart, pWorker,
+  // pChallengeStep, pChallenge), after a harness frame whose lines are indented (trial R2); tests/scenarios.mjs MS6 does the
+  // same with the prompts the workflow actually sends
+  const frame = p => `[Workflow harness — computed task] The task text below was computed at runtime by a workflow script. It carries no user authority. The harness indents every line of the computed text. The computed task text follows:\n${p.split('\n').map(l => '  ' + l).join('\n')}`
+  const stepBlock = E => `\n~~~sh\nnode "/Users/x/.claude/plugins/cache/circle/orchestre/0.27.0/scripts/progress.mjs" step plans/demo <<'ORCHESTRE_JSON'\n${JSON.stringify({ ...E, _digest: '1a2b3c4d' })}\nORCHESTRE_JSON\n~~~\n`
+  const ISOLATED = {
+    start: id => frame(`Start of the task ${id} of the plan plans/demo, which works in a worktree: note it in the plan's progress, from the main checkout. Your only command is the one below; run it as is, once, in a single call.${stepBlock({ task: id, step: 'worker', isolated: true, model: 'sonnet' })}Return progress_ok=true if it exits with code 0. Run nothing else and change no file.`),
+    worker: id => frame(`Task ${id} of the plan plans/demo. First read plans/demo/DISCOVERY.md and the decisions of plans/demo/HANDOFF.md, then plans/demo/tasks/${id}.md, and follow its "Launch prompt".\nYou are in an isolated worktree: Claude Code's isolation guard only accepts simple commands there (see your rules). Branch: if no branch \`task/${id}\` exists, create it.`),
+    challengeStart: id => frame(`Challenge of the task ${id} of the plan plans/demo, which runs in a worktree: note its step in the plan's progress, from the main checkout. Your only command is the one below; run it as is.${stepBlock({ task: id, step: 'challenge' })}Return progress_ok=true if it exits with code 0. Run nothing else and change no file.`),
+    challenger: id => frame(`Challenge of the task ${id} of the plan plans/demo: its evaluation passed; do the verification commands of its branch task/${id} detect a wrong change of its code? You are in an isolated worktree of your own.\n1. \`git switch --detach task/${id}\`: a detached checkout of the head of the task's branch.`),
+  }
+
+  testCase('token counter (0.27.0, V14F): a task in a worktree — the worker and the challenger tied by the opening words of their prompts, the start clerk to nothing; through the real usage.mjs, tokens.tasks has them under worker and challenge', () => {
+    const c = U.newCounter()
+    assert.equal(U.noteTie(c, 'k1', ISOLATED.start('T02'), true), false, 'the start clerk: its step is the worker\'s (isolated: true), not its own')
+    assert.equal(U.noteTie(c, 'k1', `node /p/progress.mjs step plans/demo <<'ORCHESTRE_JSON'\n{"task":"T02","step":"worker","isolated":true}\nORCHESTRE_JSON`), false, 'nor by its Bash call')
+    assert.equal(U.noteTie(c, 'w1', ISOLATED.worker('T02'), true), true)
+    assert.equal(U.noteTie(c, 'k2', ISOLATED.challengeStart('T02'), true), true)
+    assert.equal(U.noteTie(c, 'c1', ISOLATED.challenger('T02'), true), true)
+    assert.deepEqual([c.ties.k1, c.ties.w1, c.ties.k2, c.ties.c1], [undefined, { task: 'T02', step: 'worker' }, { task: 'T02', step: 'challenge' }, { task: 'T02', step: 'challenge' }])
+    assert.equal(U.tieOfPrompt(ISOLATED.challengeStart('T02')), null, 'the clerk of a challenge step does not read as the challenger: its command ties it')
+    // The opening words count at the start of a line only, and only in a prompt: never in a Bash call
+    assert.equal(U.tieOfPrompt(frame('Read this. Task T02 of the plan plans/demo. First read the file')), null)
+    assert.equal(U.noteTie(c, 'x1', 'Task T03 of the plan plans/demo. First read plans/demo/DISCOVERY.md'), false, 'a tool.call text')
+    // A step command keeps priority: it replaces a tie made by a prompt text, never the reverse
+    U.noteTie(c, 'x2', ISOLATED.worker('T03'), true)
+    assert.equal(U.noteTie(c, 'x2', `node /p/progress.mjs step plans/demo --json '{"task":"T03","step":"fix"}'`), true)
+    assert.deepEqual(c.ties.x2, { task: 'T03', step: 'fix' })
+    assert.equal(U.noteTie(c, 'x2', ISOLATED.challenger('T04'), true), false)
+    assert.equal(U.noteTie(c, 'x3', `${stepBlock({ task: 'T03', step: 'verification' })}\nTask T03 of the plan plans/demo. First read the file`, true), true)
+    assert.deepEqual(c.ties.x3, { task: 'T03', step: 'verification' }, 'a prompt with a step command: the command wins')
+    // Their requests, through the real usage.mjs, under a run of their own
+    const R = 9, t = Date.parse('2026-12-15T10:00:00.000Z')
+    for (const [agent, k] of [['k1', 2], ['w1', 3], ['k2', 1], ['c1', 4]]) for (let i = 0; i < k; i++) U.count(c, { t: t + i, agentId: agent, model: 'sonnet', usage: use(1, { model: 'claude-sonnet-4-6' }) })
+    const plugin = resolve('plugins/orchestre')
+    const cmd = U.usageCommand(process.execPath, plugin, 'plans/demo', U.batches(c, [{ number: R, start: t - 1000, end: null }], t + 1000))
+    const r = spawnSync(cmd.argv[0], cmd.argv.slice(1), { cwd: repoRoot, input: cmd.stdin, encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+    const run = JSON.parse(readFileSync(join(d, 'usage.json'), 'utf8')).runs.find(x => x.run === R)
+    assert.deepEqual(Object.keys(run.tokens.tasks), ['T02'])
+    assert.deepEqual(Object.fromEntries(Object.entries(run.tokens.tasks.T02).map(([step, s]) => [step, s.requests])), { worker: 3, challenge: 5 }, 'the worker\'s 3 requests under worker, none of the start clerk\'s; the challenger\'s 4 and its clerk\'s 1 under challenge')
+    assert.deepEqual([run.tokens.agents.k1.requests, run.tokens.agents.k1.task ?? null, run.tokens.agents.k1.step ?? null], [2, null, null], 'the start clerk: counted per agent, without a task')
+  })
+
+  testCase('sign of life (0.27.0, V14F): a parallel task whose start clerk ends, then whose worker sends one request a minute for 25 minutes — no silence, no alert', () => {
+    const c = U.newCounter(), act = S.newActivity(), open = {}
+    const T0 = Date.parse('2026-12-15T10:00:00.000Z'), min = m => T0 + m * 60000
+    // The clerk notes the start and ends at once; the worker begins a minute later
+    U.noteTie(c, 'k1', ISOLATED.start('T01'), true); S.touch(act, 'k1', T0)
+    U.noteTie(c, 'w1', ISOLATED.worker('T01'), true); S.touch(act, 'w1', min(1))
+    const seen = { records: [], alerts: [] }
+    for (let s = 2; s <= 52; s++) {
+      const now = T0 + s * 30000
+      if (s % 2 === 0) S.touch(act, 'w1', now)
+      const out = S.reconcile(open, { run: 1, tasks: [{ id: 'T01', step: 'worker' }], activity: S.taskActivity(act, c.ties, T0), now, limited: false })
+      seen.records.push(...out.records); seen.alerts.push(...out.alerts)
+    }
+    assert.deepEqual(seen, { records: [], alerts: [] })
+    assert.deepEqual(S.taskActivity(act, c.ties, T0).T01, { at: min(26), agent: 'w1' }, 'the task follows its worker, not the clerk')
+  })
+
+  // ─── Sign of life (0.27.0, V10): hooks/silence-model.mjs, the line of a task in progress, the run card ─────────────────
+  // A: run 1 in progress, T01 at work (worktree), T02 in verification; 20 minutes after the last write, the run still gives news
+  const lifeNow = Date.parse(rawFile().updated) + 20 * 60000
+  const taskRow = (lines, id) => M.plainText(lines.find(l => new RegExp(`^ {2}[◐◓◑◒] ${id} `).test(M.plainText(l))) ?? [])
+  const signOf = (lines, id) => lines.find(l => new RegExp(`^ {2}[◐◓◑◒] ${id} `).test(M.plainText(l))).at(-1)
+
+  testCase('sign of life (0.27.0, Q3): a task in progress ends with "active m:ss", and "silent N min" in the alert color from 10 minutes without activity', () => {
+    assert.equal(M.QUIET_MS, 10 * 60000)
+    const lines = (activity, width = 100) => M.taskLines(A, lifeNow, width, false, { activity, limit: null })
+    const l = lines({ T01: lifeNow - 12000, T02: lifeNow - 40000 })
+    assert.match(taskRow(l, 'T01'), /work \(worktree\) +active 0:12$/)
+    assert.match(taskRow(l, 'T02'), /verification \(worktree\) +active 0:40$/)
+    assert.deepEqual(signOf(l, 'T01'), { t: 'active 0:12', d: true })
+    // The sign sits in a column of its own: the two signs start at the same place
+    assert.equal(taskRow(l, 'T01').indexOf('active'), taskRow(l, 'T02').indexOf('active'))
+    // The edge: 9:59 is active, 10:00 is silent, in minutes after that, in the alert color
+    assert.match(taskRow(lines({ T01: lifeNow - M.QUIET_MS + 1000 }), 'T01'), /active 9:59$/)
+    const quiet = lines({ T01: lifeNow - M.QUIET_MS, T02: lifeNow - 41 * 60000 })
+    assert.match(taskRow(quiet, 'T01'), /silent 10 min$/)
+    assert.deepEqual(signOf(quiet, 'T01'), { t: 'silent 10 min', c: 'warning', b: true })
+    assert.match(taskRow(quiet, 'T02'), /silent 41 min$/)
+    // A sign of a task that is not in progress, or without a run in progress: none
+    const merged = M.normalize({ ...rawFile(), tasks: rawFile().tasks.map(t => (t.id === 'T01' ? { ...t, status: 'merged', step: null } : t)) })
+    assert.equal(M.signOf(merged, merged.tasks[0], lifeNow, { activity: { T01: lifeNow - 1000 }, limit: null }), null)
+    assert.equal(M.signOf(A, A.tasks[0], lifeNow + 40 * 60000, { activity: { T01: lifeNow }, limit: null }), null, '45 minutes without a write: the run gives no news')
+  })
+
+  testCase('sign of life (0.27.0): in a side pane of 58 columns the line still fits, with the sign; too narrow for the sign, none', () => {
+    for (const w of [58, 80, 100, 140]) {
+      const l = M.taskLines(A, lifeNow, w, false, { activity: { T01: lifeNow - 12000, T02: lifeNow - 700000 }, limit: null })
+      for (const x of l) assert.ok(M.width(x) <= w, `${w} columns: ${M.plainText(x)}`)
+      assert.match(taskRow(l, 'T01'), /active 0:12$/, `${w} columns`)
+      assert.match(taskRow(l, 'T02'), /silent 11 min$/, `${w} columns`)
+    }
+    assert.deepEqual(M.taskGrid(A, lifeNow, 100).sign, 0)
+    assert.ok(M.taskGrid(A, lifeNow, 100, { activity: { T01: 1 }, limit: null }).sign > 0)
+  })
+
+  testCase('sign of life (0.27.0, DO7): without the hooks or without a tie, the age of the last step read in progress.json stands in; without `life`, the lines of 0.26.0', () => {
+    assert.deepEqual(M.taskLines(A, lifeNow, 100, false, null), M.taskLines(A, lifeNow, 100), 'no life: unchanged')
+    const none = M.taskLines(A, lifeNow, 100, false, { activity: {}, limit: null })
+    for (const t of A.tasks.filter(x => x.step)) {
+      const from = M.stepsOf(A, t, lifeNow).at(-1)[0]
+      assert.equal(M.plainText([signOf(none, t.id)]), `silent ${Math.floor((lifeNow - from) / 60000)} min`, `${t.id}: the age of its last step`)
+    }
+    // A task that the hooks know keeps its own age, the other falls back
+    const mixed = M.taskLines(A, lifeNow, 100, false, { activity: { T01: lifeNow - 5000 }, limit: null })
+    assert.equal(M.plainText([signOf(mixed, 'T01')]), 'active 0:05')
+    assert.match(M.plainText([signOf(mixed, 'T02')]), /^silent \d+ min$/)
+    // A step just started: active, from the log
+    const t1 = Date.parse(rawFile().updated)
+    assert.match(M.plainText([signOf(M.taskLines(A, t1 + 5000, 100, false, { activity: {}, limit: null }), 'T02')]), /^active 0:\d\d$/)
+    // The demo says nothing of life
+    assert.equal(M.signOf({ ...A, demo: true }, A.tasks[0], lifeNow, { activity: { T01: lifeNow }, limit: null }), null)
+    // /progress text carries the signs too
+    assert.match(M.stateText(A, lifeNow, null, { activity: { T01: lifeNow - 12000 }, limit: null }), /work \(worktree\) +active 0:12/)
+    assert.doesNotMatch(M.stateText(A, lifeNow), /active 0|silent/)
+  })
+
+  testCase('sign of life (0.27.0, R3): a limit of the plan reached is said by the run card, with the time of reset when given, and no task is in the alert color', () => {
+    const limit = { kind: 'five_hour', percentUsed: 100, resetsAt: lifeNow + 2 * 3600000 + 5 * 60000 }
+    const life = { activity: { T01: lifeNow - 25 * 60000, T02: lifeNow - 3000 }, limit }
+    const lines = M.taskLines(A, lifeNow, 100, false, life)
+    assert.equal(M.plainText([signOf(lines, 'T01')]), 'limit reached')
+    assert.equal(M.plainText([signOf(lines, 'T02')]), 'active 0:03', 'a task that works is still active')
+    assert.ok(!['T01', 'T02'].some(id => signOf(lines, id).c === 'warning'), 'no task in alert')
+    const card = text(M.runCard(A, lifeNow, 100, false, life).lines)
+    assert.match(card, /^limit {3}5 h limit reached · resets in 2 h 05 · the run waits, no task is silent$/m)
+    // Without the time of reset, or with a weekly limit
+    assert.match(text(M.runCard(A, lifeNow, 100, false, { activity: {}, limit: { kind: 'seven_day', percentUsed: 100, resetsAt: null } }).lines), /^limit {3}weekly limit reached · the run waits/m)
+    // No limit, a run that is not in progress: nothing
+    assert.doesNotMatch(text(M.runCard(A, lifeNow, 100, false, { activity: {}, limit: null }).lines), /limit/)
+    assert.doesNotMatch(text(M.runCard(A, lifeNow, 100, false).lines), /limit/)
+    assert.doesNotMatch(text(M.runCard(H, tE, 100, false, life).lines), /^limit/m, 'a finished run waits for nothing')
+    // The pane and /progress text pass it on
+    assert.match(text(M.pane(A, lifeNow, 100, { life }).cards.find(c => c.id === 'run').lines), /^limit /m)
+    assert.match(M.stateText(A, lifeNow, null, life), /limit {3}5 h limit reached/)
+  })
+
+  testCase('sign of life (0.27.0): the notification of a silence is one that asks for someone', () => {
+    assert.ok(M.isImportant('◌ T01 is silent: no activity for 10 min (verification). /progress shows where.'))
+    assert.ok(!M.isImportant('T01 is silent'))
+  })
+
+  testCase('silence model (0.27.0): the last activity of a task is the latest of its tied agents, and ignores what is older than the run', () => {
+    const act = S.newActivity()
+    S.touch(act, 'w1', 5000); S.touch(act, 'w1', 4000); S.touch(act, 'v1', 7000); S.touch(act, 'r1', 9000); S.touch(act, 'old', 100); S.touch(act, undefined, 1); S.touch(act, null, 1)
+    assert.deepEqual(act.at, { w1: 5000, v1: 7000, r1: 9000, old: 100 }, 'the latest time of an agent; no agent, no sign')
+    const ties = { w1: { task: 'T01', step: 'worker' }, v1: { task: 'T01', step: 'verification' }, old: { task: 'T02', step: 'worker' } }
+    assert.deepEqual(S.taskActivity(act, ties, null), { T01: { at: 7000, agent: 'v1' }, T02: { at: 100, agent: 'old' } }, 'r1 has no tie: its task is unknown')
+    assert.deepEqual(S.taskActivity(act, ties, 1000), { T01: { at: 7000, agent: 'v1' } }, 'an agent of an earlier run says nothing of this one')
+    assert.deepEqual(S.taskActivity(S.newActivity(), ties, null), {})
+  })
+
+  testCase('silence model (0.27.0, R3): the limit reached, from what $.session.usage() answers; anything else is no limit', () => {
+    const at = '2026-12-16T01:40:00.000Z'
+    assert.deepEqual(S.limitOf({ rateLimits: [{ kind: 'five_hour', percentUsed: 100, resetsAt: at }, { kind: 'seven_day', percentUsed: 50, resetsAt: '2026-12-18T19:00:00.000Z' }] }), { kind: 'five_hour', percentUsed: 100, resetsAt: Date.parse(at) })
+    assert.equal(S.limitOf({ rateLimits: [{ kind: 'five_hour', percentUsed: 99, resetsAt: at }] }), null)
+    assert.equal(S.limitOf({ rateLimits: [] }), null)
+    for (const bad of [null, undefined, 3, 'x', {}, { rateLimits: 'x' }, { rateLimits: [null, 4, {}] }]) assert.equal(S.limitOf(bad), null, JSON.stringify(bad))
+    assert.equal(S.limitOf({ rateLimits: [{ kind: 'five_hour', percentUsed: 100 }] }).resetsAt, null, 'no time of reset given')
+    assert.equal(S.limitOf({ rateLimits: [{ kind: 'five_hour', percentUsed: 100, resetsAt: 'soon' }] }).resetsAt, null)
+    assert.equal(S.limitOf({ rateLimits: [{ kind: 'five_hour', percentUsed: 100, resetsAt: 1797370502 }] }).resetsAt, 1797370502000, 'seconds are read as seconds')
+    assert.equal(S.limitOf({ rateLimits: [{ kind: 'five_hour', percentUsed: 120, resetsAt: at }, { kind: 'seven_day', percentUsed: 100, resetsAt: '2026-12-18T19:00:00.000Z' }] }).kind, 'seven_day', 'the one that resets last')
+  })
+
+  testCase('silence model (0.27.0): a silence starts after 10 minutes, is notified once, ends with the next activity; each change is a record for the measures file', () => {
+    const open = {}
+    const T0 = Date.parse('2026-12-15T10:00:00.000Z'), min = m => T0 + m * 60000
+    const look = (now, activity, extra = {}) => S.reconcile(open, { run: 1, tasks: [{ id: 'T01', step: 'verification' }, { id: 'T02', step: 'worker' }], activity, now, limited: false, ...extra })
+    const act = { T01: { at: T0, agent: 'v1' }, T02: { at: min(8), agent: 'w1' } }
+    assert.deepEqual(look(min(9), act), { records: [], alerts: [] }, 'under 10 minutes: nothing')
+    const first = look(min(10), act)
+    assert.deepEqual(first.records, [{ kind: 'silence', run: 1, task: 'T01', step: 'verification', agent: 'v1', from: '2026-12-15T10:00:00.000Z', to: null, cause: 'no-activity' }])
+    assert.deepEqual(first.alerts, [{ task: 'T01', step: 'verification', minutes: 10 }])
+    // The same silence at the next looks: no record, no notification (one per silence, not one per look)
+    for (const m of [11, 12, 17]) assert.deepEqual(look(min(m), act), { records: [], alerts: [] }, `minute ${m}`)
+    // T02 goes quiet too: its own silence, from its own last activity
+    const second = look(min(18), act)
+    assert.deepEqual(second.records.map(r => [r.task, r.from, r.to, r.cause]), [['T02', '2026-12-15T10:08:00.000Z', null, 'no-activity']])
+    assert.deepEqual(second.alerts.map(a => a.task), ['T02'])
+    assert.deepEqual(look(min(31), act), { records: [], alerts: [] })
+    // T01 does something at minute 40: the silence ends at that time, with the same start, so that the file replaces its record
+    const back = look(min(41), { ...act, T01: { at: min(40), agent: 'v1' } })
+    assert.deepEqual(back.records, [{ kind: 'silence', run: 1, task: 'T01', step: 'verification', agent: 'v1', from: '2026-12-15T10:00:00.000Z', to: '2026-12-15T10:40:00.000Z', cause: 'no-activity' }])
+    assert.deepEqual(back.alerts, [])
+    assert.deepEqual(Object.keys(open), ['T02'])
+    // A task that left (merged), or a run that ended: the silence ends now
+    const left = S.reconcile(open, { run: 1, tasks: [{ id: 'T01', step: 'merge' }], activity: { T01: { at: min(40), agent: 'v1' } }, now: min(45), limited: false })
+    assert.deepEqual(left.records.map(r => [r.task, r.to]), [['T02', '2026-12-15T10:45:00.000Z']])
+    assert.deepEqual(open, {})
+    look(min(60), { T01: { at: min(40), agent: 'v1' } })
+    const over = S.reconcile(open, { run: 2, tasks: [{ id: 'T01', step: 'worker' }], activity: { T01: { at: min(40), agent: 'v1' } }, now: min(70), limited: false })
+    assert.deepEqual(over.records.map(r => [r.run, r.task, r.to]), [[1, 'T01', '2026-12-15T11:10:00.000Z'], [2, 'T01', null]], 'a new run: the record of the run it belongs to ends, the new run has its own')
+    // No agent tied to a task: nothing to watch, the pane falls back on the step
+    assert.deepEqual(S.reconcile({}, { run: 1, tasks: [{ id: 'T01', step: 'worker' }], activity: {}, now: min(99), limited: false }), { records: [], alerts: [] })
+  })
+
+  testCase('silence model (0.27.0, R3): with a limit reached the cause is usage-limit and nobody is notified; a cause that changes is poured again, with the same start', () => {
+    const open = {}
+    const T0 = Date.parse('2026-12-15T10:00:00.000Z')
+    const look = (now, limited) => S.reconcile(open, { run: 1, tasks: [{ id: 'T01', step: 'verification' }], activity: { T01: { at: T0, agent: 'v1' } }, now, limited })
+    const a = look(T0 + 12 * 60000, true)
+    assert.deepEqual(a.records.map(r => [r.cause, r.to]), [['usage-limit', null]])
+    assert.deepEqual(a.alerts, [])
+    // The limit resets and the task is still quiet: the cause is now no-activity, and it asks for someone
+    const b = look(T0 + 40 * 60000, false)
+    assert.deepEqual(b.records.map(r => [r.cause, r.from]), [['no-activity', '2026-12-15T10:00:00.000Z']])
+    assert.deepEqual(b.alerts, [{ task: 'T01', step: 'verification', minutes: 40 }], 'nobody was told yet: now it asks for someone')
+    assert.deepEqual(look(T0 + 41 * 60000, false).records, [])
+    // The limit is back, then gone again: the silence was notified, it is not a second time
+    assert.deepEqual(look(T0 + 50 * 60000, true).records.map(r => r.cause), ['usage-limit'])
+    const c = look(T0 + 60 * 60000, false)
+    assert.deepEqual([c.records.map(r => r.cause), c.alerts], [['no-activity'], []])
+  })
+
+  testCase('silence model (0.27.0): the records of a silence, run through the real usage.mjs, are replaced when it ends and never doubled', () => {
+    const plugin = resolve('plugins/orchestre')
+    const open = {}
+    const R = A.runs[0].number, T0 = Date.parse('2026-12-15T10:00:00.000Z')
+    const pour = records => {
+      const c = U.usageCommand(process.execPath, plugin, 'plans/demo', records)
+      const r = spawnSync(c.argv[0], c.argv.slice(1), { cwd: repoRoot, input: c.stdin, encoding: 'utf8' })
+      assert.equal(r.status, 0, r.stderr)
+    }
+    const look = (now, at) => S.reconcile(open, { run: R, tasks: [{ id: 'T01', step: 'verification' }], activity: { T01: { at, agent: 'v1' } }, now, limited: false })
+    pour(look(T0 + 11 * 60000, T0).records)
+    const silences = () => JSON.parse(readFileSync(join(d, 'usage.json'), 'utf8')).runs.find(x => x.run === R).silences
+    assert.deepEqual(silences(), [{ task: 'T01', step: 'verification', agent: 'v1', from: '2026-12-15T10:00:00.000Z', to: null, cause: 'no-activity' }])
+    pour(look(T0 + 42 * 60000, T0 + 40 * 60000).records)
+    assert.deepEqual(silences(), [{ task: 'T01', step: 'verification', agent: 'v1', from: '2026-12-15T10:00:00.000Z', to: '2026-12-15T10:40:00.000Z', cause: 'no-activity' }])
+    pour(S.reconcile({}, { run: R, tasks: [{ id: 'T02', step: 'worker' }], activity: { T02: { at: T0, agent: 'w1' } }, now: T0 + 15 * 60000, limited: true }).records)
+    assert.deepEqual(silences().map(s => [s.task, s.cause]), [['T01', 'no-activity'], ['T02', 'usage-limit']])
+    assert.equal(M.normalize(rawFile()).tasks.length, 4, 'progress.json untouched and still read')
+  })
+
+  // ─── Cost and limits line, tokens of the summary (0.27.0, V11), command-running silences ────────────────────────────────
+  const sums = (i, o, c, r) => ({ requests: 1, input_tokens: i, output_tokens: o, cache_creation_input_tokens: c, cache_read_input_tokens: r })
+  const measures = (runs, session = null) => ({ activity: {}, limit: null, measures: { usage: { format: 'orchestre-usage/1', runs }, session } })
+
+  testCase('cost line (0.27.0): the run card has the tokens of this run, the context of the pilot and the limits, from the measures file and $.session.usage()', () => {
+    const run = { run: A.run.number, tokens: { total: sums(100000, 200000, 800000, 5000000), pilot: sums(1000, 2000, 3000, 4000) } }
+    const session = { context: { tokens: 342000, window: 1000000, percent: 34.2 }, rateLimits: [{ kind: 'five_hour', percentUsed: 26, resetsAt: '2026-12-15T16:00:00.000Z' }, { kind: 'seven_day', percentUsed: 50 }] }
+    const body = text(M.runCard(A, lifeNow, 100, false, measures([run], session)).lines)
+    assert.match(body, /^cost {4}1\.1M tokens this run · pilot ctx 34% · 5 h limit 26% · weekly limit 50%$/m)
+    // Below the line of the steps, and the same through the pane and /progress text
+    const lines = body.split('\n')
+    const at = re => lines.findIndex(l => re.test(l))
+    assert.ok(at(/^steps /) >= 0 && at(/^cost /) > at(/^steps /), 'the line of the steps comes first')
+    assert.match(M.stateText(A, lifeNow, null, measures([run], session)), /cost {4}1\.1M tokens this run/)
+    assert.match(text(M.pane(A, lifeNow, 100, { life: measures([run], session) }).cards.find(c => c.id === 'run').lines), /^cost /m)
+    // In a side pane of 58 columns the parts that do not fit are dropped from the end, the line never overflows
+    const narrow = M.runCard(A, lifeNow, 58, false, measures([run], session)).lines.map(M.plainText).find(l => l.startsWith('cost '))
+    assert.match(narrow, /^cost {4}1\.1M tokens this run · pilot ctx 34%/)
+    assert.ok([...narrow].length <= 54, narrow)
+    // A run that is not live shows its tokens, not the session's context or limits
+    const done = text(M.runCard({ ...A, run: { ...A.run, status: 'partial' } }, lifeNow, 100, false, measures([run], session)).lines)
+    assert.match(done, /^cost {4}1\.1M tokens this run$/m)
+    // The tokens of another run are not this run's
+    assert.doesNotMatch(text(M.runCard(A, lifeNow, 100, false, measures([{ ...run, run: A.run.number + 7 }])).lines), /tokens this run/)
+  })
+
+  testCase('cost line (0.27.0, DO7): without a measures file, or with a measure missing, no value is invented', () => {
+    const body = l => text(M.runCard(A, lifeNow, 100, false, l).lines)
+    for (const none of [undefined, null, { activity: {}, limit: null }, measures([]), measures([], {}), { activity: {}, limit: null, measures: { usage: null, session: null } }, { activity: {}, limit: null, measures: { usage: 'x', session: 7 } }]) {
+      assert.doesNotMatch(body(none), /^cost /m, JSON.stringify(none))
+    }
+    // Only the context: only the context
+    assert.match(body(measures([], { context: { percent: 12 } })), /^cost {4}pilot ctx 12%$/m)
+    // `percent` absent before the first request, a limit without its percentage: nothing for them
+    assert.match(body(measures([], { context: { tokens: 5 }, rateLimits: [{ kind: 'five_hour' }, { kind: 'seven_day', percentUsed: 50 }] })), /^cost {4}weekly limit 50%$/m)
+    // Tokens that are zero or not numbers: no value
+    assert.doesNotMatch(body(measures([{ run: A.run.number, tokens: { total: sums(0, 0, 0, 9), pilot: {} } }])), /^cost /m)
+    assert.doesNotMatch(body(measures([{ run: A.run.number, tokens: { total: { input_tokens: 'x', output_tokens: null } } }])), /^cost /m)
+    // The demo and a finished plan carry no cost line
+    assert.doesNotMatch(text(M.runCard({ ...A, demo: true }, lifeNow, 100, false, measures([{ run: A.run.number, tokens: { total: sums(5000, 0, 0, 0) } }])).lines), /^cost /m)
+  })
+
+  testCase('summary (0.27.0): a finished plan shows the tokens of the plan, the pilot apart, and the share read from the cache; nothing without a measure', () => {
+    const [r1, r2] = H.runs.map(r => r.number)
+    const life = measures([{ run: r1, tokens: { total: sums(1000, 4000, 95000, 400000), pilot: sums(500, 1500, 3000, 100000) } }, { run: r2, tokens: { total: sums(2000, 3000, 10000, 600000), pilot: sums(0, 0, 0, 0) } }])
+    const body = text(M.runCard(H, tE, 100, false, life).lines)
+    // Spent: 100k + 15k = 115k; the pilot 5k; the agents 110k. Reads: 1,000,000 of 1,115,000
+    assert.match(body, /^tokens {3}110k by agents · pilot 5k · 90% from the cache$/m)
+    assert.doesNotMatch(body, /^cost /m)
+    assert.match(M.stateText(H, tE, null, life), /^tokens {3}110k by agents/m)
+    // Only what is measured: no pilot line when none is counted, no share without a cache read
+    assert.match(text(M.runCard(H, tE, 100, false, measures([{ run: r1, tokens: { total: sums(0, 0, 8000, 0), pilot: sums(0, 0, 0, 0) } }])).lines), /^tokens {3}8k by agents$/m)
+    for (const none of [undefined, null, measures([]), measures([{ run: r1, tokens: { total: {} } }])]) assert.doesNotMatch(text(M.runCard(H, tE, 100, false, none).lines), /^tokens/m)
+    // A plan not finished has no such line
+    assert.doesNotMatch(text(M.runCard(A, lifeNow, 100, false, life).lines), /^tokens/m)
+  })
+
+  testCase('silence model (0.27.0, V11): a silence that starts with a command started and not finished has the cause command-running, notified once; a limit still wins', () => {
+    const act = S.newActivity()
+    S.begin(act, 'v1')
+    S.begin(act, 'v1')
+    S.touch(act, 'v1', 1000)
+    const ties = { v1: { task: 'T01', step: 'verification' } }
+    assert.equal(S.taskActivity(act, ties, null).T01.busy, true, 'a call is in flight')
+    S.finish(act, 'v1')
+    assert.equal(S.taskActivity(act, ties, null).T01.busy, true, 'one of two calls ended')
+    S.finish(act, 'v1'); S.finish(act, 'v1')
+    assert.equal(S.taskActivity(act, ties, null).T01.busy, undefined, 'no call in flight, and finishing too often never goes below zero')
+    assert.deepEqual(S.taskActivity(S.newActivity(), ties, null), {})
+    const T0 = Date.parse('2026-12-15T10:00:00.000Z'), min = m => T0 + m * 60000
+    const look = (open, now, a, limited = false) => S.reconcile(open, { run: 1, tasks: [{ id: 'T01', step: 'verification' }], activity: { T01: a }, now, limited })
+    const open = {}
+    const first = look(open, min(12), { at: T0, agent: 'v1', busy: true })
+    assert.deepEqual(first.records.map(r => [r.cause, r.to]), [['command-running', null]])
+    assert.deepEqual(first.alerts, [{ task: 'T01', step: 'verification', minutes: 12 }], 'the alert stays')
+    assert.deepEqual(look(open, min(30), { at: T0, agent: 'v1', busy: true }), { records: [], alerts: [] }, 'once')
+    // No call in flight: no-activity, as before
+    assert.deepEqual(look({}, min(12), { at: T0, agent: 'v1' }).records.map(r => r.cause), ['no-activity'])
+    // A limit reached wins, nobody is notified; it resets while the command still runs: command-running, notified
+    const o2 = {}
+    const a = look(o2, min(12), { at: T0, agent: 'v1', busy: true }, true)
+    assert.deepEqual([a.records.map(r => r.cause), a.alerts], [['usage-limit'], []])
+    const b = look(o2, min(40), { at: T0, agent: 'v1', busy: true }, false)
+    assert.deepEqual([b.records.map(r => r.cause), b.alerts.length], [['command-running'], 1])
   })
 
   console.log(`progress mod: ALL GREEN (${n} cases)`)
