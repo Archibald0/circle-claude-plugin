@@ -32,6 +32,9 @@ const LOG_READ = 200
 // A run marked "in-progress" without a write for 45 min is shown "no news": interrupted (Esc, session killed), it stays
 // "in-progress" until the next run-start. A single step (a worker) can last; beyond that, better say so.
 export const SILENCE_MS = 45 * 60000
+// The sign of life of a task in progress (0.27.0): without activity of its agents for this long (decision Q3), its line says
+// "silent N min" in the alert color, and a notification asks to look. The one place that names the 10 minutes.
+export const QUIET_MS = 10 * 60000
 // Duration of a notification that asks for someone (4 s by default for the others)
 export const IMPORTANT_TOAST_MS = 15000
 // The buttons after the banner, to click, and the room they take there: "   ⤢ Details", always, and " ✕ Hide" at the end
@@ -735,7 +738,7 @@ const WHERE = {
 //   prerequisite that holds back no task left ........................ before the next (first) run, rank 98
 //   review of a task of phase k ..................................... after phase k, rank k
 //   auto-decision of a task of phase k ............................... before phase k + 1, rank k + 0.5
-//   auto-decision of a task of phase k, once phase k + 1 has started .. overdue, rank 0.1 (1.0.0, D1)
+//   auto-decision of a task of phase k, once phase k + 1 has started .. overdue, rank 0.1 (0.26.0, D1)
 //   auto-decision of the last phase; review or auto-decision of the
 //   source plan, or of a plan all merged ............................. before the PR, rank 99
 // Only `now` items count in the title, the header badge and the banner: `at run stop` and `overdue` ones do not. `overdue`
@@ -1025,7 +1028,7 @@ export const PAGE_SIZE = 9
 export const pageOf = (count, page) => Math.max(0, Math.min(Math.floor(page) || 0, Math.ceil(count / PAGE_SIZE) - 1))
 
 /**
- * The lines of "Your turn" as the card shows them (1.0.0, Q4): from two open auto-decisions on, they are folded into one line
+ * The lines of "Your turn" as the card shows them (0.26.0, Q4): from two open auto-decisions on, they are folded into one line
  * that comes last, after the points to settle and the reviews, unless the list is unfolded ([ Show the N ]). `rows` are the
  * items that keep their own line, `decisions` every open auto-decision, `fold` whether they are folded. The pages and the keys
  * 1 to 9 count `rows` and that line, so they bear on what is shown, folded or not.
@@ -1041,13 +1044,18 @@ export function yourTurnRows(items, unfolded = false) {
 
 /**
  * The right-hand label of the folded line: how many auto-decisions are `overdue`, then the others by moment ("10 before the
- * PR"), or "N later" when they have several moments. @param {YourTurnItem[]} decisions
+ * PR"), or "N later" when they have several moments. Longer than `max` (a narrow pane), the others become "N later", then
+ * the whole label "N later", cut if it is still too long, so that the line holds in its card.
+ * @param {YourTurnItem[]} decisions @param {number} [max]
  */
-function foldedMoment(decisions) {
+function foldedMoment(decisions, max = Infinity) {
   const overdue = decisions.filter(it => it.moment === OVERDUE.moment).length
   const others = decisions.filter(it => it.moment !== OVERDUE.moment)
   const moments = [...new Set(others.map(it => it.moment))]
-  return [overdue ? `${overdue} overdue` : '', others.length ? `${others.length} ${moments.length === 1 ? moments[0] : 'later'}` : ''].filter(Boolean).join(' · ')
+  /** @param {string} rest */
+  const label = rest => [overdue ? `${overdue} overdue` : '', others.length ? `${others.length} ${rest}` : ''].filter(Boolean).join(' · ')
+  const shapes = [label(moments.length === 1 ? moments[0] ?? '' : 'later'), label('later'), `${decisions.length} later`]
+  return shapes.find(x => [...x].length <= max) ?? cut(`${decisions.length} later`, Math.max(1, max))
 }
 
 /**
@@ -1080,7 +1088,7 @@ function heldLines(inst, now, p, inner) {
  * the detail card). The selected line has ▸ and its text in bold. Under the lines, the page and its button, then the last
  * action of the pane and its Undo button. null if there is nothing, neither item nor last action.
  * @param {Snapshot} inst @param {number} now @param {number} columns @param {string | null} [selected]
- * 1.0.0 (Q4): from two open auto-decisions on they share one line, the last, with its three buttons under it, unless `unfolded`
+ * 0.26.0 (Q4): from two open auto-decisions on they share one line, the last, with its three buttons under it, unless `unfolded`
  * (then [ Fold ] goes back); see yourTurnRows.
  * @param {{ page?: number, last?: LastAction | null, unfolded?: boolean }} [o]
  * @returns {(Card & { urgent: number }) | null}
@@ -1097,7 +1105,8 @@ export function yourTurnCard(inst, now, columns, selected = null, { page = 0, la
   const shownItems = rows.slice(p * PAGE_SIZE, (p + 1) * PAGE_SIZE)
   // The folded line takes the place after the last row, so it is on the page where the rows end
   const foldShown = fold && rows.length >= p * PAGE_SIZE && rows.length < (p + 1) * PAGE_SIZE
-  const foldMoment = foldShown ? foldedMoment(decisions) : ''
+  // Its label leaves the text 16 cells at the least, as the other lines do: below 58 columns it gets shorter, never wider than the card
+  const foldMoment = foldShown ? foldedMoment(decisions, inner - 7 - 16) : ''
   // The labels are aligned on the right edge; the text of a line is cut to leave them their room (0.19.0)
   const labelRoom = Math.max(0, ...shownItems.map(it => [...it.moment].length))
   let later = false
@@ -1147,7 +1156,7 @@ export function yourTurnCard(inst, now, columns, selected = null, { page = 0, la
     inst.decisions.length ? plural(inst.decisions.length, 'auto-decision') : '',
     tickets ? `${tickets} moved to tickets` : '',
   ].filter(Boolean)
-  // 1.0.0: the title stands alone on the first line and the counters under it, in the order of the sort, never cut: a side
+  // 0.26.0: the title stands alone on the first line and the counters under it, in the order of the sort, never cut: a side
   // pane (about 58 columns) cut them to "…3 to settle · 2 reviews · 12 auto-deci…". A long list goes on to a second line
   /** @type {Line[]} */
   const head = []
@@ -1176,7 +1185,7 @@ export const OTHER_LABEL = 'Other…', ASK_LABEL = 'Ask Claude', LATER_LABEL = '
 // The room of the labels of the detail card ("when     ", "where    "), as in the run card; the indent of what goes under
 // its text (blocker, steps, check, command)
 const FIELD = 9, INDENT = '  '
-// The text of the compact detail card (1.0.0): 3 lines at most, then [ more ]
+// The text of the compact detail card (0.26.0): 3 lines at most, then [ more ]
 const MAX_TEXT_LINES = 3
 // What the first button of the detail card says: the action of the item, with a capital
 const capital = /** @param {string} s */ s => s.charAt(0).toUpperCase() + s.slice(1)
@@ -1192,7 +1201,7 @@ export const bracketed = label => `[ ${label} ]`
  * While the text is edited, a field and Save, Cancel. null if nothing is selected or if the item is gone (settled, merged).
  * @param {Snapshot} inst @param {number} now @param {number} columns @param {string | null} selected
  * @param {{ page?: number, editing?: boolean, draft?: string | null, unfolded?: boolean, expanded?: boolean, helpSeen?: boolean }} [o] draft: the text typed in the field so far;
- * unfolded: the auto-decisions have their own lines (an item folded away has no key); 1.0.0: expanded: the whole card, otherwise it is
+ * unfolded: the auto-decisions have their own lines (an item folded away has no key); 0.26.0: expanded: the whole card, otherwise it is
  * compact (when and where on one line, the text bounded to 3 lines and [ more ], the buttons on one line); helpSeen: a button of the
  * card was used once, the help note no longer shows
  * @returns {Card | null}
@@ -1224,9 +1233,11 @@ export function detailCard(inst, now, columns, selected, { page = 0, editing = f
     // When and where first, in the color of what waits for you, a blank line between them and before the rule (0.17.0)
     /** @param {string} label @param {string} value @returns {Line[]} */
     const band = (label, value) => wrap(value, inner - FIELD).map((t, j) => [{ t: (j ? '' : label).padEnd(FIELD), c: 'suggestion', b: true }, { t, c: 'suggestion' }])
-    // 1.0.0: an issue keeps its card whole; any other item is compact until [ more ]
+    // 0.26.0: an issue keeps its card whole; any other item is compact until [ more ]
     const compact = !issue && !expanded
-    if (compact) lines.push([{ t: cut(`${it.when} · ${it.where}`, inner), c: 'suggestion' }])
+    // When and where on one line, cut to the width: what the cut hides calls for [ more ], as a long text does
+    const head = `${it.when} · ${it.where}`, headCut = [...head].length > inner
+    if (compact) lines.push([{ t: cut(head, inner), c: 'suggestion' }])
     else lines.push(...band('when', it.when), [], ...band('where', it.where), [], [{ t: '─'.repeat(inner), d: true }])
     // What it is: in bold when it holds on two lines, a long review stays in normal weight
     const what = wrap(it.what, inner)
@@ -1247,7 +1258,7 @@ export function detailCard(inst, now, columns, selected, { page = 0, editing = f
     const command = !issue && it.prompt.startsWith('/') ? wrap(it.prompt, inner - INDENT.length - 2).map((t, j) => [{ t: j ? `${INDENT}  ` : `${INDENT}› `, d: true }, { t, d: true }]) : []
     // The command alone does not call for [ more ]: it only repeats the label of the first button
     const MORE = bracketed('more'), moreRoom = inner - [...MORE].length - 1
-    const hidden = what.length > MAX_TEXT_LINES || extra.length > 0
+    const hidden = what.length > MAX_TEXT_LINES || extra.length > 0 || headCut
     if (compact) {
       // The text bounded to 3 lines by the view model, [ more ] at the end of the last one; nothing hides, no button
       const shown = what.slice(0, MAX_TEXT_LINES).map(t => [{ t, ...(what.length <= 2 ? { b: true } : {}) }])
@@ -1299,8 +1310,9 @@ export function detailCard(inst, now, columns, selected, { page = 0, editing = f
       if (did) buttons.push({ t: bracketed(DID_LABEL), c: 'success', x: { hotkey: null, prompt: '', help: 'note it done', key: it.key, op: 'did', prerequisite: it.task, bracket: true } })
       if (expanded && hidden) buttons.push({ t: bracketed('less'), c: 'suggestion', x: { hotkey: null, prompt: '', help: 'fold the card', key: it.key, op: 'less', bracket: true } })
       let rows = buttonLines(buttons, inner)
-      // Compact: the buttons on one line, the first one shortened when the width needs it
-      if (compact && rows.length > 1) { buttons[0] = { ...buttons[0], t: bracketed(ref?.kind === 'review' ? 'Review' : 'Go over') }; rows = buttonLines(buttons, inner) }
+      // Compact: the buttons on one line, the first one of a review or an auto-decision shortened when the width needs it; a
+      // manual action or an environment keeps its label ([ Settle the prerequisites ]), its buttons then take two lines
+      if (compact && ref && rows.length > 1) { buttons[0] = { ...buttons[0], t: bracketed(ref?.kind === 'review' ? 'Review' : 'Go over') }; rows = buttonLines(buttons, inner) }
       lines.push(...rows)
       if (!helpSeen) lines.push(...note(ref ? 'First button: fills the prompt, sends nothing. Others: apply at once.' : did ? 'First button: fills the prompt, sends nothing. I did it: recorded at once, PREREQUISITES.md at the next apply.' : 'The button fills the prompt; nothing is sent.'))
     }
@@ -1358,11 +1370,11 @@ export function wrap(s, n) {
 
 const NATURES = ['code', 'test', 'text', 'report', 'other']
 /**
- * The summary of a finished plan (1.0.0), in place of the lines of a run: cumulated time of the runs, phases, extra attempts per
+ * The summary of a finished plan (0.26.0), in place of the lines of a run: cumulated time of the runs, phases, extra attempts per
  * task, rejections by nature (the gaps that start with [code], [test], [text], [report] or [other]; no line if none does).
- * @param {Snapshot} inst @param {ReturnType<typeof summarize>} s @param {number} inner @returns {Line[]}
+ * @param {Snapshot} inst @param {ReturnType<typeof summarize>} s @param {number} inner @param {import('../types/index.d.ts').Life | null} [life] @returns {Line[]}
  */
-function summaryLines(inst, s, inner) {
+function summaryLines(inst, s, inner, life = null) {
   const active = inst.tasks.filter(t => t.status !== 'cancelled')
   const timed = inst.runs.filter(r => r.start != null && r.end != null)
   const ms = timed.reduce((k, r) => k + Math.max(0, /** @type {number} */ (r.end) - /** @type {number} */ (r.start)), 0)
@@ -1378,15 +1390,87 @@ function summaryLines(inst, s, inner) {
   lines.push([{ t: 'attempts ', d: true }, ...(retries.length ? [{ t: `${extra} more` }, ...(list ? [{ t: ` · ${list}`, d: true }] : [])] : [{ t: 'none more' }])])
   const rejected = NATURES.filter(k => natures[k])
   if (rejected.length) lines.push([{ t: 'rejected ', d: true }, { t: rejected.map(k => `[${k}] ${natures[k]}`).join(' · ') }])
+  const tokens = tokensLine(life, inner)
+  if (tokens) lines.push(tokens)
   return lines
+}
+
+// The tokens of the measures file (0.27.0, plans/<name>/usage.json, written by scripts/usage.mjs; the mod reads it as it reads
+// progress.json, an unreadable file counts as absent). Only what is measured is shown: a count that is missing, or zero, gives
+// no value, and no line when nothing is left. "Tokens" are the input, the output and the cache creation; the cache reads are
+// not added to them, they make the share "read from the cache".
+const count = (/** @type {unknown} */ n) => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0)
+const spent = (/** @type {any} */ x) => count(x?.input_tokens) + count(x?.output_tokens) + count(x?.cache_creation_input_tokens)
+/** 950, 12k, 1.1M. @param {number} n */
+const tokenText = n => (n < 1000 ? String(n) : n < 1e6 ? `${n < 1e4 ? (n / 1e3).toFixed(1).replace(/\.0$/, '') : Math.round(n / 1e3)}k` : `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M`)
+/** The runs of the measures file with their tokens. @param {import('../types/index.d.ts').Life | null | undefined} life @returns {{ run: number, tokens: any }[]} */
+function measuredRuns(life) {
+  const runs = /** @type {any} */ (life?.measures?.usage)?.runs
+  return Array.isArray(runs) ? runs.filter(r => r && typeof r === 'object' && r.tokens && typeof r.tokens === 'object') : []
+}
+
+/** The name of a limit of the plan. @param {string} kind */
+const limitName = kind => (kind === 'five_hour' ? '5 h limit' : kind === 'seven_day' ? 'weekly limit' : 'usage limit')
+
+/**
+ * The line "cost" of the run card (0.27.0): the tokens of this run (measures file), and, while the run is live, the context
+ * of the pilot and the limits of the plan as $.session.usage() gives them. Null when nothing of it is measured. Parts that do
+ * not fit are dropped from the end.
+ * @param {Snapshot} inst @param {boolean} live @param {import('../types/index.d.ts').Life | null | undefined} life @param {number} inner @returns {Line | null}
+ */
+function costLine(inst, live, life, inner) {
+  /** @type {string[]} */
+  const parts = []
+  const mine = measuredRuns(life).find(r => r.run === inst.run?.number)
+  const total = mine ? spent(mine.tokens.total) : 0
+  if (total) parts.push(`${tokenText(total)} tokens this run`)
+  const session = /** @type {any} */ (live ? life?.measures?.session : null)
+  const percent = (/** @type {unknown} */ p) => (typeof p === 'number' && Number.isFinite(p) && p >= 0 ? `${Math.round(p)}%` : null)
+  const ctx = percent(session?.context?.percent)
+  if (ctx) parts.push(`pilot ctx ${ctx}`)
+  for (const l of Array.isArray(session?.rateLimits) ? session.rateLimits : []) {
+    const p = percent(l?.percentUsed)
+    if (p && typeof l.kind === 'string') parts.push(`${limitName(l.kind)} ${p}`)
+  }
+  while (parts.length > 1 && [...parts.join(' · ')].length > inner - 8) parts.pop()
+  return parts.length ? [{ t: 'cost    ', d: true }, { t: cut(parts.join(' · '), Math.max(16, inner - 8)) }] : null
+}
+
+/**
+ * The line "tokens" of the summary of a finished plan (0.27.0): what the agents spent over every run, the pilot apart, and the
+ * share read from the cache (cache reads over input, output, cache creation and cache reads, all requests). Null when nothing is measured.
+ * @param {import('../types/index.d.ts').Life | null | undefined} life @param {number} inner @returns {Line | null}
+ */
+function tokensLine(life, inner) {
+  const runs = measuredRuns(life)
+  const sum = (/** @type {(r: any) => number} */ f) => runs.reduce((k, r) => k + f(r), 0)
+  const all = sum(r => spent(r.tokens.total)), pilot = sum(r => spent(r.tokens.pilot))
+  const agents = all - pilot
+  const read = sum(r => count(r.tokens.total?.cache_read_input_tokens)), seen = all + read
+  /** @type {string[]} */
+  const parts = []
+  if (agents > 0) parts.push(`${tokenText(agents)} by agents`)
+  if (pilot > 0) parts.push(`pilot ${tokenText(pilot)}`)
+  if (read > 0 && seen > 0) parts.push(`${Math.round((read / seen) * 100)}% from the cache`)
+  return parts.length ? [{ t: 'tokens   ', d: true }, { t: cut(parts.join(' · '), Math.max(16, inner - 9)) }] : null
+}
+
+/**
+ * The line of the run card when a limit of the plan is reached (0.27.0): "limit    5 h limit reached · resets in 2 h 05",
+ * the time of the reset only when it is given. @param {{ kind: string, resetsAt: number | null }} limit @param {number} now @param {number} inner @returns {Line}
+ */
+function limitLine(limit, now, inner) {
+  const name = limitName(limit.kind)
+  const text = `${name} reached${limit.resetsAt != null && limit.resetsAt > now ? ` · resets in ${duration(limit.resetsAt - now)}` : ''} · the run waits, no task is silent`
+  return [{ t: 'limit   ', d: true }, { t: cut(text, Math.max(16, inner - 8)), c: 'warning' }]
 }
 
 /**
  * The last run: phases as a timeline, bar by status with its counts, duration, time per step, and what comes next when it
- * is finished (resume, or the PR draft when the plan is finished).
- * @param {Snapshot} inst @param {number} now @param {number} columns @param {boolean} animated @returns {Card}
+ * is finished (resume, or the PR draft when the plan is finished). `life` (0.27.0): the limit of the plan that is reached.
+ * @param {Snapshot} inst @param {number} now @param {number} columns @param {boolean} animated @param {import('../types/index.d.ts').Life | null} [life] @returns {Card}
  */
-export function runCard(inst, now, columns, animated) {
+export function runCard(inst, now, columns, animated, life = null) {
   const s = summarize(inst, now), r = inst.run, inner = columns - 4, dir = dirOf(inst)
   if (!r) return { id: 'run', color: 'subtle', title: [{ t: 'No run yet', b: true }], meta: [], lines: [[{ t: `The first /orchestre:run ${dir} will open it.`, d: true }]] }
   const cur = runPhase(inst), runLive = r.status === 'in-progress'
@@ -1401,17 +1485,22 @@ export function runCard(inst, now, columns, animated) {
   // The time of the run; the parallelism goes first when the card lacks room (0.13.1)
   /** @param {boolean} parallel @returns {Line} */
   const timeLine = parallel => [{ t: 'time    ', d: true }, { t: duration(s.duration) }, ...(parallel && r.parallelism ? [{ t: ` · ${r.parallelism} in parallel`, d: true }] : []), ...(retries ? [{ t: ' · ', d: true }, { t: `${retries} more ${retries > 1 ? 'attempts' : 'attempt'}` }] : []), ...(autoCount ? [{ t: ' · ', d: true }, { t: plural(autoCount, 'auto-decision') }] : [])]
-  // A finished plan (1.0.0): the summary, in place of the lines of the run
+  // A finished plan (0.26.0): the summary, in place of the lines of the run
   const finished = s.allMerged && !runLive
   /** @type {Line[]} */
-  const lines = finished ? summaryLines(inst, s, inner) : [
+  const lines = finished ? summaryLines(inst, s, inner, life) : [
     [{ t: 'phases  ', d: true }, ...phaseTimeline(s.phases, cur, Math.max(8, Math.min(40, inner - 24))), ...(s.phases.length <= 10 ? [{ t: `   phase ${cur}/${s.maxPhase}`, d: true }] : [])],
     [{ t: 'tasks   ', d: true }, ...classBar(activeTasks, classOf, Math.max(8, Math.min(30, inner - 36)), now, animated), { t: `  ${s.done}/${s.total}`, b: true },
       ...n.flatMap((k, i) => (k ? [{ t: '   ■', c: /** @type {typeof CLASSES[number]} */ (CLASSES[i]).c }, { t: ` ${k}` }] : []))],
     width(timeLine(true)) <= inner ? timeLine(true) : timeLine(false),
   ]
+  // A limit of the plan reached (0.27.0): the run waits for it to reset (Claude Code goes on by itself), nobody is silent
+  if (runLive && !finished && life?.limit) lines.push(limitLine(life.limit, now, inner))
   const steps = finished ? [] : timePerStep(inst, now)
   if (steps.length) lines.push(...stepLines(steps.map(([e, ms]) => [{ t: `${SHORT_STEP[e] || e} ${chrono(ms)}`, c: STEP_COLOR[e] || 'subtle' }]), inner - 8).map((l, i) => [{ t: i ? '        ' : 'steps   ', d: true }, ...l]))
+  // The cost and the limits (0.27.0), from the measures; nothing measured, no line
+  const cost = finished || inst.demo ? null : costLine(inst, runLive, life, inner)
+  if (cost) lines.push(cost)
   if (!runLive && !finished && r.detail) lines.push([{ t: 'detail  ', d: true }, { t: cut(r.detail, Math.max(16, inner - 10)) }])
   if (!runLive) {
     // A button, without a key (0.16.0); after it the resume command, dim, cut when the card lacks room: the prompt keeps it
@@ -1472,6 +1561,8 @@ const TIME_WIDTH = 7
 // (0.19.0), then to what the task does, up to its longest text on the card and 24 cells at most ("fix attempt 2
 // (worktree)"), then to the timeline up to 26, to the title again up to 48, and what remains to what the task does
 const MIN_TITLE = 10, MIN_TIMELINE = 8, MIN_WHAT = 16
+// With a sign of life after it (0.27.0), what the task does keeps at least this many cells before the sign
+const MIN_SIGNED_WHAT = 8
 const TITLE_FIRST = 28, TITLE_LAST = 48
 // Below this width the timeline goes: the room goes to the title, the duration and the step stay (0.19.0)
 const TIMELINE_COLUMNS = 80
@@ -1502,11 +1593,29 @@ function retriesText(retries, n, max = 3) {
 /** A task merged a moment ago: a badge in place of what it does. @param {TaskView} t @param {number} now */
 const justMerged = (t, now) => isMerged(t) && t.end != null && now - t.end < NEWS_MS / 2
 /**
- * What the card shows under each phase: the detailed tasks (touched by the last run, or waiting for someone), and the
- * tasks to do of the phase of the run, 6 at most.
- * @param {Snapshot} inst @param {number} now
+ * The sign of life of a task in progress (0.27.0), at the end of its line: "active 0:12" (the age of the last activity of
+ * its agents, from the hooks of the mod), "silent 12 min" in the alert color beyond QUIET_MS, or "limit reached" (dim, no
+ * alert) when `$.session.usage()` says a limit of the plan is reached: the run waits, nobody is silent. Without activity
+ * known for the task (no hooks, or no agent tied to it), the age of its last step read in progress.json stands in. null
+ * when `life` is not given (a mod without the hooks that feed it), for the demo, outside an active run, or when no age is known.
+ * @param {Snapshot} inst @param {TaskView} t @param {number} now @param {import('../types/index.d.ts').Life | null | undefined} life @returns {Piece | null}
  */
-function shownTasks(inst, now) {
+export function signOf(inst, t, now, life) {
+  if (!life || inst.demo || !activeRun(inst, now) || !t.step || isMerged(t)) return null
+  const from = life.activity[t.id] ?? stepsOf(inst, t, now).at(-1)?.[0] ?? null
+  if (from == null) return null
+  const age = Math.max(0, now - from)
+  if (age < QUIET_MS) return { t: `active ${chrono(age)}`, d: true }
+  if (life.limit) return { t: 'limit reached', d: true }
+  return { t: `silent ${Math.floor(age / 60000)} min`, c: 'warning', b: true }
+}
+/**
+ * What the card shows under each phase: the detailed tasks (touched by the last run, or waiting for someone), and the
+ * tasks to do of the phase of the run, 6 at most. `signs`: the sign of life of each task in progress (0.27.0), `signW` the
+ * width of the widest.
+ * @param {Snapshot} inst @param {number} now @param {import('../types/index.d.ts').Life | null} [life]
+ */
+function shownTasks(inst, now, life = null) {
   const s = summarize(inst, now), live = !!s.run, f = runWindow(inst, now)
   const cur = live ? runPhase(inst) : s.current?.number ?? null
   const touched = /** @param {TaskView} t */ t => !!f && ((t.start != null && t.start >= f.start) || (t.end != null && t.end >= f.start) || (live && !!t.step))
@@ -1518,7 +1627,10 @@ function shownTasks(inst, now) {
     const todo = p.number === cur ? ts.filter(t => !isMerged(t) && !detail.includes(t)) : []
     return { p, ts, detail, todo }
   })
-  return { s, live, cur, phases, waits }
+  /** @type {Map<string, Piece>} */
+  const signs = new Map()
+  if (life) for (const { detail } of phases) for (const t of detail) { const sign = signOf(inst, t, now, life); if (sign) signs.set(t.id, sign) }
+  return { s, live, cur, phases, waits, signs, signW: Math.max(0, ...[...signs.values()].map(p => [...p.t].length)) }
 }
 
 /**
@@ -1527,11 +1639,15 @@ function shownTasks(inst, now) {
  * when the title would keep less than 24 cells with it, or less than its longest title when that is shorter (0.19.0).
  * The timeline column is 0 under 80 columns. What the task does takes the width of its longest text on the card
  * (0.13.1): the title gets the rest, and the columns move when that text gets longer during a run. `bare` is the
- * width of the title of a task with neither a timeline nor a duration: it takes the room of both.
- * @param {Snapshot} inst @param {number} now @param {number} columns
+ * width of the title of a task with neither a timeline nor a duration: it takes the room of both. With signs of life
+ * (0.27.0, `life`), what the task does keeps room for the widest one after it (`sign` is its width, 0 without): that
+ * column grows before the title does, and the least room of the title stays; below the width where 8 cells of the step
+ * and the sign fit, the lines go without a sign.
+ * @param {Snapshot} inst @param {number} now @param {number} columns @param {import('../types/index.d.ts').Life | null} [life]
  */
-export function taskGrid(inst, now, columns) {
-  const shown = shownTasks(inst, now)
+export function taskGrid(inst, now, columns, life = null) {
+  const shown = shownTasks(inst, now, life)
+  const extra = shown.signW ? GAP + shown.signW : 0
   const longest = Math.max(0, ...shown.phases.flatMap(x => [
     ...x.detail.map(t => (justMerged(t, now) ? 8 : width(whatColored(t, shown.live, ruled(inst, t), 999, shown.waits.has(t.id) ? waitCell(shown.waits.get(t.id) ?? null, now, 999) : null)))),
     ...x.todo.slice(0, 6).map(t => [...what(t, shown.live)].length),
@@ -1546,12 +1662,19 @@ export function taskGrid(inst, now, columns) {
   /** The widths of the title, the timeline and what the task does, with or without a model column of `model` cells. @param {number} model */
   const widths = model => {
     const fixed = lead + GAP + (withTimeline ? GAP : 0) + TIME_WIDTH + GAP + (model ? model + GAP : 0)
-    const least = MIN_TITLE + (withTimeline ? MIN_TIMELINE : 0) + MIN_WHAT
+    const minWhat = extra ? Math.max(MIN_WHAT, MIN_SIGNED_WHAT + extra) : MIN_WHAT
+    const least = MIN_TITLE + (withTimeline ? MIN_TIMELINE : 0) + minWhat
     let rest = Math.max(0, columns - fixed - least)
     /** @param {number} v @param {number} to */
     const grow = (v, to) => { const k = Math.max(0, Math.min(rest, to - v)); rest -= k; return v + k }
-    let title = grow(MIN_TITLE, Math.min(need, TITLE_FIRST))
-    let doing = grow(MIN_WHAT, Math.min(24, longest))
+    let title, doing
+    if (extra) {
+      doing = grow(minWhat, Math.min(24, longest) + extra)
+      title = grow(MIN_TITLE, Math.min(need, TITLE_FIRST))
+    } else {
+      title = grow(MIN_TITLE, Math.min(need, TITLE_FIRST))
+      doing = grow(MIN_WHAT, Math.min(24, longest))
+    }
     const timeline = withTimeline ? grow(MIN_TIMELINE, 26) : 0
     title = grow(title, Math.min(need, TITLE_LAST))
     doing += rest
@@ -1569,19 +1692,20 @@ export function taskGrid(inst, now, columns) {
   const atModel = atTime + TIME_WIDTH + GAP
   // A task with neither a timeline nor a duration (not started, waiting) gives its title the room of both (0.19.0)
   const bare = atModel - GAP - lead
-  return { id, lead, title, bare, timeline, model, what: doing, at: { title: lead, timeline: atTimeline, time: atTime, model: atModel, what: atModel + (model ? model + GAP : 0) } }
+  return { id, lead, title, bare, timeline, model, what: doing, sign: extra ? shown.signW : 0, at: { title: lead, timeline: atTimeline, time: atTime, model: atModel, what: atModel + (model ? model + GAP : 0) } }
 }
 
 /**
  * The tasks: one line per phase (one square per task), then, under the phases where something happens, one line per task
  * with its timeline over the time of the last run, its duration, its model and what it does, on the grid of taskGrid. A
- * task closed in an earlier run keeps a short line; the tasks to do of the current phase are capped at 6.
- * @param {Snapshot} inst @param {number} now @param {number} columns @param {boolean} [animated] @returns {Line[]}
+ * task closed in an earlier run keeps a short line; the tasks to do of the current phase are capped at 6. A task in
+ * progress ends with its sign of life (0.27.0, `life`), in a column of its own after what it does.
+ * @param {Snapshot} inst @param {number} now @param {number} columns @param {boolean} [animated] @param {import('../types/index.d.ts').Life | null} [life] @returns {Line[]}
  */
-export function taskLines(inst, now, columns, animated = false) {
-  const { s, live, cur, phases, waits } = shownTasks(inst, now)
+export function taskLines(inst, now, columns, animated = false, life = null) {
+  const { s, live, cur, phases, waits, signs } = shownTasks(inst, now, life)
   const classOf = classifier(inst, now)
-  const G = taskGrid(inst, now, columns)
+  const G = taskGrid(inst, now, columns, life)
   /** The glyph and the id, up to the title. @param {TaskView} t @param {Piece} g @returns {Line} */
   const lead = (t, g) => [{ t: '  ' }, g, { t: ' ' }, { t: column(t.id, G.id), b: true }, spaces(G.lead - 4 - G.id)]
   /** @param {string} x @returns {Piece} */
@@ -1637,7 +1761,11 @@ export function taskLines(inst, now, columns, animated = false) {
         line.push(time(chrono(elapsed)), ...model(t))
       }
       if (justMerged(t, now)) line.push({ t: ' merged ', c: 'inverseText', f: 'success', b: true })
-      else line.push(...whatColored(t, live, ruled(inst, t), G.what, wait))
+      else if (G.sign && signs.has(t.id)) {
+        // What the task does, padded to its room, then the sign of life in the column after it
+        const doing = whatColored(t, live, ruled(inst, t), G.what - GAP - G.sign, wait)
+        line.push(...doing, spaces(G.what - G.sign - width(doing)), /** @type {Piece} */ (signs.get(t.id)))
+      } else line.push(...whatColored(t, live, ruled(inst, t), G.what, wait))
       out.push(line)
     }
     // A task to do: its title over the room of the timeline and the duration, then the planned model in the same column as
@@ -1662,23 +1790,30 @@ function logText(inst, j) {
   return (m && challenged(inst, /** @type {string} */ (m[1]), /** @type {string} */ (m[2]), /** @type {string} */ (m[3]))) || j.text
 }
 /**
- * The log in groups (1.0.0): neighboring `pilot` entries whose text is the same but for the task id are one group (the entry shown is the last, the text has no id); any other entry is a group of one.
+ * The log in groups (0.26.0): neighboring `pilot` entries whose text is the same but for the task id are one group (the entry shown is the last, the text has no id); any other entry is a group of one.
+ * The id counts as a whole word only (T1 is not the start of T10), and the name after "by the pilot: " stays out of the key: the
+ * entries [ ✓ All done ] writes, one per auto-decision closed, each with its own title, are one group; the name shows when
+ * the group has only one. An entry that starts with its id ("T03: cancelled by the pilot") loses it, colon included.
  * @param {Snapshot['log']} js @returns {{ j: Snapshot['log'][number], ids: string[], size: number, text: string }[]}
  */
 function logGroups(js) {
-  /** @type {{ j: Snapshot['log'][number], ids: string[], size: number, text: string }[]} */
+  /** @type {{ j: Snapshot['log'][number], ids: string[], size: number, base: string, names: Set<string | null> }[]} */
   const out = []
   /** @type {string | null} */
   let key = null
   for (const j of js) {
-    const id = j.kind === 'pilot' && j.task != null ? j.task : null
-    const k = id == null ? null : j.text.split(id).join('\u0000')
+    const pilot = j.kind === 'pilot', id = pilot && j.task != null ? j.task : null
+    const bare = id == null ? j.text : j.text.replace(new RegExp(`(?<![\\w-])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'g'), '\u0000')
+    const named = pilot ? / by the pilot: /.exec(bare) : null
+    const k = !pilot ? null : named ? bare.slice(0, named.index + 13) : bare
+    // The name as written, ids included
+    const name = named ? j.text.slice(j.text.indexOf(' by the pilot: ') + 15) : null
     const g = out.at(-1)
-    if (k != null && k === key && g) { g.j = j; g.ids.push(/** @type {string} */ (id)); g.size++; continue }
+    if (k != null && k === key && g) { g.j = j; if (id != null) g.ids.push(id); g.size++; g.names.add(name); continue }
     key = k
-    out.push({ j, ids: id == null ? [] : [id], size: 1, text: k == null ? j.text : k.replace(/ of \u0000/, '').replace(/\u0000/g, '') })
+    out.push({ j, ids: id == null ? [] : [id], size: 1, base: k == null ? j.text : k.replace(/^\u0000:? /, '').replace(/ of \u0000/, '').replace(/\u0000/g, ''), names: new Set([name]) })
   }
-  return out
+  return out.map(({ j, ids, size, base, names }) => { const [name] = names; return { j, ids, size, text: names.size === 1 && name != null ? `${base}: ${name}` : base } })
 }
 /** The ids of a group, "SC01 SC05 SC11 ×2": each once, in order, with its count when it is more than one. @param {string[]} ids */
 function groupIds(ids) {
@@ -1696,7 +1831,7 @@ export function logCard(inst, now, columns, full) {
       const j = g.j, m = mark(j), room = Math.max(16, inner - 18)
       if (g.size === 1) return [{ t: age(j.at, now).padStart(6), d: true }, { t: '  ' }, { t: column(j.task ?? (j.kind === 'run' || j.kind === 'error' ? 'run' : 'plan'), 6), c: m.c, d: m.d, b: !m.d }, m, { t: ` ${cut(logText(inst, j), room)}` }]
       // Ids first, so that the cut takes the text
-      return [{ t: age(j.at, now).padStart(6), d: true }, { t: '  ' }, { t: column('plan', 6), c: m.c, d: m.d, b: !m.d }, m, { t: ` ${cut(`${groupIds(g.ids)} · ${g.size}× ${g.text}`, room)}` }]
+      return [{ t: age(j.at, now).padStart(6), d: true }, { t: '  ' }, { t: column('plan', 6), c: m.c, d: m.d, b: !m.d }, m, { t: ` ${cut(`${g.ids.length ? `${groupIds(g.ids)} · ` : ''}${g.size}× ${g.text}`, room)}` }]
     })
     : [[{ t: 'Empty log.', d: true }]]
   const rest = inst.log.length - shown
@@ -1743,14 +1878,14 @@ export function since(inst, t0, now) {
  * The whole pane: a header (overall state, legend, legend of the demo, what changed since the last visit), then the
  * cards. Below BORDER_COLUMNS columns, the cards lose their border.
  * @param {Snapshot} inst @param {number} now @param {number} columns
- * @param {{ animated?: boolean, fullLog?: boolean, since?: number | null, selected?: string | null, page?: number, editing?: boolean, draft?: string | null, last?: LastAction | null, unfolded?: boolean, expanded?: boolean, helpSeen?: boolean, version?: string | null }} [options]
+ * @param {{ animated?: boolean, fullLog?: boolean, since?: number | null, selected?: string | null, page?: number, editing?: boolean, draft?: string | null, last?: LastAction | null, unfolded?: boolean, expanded?: boolean, helpSeen?: boolean, version?: string | null, life?: import('../types/index.d.ts').Life | null }} [options]
  * page, editing, draft and last: the page of "Your turn", the text of the detail card being edited, what is typed in its
- * field, the last action of the pane (0.16.0); unfolded: the auto-decisions have their own lines (1.0.0); expanded, helpSeen: the whole
- * detail card, no help note in it any more (1.0.0); version: the version of the plugin, after ORCHESTRE in the header (1.0.0), null
- * when plugin.json cannot be read
+ * field, the last action of the pane (0.16.0); unfolded: the auto-decisions have their own lines (0.26.0); expanded, helpSeen: the whole
+ * detail card, no help note in it any more (0.26.0); version: the version of the plugin, after ORCHESTRE in the header (0.26.0), null
+ * when plugin.json cannot be read; life: the signs of life of the tasks in progress and the limit reached (0.27.0), null: no sign, as in 0.26.0
  * @returns {{ header: Line[], cards: Card[], borders: boolean, selection: string | null }}
  */
-export function pane(inst, now, columns, { animated = false, fullLog = false, since: t0 = null, selected = null, page = 0, editing = false, draft = null, last = null, unfolded = false, expanded = false, helpSeen = false, version = null } = {}) {
+export function pane(inst, now, columns, { animated = false, fullLog = false, since: t0 = null, selected = null, page = 0, editing = false, draft = null, last = null, unfolded = false, expanded = false, helpSeen = false, version = null, life = null } = {}) {
   const s = summarize(inst, now), r = inst.run
   const yourTurn = yourTurnCard(inst, now, columns, selected, { page, last, unfolded })
   // The detail card of the selected item of "Your turn", right above it (0.14.0); its text being edited (0.16.0)
@@ -1784,8 +1919,8 @@ export function pane(inst, now, columns, { animated = false, fullLog = false, si
     if (detail) cards.push(detail)
     if (yourTurn) cards.push(yourTurn)
   }
-  cards.push(runCard(inst, now, columns, animated))
-  cards.push({ id: 'tasks', color: null, title: [{ t: 'tasks', b: true }, { t: ` · ${s.inProgress.length} in progress · ${s.total} in total`, d: true }], meta: [], lines: taskLines(inst, now, columns, animated) })
+  cards.push(runCard(inst, now, columns, animated, life))
+  cards.push({ id: 'tasks', color: null, title: [{ t: 'tasks', b: true }, { t: ` · ${s.inProgress.length} in progress · ${s.total} in total`, d: true }], meta: [], lines: taskLines(inst, now, columns, animated, life) })
   cards.push(logCard(inst, now, columns, fullLog))
   // selection: the selected item, if still there; register.tsx forgets it otherwise
   return { header, cards, borders: columns >= BORDER_COLUMNS, selection: detail && !closed ? selected : null }
@@ -1822,11 +1957,11 @@ export function statusLine(inst, now) {
 /** A line as plain text. @param {Line} l */
 export const plainText = l => l.map(m => m.t).join('').replace(/\s+$/, '')
 
-/** The state as text, where nothing is drawn (`/progress text`, pane refused): the version, the banner, then the cards. @param {Snapshot} inst @param {number} now @param {string | null} [version] */
-export function stateText(inst, now, version = null) {
+/** The state as text, where nothing is drawn (`/progress text`, pane refused): the version, the banner, then the cards. @param {Snapshot} inst @param {number} now @param {string | null} [version] @param {import('../types/index.d.ts').Life | null} [life] */
+export function stateText(inst, now, version = null, life = null) {
   const b = banner(inst, now, 120)
   const out = [...(version ? [`orchestre ${version}`] : []), b ? plainText(b) : inst.planClosed != null ? `${inst.plan}: plan closed` : `${inst.plan}: no run noted in progress.json`]
-  for (const c of pane(inst, now, 104, { version }).cards) {
+  for (const c of pane(inst, now, 104, { version, life }).cards) {
     out.push('', plainText([...c.title, ...(c.meta.length ? [{ t: '   ' }, ...c.meta] : [])]))
     for (const l of c.lines) out.push(plainText(l))
   }
@@ -1867,7 +2002,7 @@ export function prText(inst, now) {
 }
 
 /** A notification that asks for someone: task that needs a human, blocked or failed, run stopped or in error. @param {string} m */
-export const isImportant = m => / waits for a human$|^✗ |^Run stopped|\): error|^\? \S+: \d+ issues? to settle now|^▶ \S+ starts without your ruling/.test(m)
+export const isImportant = m => / waits for a human$|^✗ |^Run stopped|\): error|^\? \S+: \d+ issues? to settle now|^▶ \S+ starts without your ruling|^◌ \S+ is silent/.test(m)
 
 /**
  * What deserves a notification between two reads: run started or finished, phase finished, task that needs a human,

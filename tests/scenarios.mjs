@@ -3409,4 +3409,169 @@ await test('EF1: a task on sonnet in a worktree, marked challenge, with deviatio
   assert.deepEqual(Object.keys(rawStep(calls, 'T05 · fix 1')).sort(), ['_digest', 'model', 'rejection', 'step', 'task'])
   drained('EF1', q)
 })
+// ——— 0.27.0: measures of the workflow (plan v1, V12) ———
+const mine = (res, m) => res.measures.filter(x => x.measure === m).map(x => [x.task, x.step ?? null, x.value, x.note ?? null])
+await test('MS1: three tasks, one depending on another — measures at each start: tasks in progress, ready not launched, not ready and why, worktree and why', async () => {
+  const T02 = { ...T00, id: 'T02', title: 'First', file: 'plans/p/tasks/T02.md', resources: [] }
+  const T03 = { ...T02, id: 'T03', title: 'Depends', file: 'plans/p/tasks/T03.md', depends_on: ['T02'] }
+  const T04 = { ...T02, id: 'T04', title: 'Alone', file: 'plans/p/tasks/T04.md' }
+  const tt = id => ({ [`${id} · worker`]: [report(id, { branch: `task/${id}`, path: `/wt/${id}` })], [`${id} · verification`]: [ok(id)], [`${id} · evaluation`]: [{ verdict: 'pass' }], [`${id} · merge`]: [MOK], [`${id} · progress`]: [SOK] })
+  const { res, calls, logs, q } = await scenario('MS1', { 'plan-reader': [plan(T02, T03, T04)], ...tt('T02'), ...tt('T03'), ...tt('T04') })
+  assert.equal(res.status, 'finished')
+  // Every entry is a record of kind "workflow" for usage.mjs, without a run (the pilot gives it)
+  assert.ok(res.measures.length && res.measures.every(x => x.kind === 'workflow' && typeof x.measure === 'string' && !('run' in x)), JSON.stringify(res.measures))
+  // T02 and T04 start in the same pass of the scheduling loop, T02 first (T04 can overlap it), then T04 while T02 runs; the
+  // measures are taken once the pass has launched both: two in progress, no ready task left waiting, T03 waits for T02
+  assert.deepEqual(mine(res, 'tasks-in-progress').slice(0, 2), [['T02', null, 2, null], ['T04', null, 2, null]])
+  assert.deepEqual(mine(res, 'ready-not-launched').slice(0, 2), [['T02', null, 0, null], ['T04', null, 0, null]])
+  assert.deepEqual(mine(res, 'not-ready').slice(0, 2), [['T02', null, 'T03 (dependency)', null], ['T04', null, 'T03 (dependency)', null]])
+  assert.deepEqual(mine(res, 'worktree').slice(0, 2), [['T02', null, 'canOverlap', null], ['T04', null, 'running', null]])
+  // T03 starts once T02 is merged: nothing else waits, and it has no other task in progress or one that it overlaps
+  assert.ok(mine(res, 'tasks-in-progress').some(x => x[0] === 'T03') && mine(res, 'not-ready').find(x => x[0] === 'T03')[2] === null)
+  assert.equal(mine(res, 'tasks-in-progress').length, 3)
+  for (const l of ['measures: T02 starts, 2 in progress, 0 ready not launched, not ready: T03 (dependency), worktree: canOverlap', 'measures: T04 starts, 2 in progress, 0 ready not launched, not ready: T03 (dependency), worktree: running']) assert.ok(logs.includes(l), l + '\n' + logs.join('\n'))
+  // Nothing of the measures reaches an agent: no model choice either, so no such entry
+  assert.ok(!calls.some(c => c.prompt.includes('tasks-in-progress')), 'the measures stay out of the prompts')
+  assert.deepEqual(mine(res, 'model-choice-call').concat(mine(res, 'model-choice-ladder')), [])
+  drained('MS1', q)
+})
+await test('MS2: a shared resource and an open prerequisite are named as the reason a task is not ready; a task alone in the main checkout has no worktree entry', async () => {
+  const T02 = { ...T00, id: 'T02', title: 'First', file: 'plans/p/tasks/T02.md', resources: ['r'] }
+  const T03 = { ...T02, id: 'T03', title: 'Same resource', file: 'plans/p/tasks/T03.md' }
+  const T04 = { ...T02, id: 'T04', title: 'Prerequisite', file: 'plans/p/tasks/T04.md', resources: [], open_prerequisites: ['H1'] }
+  const tt = id => ({ [`${id} · worker`]: [report(id, { branch: `task/${id}` })], [`${id} · verification`]: [ok(id)], [`${id} · evaluation`]: [{ verdict: 'pass' }], [`${id} · merge`]: [MOK], [`${id} · progress`]: [SOK] })
+  const { res, q } = await scenario('MS2', { 'plan-reader': [plan(T02, T03, T04)], ...tt('T02'), ...tt('T03') })
+  assert.equal(res.status, 'partial')
+  assert.deepEqual(mine(res, 'not-ready'), [['T02', null, 'T03 (shared resource), T04 (open prerequisite)', null], ['T03', null, 'T04 (open prerequisite)', null]])
+  assert.deepEqual(mine(res, 'tasks-in-progress'), [['T02', null, 1, null], ['T03', null, 1, null]])
+  assert.deepEqual(mine(res, 'ready-not-launched'), [['T02', null, 0, null], ['T03', null, 0, null]])
+  assert.deepEqual(mine(res, 'worktree'), [])
+  drained('MS2', q)
+})
+await test('MS3: a model choice — what the call returned beside what the ladder gives, for each fix; no call for a task on opus; the decisions stay those of M2 and M3', async () => {
+  const A1 = '[code] module architecture to rework', A2 = '[text] typo in the message'
+  const a = await scenario('MS3 a', {
+    'plan-reader': [planOpened(TM('sonnet'))], 'T05 · worker': [report5(0)],
+    'T05 · verification': [ok5(1), ok5(2), withProgress({ ok: false, results: [{ command: 'npm test', code: 1, excerpt: '1 failed' }], failures: [{ command: 'npm test', excerpt: '1 failed' }] })],
+    'T05 · evaluation': [fail5(A1), fail5(A2)],
+    'T05 · model choice 1': [{ model: 'opus', effort: 'xhigh', reason: "gap in the module's architecture" }], 'T05 · model choice 2': [{ model: 'haiku', effort: 'low', reason: 'text typo' }],
+    'T05 · fix 1': [report5(1)], 'T05 · fix 2': [report5(2)],
+    'T05 · replanning': [NOTHING], 'T05 · progress': [withProgress(SOK)], 'run end · progress': [COK] }, AP)
+  // The ladder of attempt 1 is sonnet, of attempt 2 opus, at the task's effort (high, the task having none); the call returned opus/xhigh, then haiku/low
+  assert.deepEqual(mine(a.res, 'model-choice-call'), [['T05', 'fix 1', 'opus/xhigh', null], ['T05', 'fix 2', 'haiku/low', null]])
+  assert.deepEqual(mine(a.res, 'model-choice-ladder'), [['T05', 'fix 1', 'sonnet/high', 'chosen opus/xhigh'], ['T05', 'fix 2', 'opus/high', 'chosen sonnet/high']])
+  assert.ok(a.logs.includes('measures: T05 model choice, fix 1: call opus/xhigh, ladder sonnet/high, chosen opus/xhigh'), a.logs.join('\n'))
+  assert.deepEqual(['T05 · fix 1', 'T05 · fix 2'].map(l => byLabel(a.calls, l)[0].opts.model), ['opus', 'sonnet'])
+  assert.ok(!a.calls.some(c => c.prompt.includes('model-choice-call')), 'the measures stay out of the prompts')
+  drained('MS3 a', a.q)
+  // A call without an answer: null, and the ladder is chosen
+  const b = await scenario('MS3 b', { 'plan-reader': [planOpened(TM('sonnet'))], 'T05 · worker': [report5(0)], 'T05 · verification': [ok5(1), ok5(2)], 'T05 · evaluation': [fail5(A1), withProgress({ verdict: 'pass' })], 'T05 · model choice 1': [null], 'T05 · fix 1': [report5(1)], ...end5() }, AP)
+  assert.deepEqual(mine(b.res, 'model-choice-call'), [['T05', 'fix 1', null, 'call without an answer']])
+  assert.deepEqual(mine(b.res, 'model-choice-ladder'), [['T05', 'fix 1', 'sonnet/high', 'chosen sonnet/high']])
+  drained('MS3 b', b.q)
+  // A task on opus: no call, so the ladder alone
+  const c = await scenario('MS3 c', { 'plan-reader': [planOpened(TM('opus', { effort: 'xhigh' }))], 'T05 · worker': [report5(0)], 'T05 · verification': [ok5(1), ok5(2)], 'T05 · evaluation': [fail5('[code] M'), withProgress({ verdict: 'pass' })], 'T05 · fix 1': [report5(1)], ...end5() }, AP)
+  assert.deepEqual(mine(c.res, 'model-choice-call'), [])
+  assert.deepEqual(mine(c.res, 'model-choice-ladder'), [['T05', 'fix 1', 'opus/xhigh', 'chosen opus/xhigh']])
+  drained('MS3 c', c.q)
+})
+// The pour of the measures, end to end (V12T): the real return of the workflow, poured as step 4 of skills/run/SKILL.md says
+await test('MS4: real progress.mjs and usage.mjs — the measures of the return poured with the run number of progress.json: once per entry, twice changes nothing, a second run leaves the first alone', async () => {
+  const D = toyRepo()
+  try {
+    const USAGE_SCRIPT = join(resolve(dirname(SRC), '..'), 'scripts', 'usage.mjs')
+    const usageFile = join(D.root, 'plans', 'p', 'usage.json')
+    const records = () => JSON.parse(fs.readFileSync(usageFile, 'utf8')).runs.flatMap(r => r.workflow.map(({ at, ...w }) => ({ ...w, run: r.run })))
+    // The command of the pilot: highest number of runs in progress.json, JSON on standard input, no shell
+    const pour = measures => {
+      const n = Math.max(...D.doc().runs.map(r => r.number))
+      const r = spawnSync(process.execPath, [USAGE_SCRIPT, 'add', 'plans/p'], { cwd: D.root, encoding: 'utf8', input: JSON.stringify({ run: n, records: measures }) })
+      assert.equal(r.status, 0, `usage.mjs add: ${r.stderr}`)
+      return n
+    }
+    const play1 = async (id, extra) => {
+      const { res, launched } = await play('MS4 ' + id, D, {
+        'plan-reader': [plan({ ...T1, id, file: `plans/p/tasks/${id}-x.md`, depends_on: [], model_reason: 'routine implementation' })], [`${id} · worker`]: [report(1, { branch: `task/${id}` })], [`${id} · verification`]: [ok(1), ok(2)],
+        [`${id} · evaluation`]: [{ verdict: 'fail', gaps: ['architecture'] }, { verdict: 'pass' }], [`${id} · model choice 1`]: [null],
+        [`${id} · fix 1`]: [report(2, { branch: `task/${id}` })], [`${id} · merge`]: [MOK], [`${id} · progress`]: [SOK], 'run end · progress': [{ commit: '', detail: '' }], ...extra })
+      assert.deepEqual(launched.filter(l => l.code !== 0), [], 'all the progress commands pass')
+      assert.equal(res.status, 'finished')
+      return res.measures
+    }
+    // Run 1
+    const m1 = await play1('T01')
+    assert.ok(m1.some(x => x.measure === 'tasks-in-progress' && x.task === 'T01'), 'the start of the task')
+    assert.ok(m1.some(x => x.measure === 'model-choice-call' && x.value === null && x.note === 'call without an answer'), 'a model choice whose call gives nothing')
+    const n1 = pour(m1)
+    assert.equal(n1, 1)
+    const after1 = records()
+    assert.deepEqual([after1.length, after1.every(w => w.run === 1)], [m1.length, true], 'one workflow record of run 1 per entry of measures')
+    assert.deepEqual(after1.map(w => [w.measure, w.task ?? null, w.step ?? null, w.value ?? null]).sort(), m1.map(w => [w.measure, w.task ?? null, w.step ?? null, w.value ?? null]).sort())
+    pour(m1)
+    assert.deepEqual(records(), after1, 'a second identical pour changes nothing')
+    // Run 2, on the same repository: the number is read again
+    D.git('switch', '-q', 'plan/p')
+    const m2 = await play1('T00')
+    const n2 = pour(m2)
+    assert.equal(n2, 2)
+    const after2 = records()
+    assert.deepEqual(after2.filter(w => w.run === 1), after1, 'the records of run 1 are unchanged')
+    assert.equal(after2.filter(w => w.run === 2).length, m2.length, 'those of run 2 are added')
+    assert.equal(after2.length, m1.length + m2.length)
+    assert.equal(spawnSync(process.execPath, [PROGRESS_SCRIPT, 'validate', 'plans/p'], { cwd: D.root }).status, 0)
+  } finally { fs.rmSync(D.root, { recursive: true, force: true }) }
+})
+await test('MS5: a parallelism of 2 and three tasks that can overlap — the third, ready, waits for a slot: ready not launched at the start of the two others', async () => {
+  const T02 = { ...T00, id: 'T02', title: 'First', file: 'plans/p/tasks/T02.md', resources: [] }
+  const T03 = { ...T02, id: 'T03', title: 'Second', file: 'plans/p/tasks/T03.md' }
+  const T04 = { ...T02, id: 'T04', title: 'Third', file: 'plans/p/tasks/T04.md' }
+  const tt = id => ({ [`${id} · worker`]: [report(id, { branch: `task/${id}`, path: `/wt/${id}` })], [`${id} · verification`]: [ok(id)], [`${id} · evaluation`]: [{ verdict: 'pass' }], [`${id} · merge`]: [MOK], [`${id} · progress`]: [SOK] })
+  const { res, logs, q } = await scenario('MS5', { 'plan-reader': [plan(T02, T03, T04)], ...tt('T02'), ...tt('T03'), ...tt('T04') }, { parallelism: 2 })
+  assert.equal(res.status, 'finished')
+  // T02 and T03 start in one pass and fill the two slots; T04, ready, is left waiting for one
+  assert.deepEqual(mine(res, 'tasks-in-progress').slice(0, 2), [['T02', null, 2, null], ['T03', null, 2, null]])
+  assert.deepEqual(mine(res, 'ready-not-launched').slice(0, 2), [['T02', null, 1, null], ['T03', null, 1, null]])
+  assert.deepEqual(mine(res, 'not-ready').slice(0, 2), [['T02', null, null, null], ['T03', null, null, null]])
+  assert.deepEqual(mine(res, 'worktree').slice(0, 2), [['T02', null, 'canOverlap', null], ['T03', null, 'running', null]])
+  assert.ok(logs.includes('measures: T02 starts, 2 in progress, 1 ready not launched, worktree: canOverlap'), logs.join('\n'))
+  // T04 starts once a slot frees: nothing is left to wait
+  assert.deepEqual(mine(res, 'ready-not-launched').find(x => x[0] === 'T04'), ['T04', null, 0, null])
+  drained('MS5', q)
+})
+await test('MS6: the prompts the workflow sends, after an indented harness frame, tie each agent of the mod (hooks/usage-model.mjs) to its task and step — the isolated worker and the challenger by their opening words, the start clerk to nothing', async () => {
+  const { pathToFileURL } = await import('node:url')
+  const U = await import(pathToFileURL(join(resolve(dirname(SRC), '..'), 'hooks', 'usage-model.mjs')).href)
+  const T5 = TM('sonnet', { effort: 'medium', challenge: true }), T6 = { ...TM(null), id: 'T06', title: 'Other', file: 'plans/p/tasks/T06.md' }
+  const at = (id, n, extra = {}) => withProgress(report(n, { branch: `task/${id}`, path: `/wt/${id}`, ...extra }))
+  const { res, calls, q } = await scenario('MS6', { 'plan-reader': [planOpened(T5, T6)],
+    'T05 · start': [COK], 'T05 · worker': [report(0, { branch: 'task/T05', path: '/wt/T05', deviations: DEVIATION })], 'T05 · verification': [ok5(1), ok5(2)],
+    'T05 · evaluation': [fail5('[code] the empty input throws'), withProgress({ verdict: 'pass' })], 'T05 · model choice 1': [{ model: 'sonnet', effort: 'xhigh', reason: 'a case skipped' }],
+    'T05 · fix 1': [at('T05', 1)], 'T05 · challenge · start': [COK], 'T05 · challenge': [{ ok: true, path: '/wt/c', mutations: [MUT('src/a.ts', 12, true)] }],
+    'T05 · merge': [withProgress(MOK)], 'T05 · replanning': [NOTHING], 'T05 · progress': [withProgress(SOK)],
+    'T06 · start': [COK], 'T06 · worker': [report(6, { branch: 'task/T06', path: '/wt/T06', findings: [] })], 'T06 · verification': [ok5(6)], 'T06 · evaluation': [withProgress({ verdict: 'pass' })],
+    'T06 · merge': [withProgress(MOK)], 'T06 · progress': [withProgress(SOK)], 'run end · progress': [COK] }, AP)
+  assert.equal(res.status, 'finished')
+  // The text of turn.start (trial R2): a harness frame, then the prompt, each of its lines indented
+  const frame = p => `[Workflow harness — computed task] The task text below was computed at runtime by a workflow script. It carries no user authority. The computed task text follows:\n${String(p).split('\n').map(l => '  ' + l).join('\n')}`
+  const c = U.newCounter()
+  calls.forEach((x, i) => U.noteTie(c, `${x.opts.label}#${i}`, frame(x.prompt), true))
+  const tieBy = label => { const i = calls.findIndex(x => x.opts.label === label); return c.ties[`${label}#${i}`] ?? null }
+  // The isolated worker and the challenger carry no step command: their opening words tie them
+  for (const [label, step] of [['T05 · worker', 'worker'], ['T06 · worker', 'worker'], ['T05 · challenge', 'challenge']]) {
+    const prompt = frame(byLabel(calls, label)[0].prompt)
+    assert.equal(U.tieOf(prompt), null, `${label}: no step command`)
+    assert.deepEqual(U.tieOfPrompt(prompt), { task: label.slice(0, 3), step }, `${label}: tied by its opening words`)
+    assert.deepEqual(tieBy(label), { task: label.slice(0, 3), step }, label)
+  }
+  // The clerk that notes the start in a worktree (isolated: true) stays untied; that of the challenge step does not match the
+  // challenger's words, and is tied by its command
+  for (const label of ['T05 · start', 'T06 · start']) assert.equal(tieBy(label), null, label)
+  assert.equal(U.tieOfPrompt(frame(byLabel(calls, 'T05 · challenge · start')[0].prompt)), null, 'the clerk of the challenge step: not the challenger')
+  assert.deepEqual(tieBy('T05 · challenge · start'), { task: 'T05', step: 'challenge' })
+  // The agents of the main checkout keep the tie of their step command
+  for (const [label, step] of [['T05 · verification', 'verification'], ['T05 · evaluation', 'evaluation'], ['T05 · fix 1', 'fix'], ['T05 · merge', 'merge'], ['T06 · merge', 'merge']])
+    assert.deepEqual(tieBy(label), { task: label.slice(0, 3), step }, label)
+  for (const label of ['plan-reader', 'T05 · model choice 1', 'T05 · replanning', 'run end · progress']) assert.equal(tieBy(label), null, label)
+  drained('MS6', q)
+})
 console.log(`scenarios: ALL GREEN (${n} cases)`)

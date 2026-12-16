@@ -2,6 +2,15 @@
 
 Update the plugin between two runs, never during one: `/plugin marketplace update circle`, then `/reload-plugins` ([Update](reference.md#update)). Version history: [`CHANGELOG.md`](../CHANGELOG.md). Back to the [README](../README.md).
 
+## From 0.26.0 to 0.27.0
+
+`progress.json` stays `orchestre-progress/4` and the plans keep their format. A new file, `plans/<name>/usage.json` (format `orchestre-usage/1`), holds the measures of a plan; it lives outside git, next to `progress.json`, and 0.26.0 ignores it, so going back to 0.26.0 is supported. Update between two runs, never during one, then `/reload-plugins`, or a new session.
+
+1. Nothing to migrate. A plan written before 0.27.0 runs as it is; its first run of 0.27.0 creates `usage.json`.
+2. `scripts/usage.mjs` is a new script, with its own permission rule. On an existing install, `settings.mjs check` reports that rule as missing until `settings.mjs apply`: accept the settings that the next `/orchestre:install`, `/orchestre:prepare`, `/orchestre:ready` or `/orchestre:run` offers, before the run. Without the rule, the pour of the measures of the workflow depends on a permission prompt; if the pour fails, the pilot says so in one line and the result of the run stands.
+3. In the `/progress` pane, a task in progress ends its line with a sign of life (`active 0:12`, then `silent N min` and one notification after 10 minutes without activity), the run card has a `cost` line, and a reached usage limit has its own `limit` line. The summary of a finished plan has a `tokens` line. These measures need the hooks of the mod: without them, nothing is counted, and the sign of life falls back on the age of the last step of `progress.json`, without a notification.
+4. To replay the same work and compare runs, `sh tests/toy-repo.sh <folder> --benchmark` lays down the plan `plans/bench` ([`reference.md`](reference.md#replay-the-benchmark-plan)).
+
 ## From 0.25.1 to 0.26.0
 
 `progress.json` stays `orchestre-progress/4` and the plans keep their format: a task that still carries `context_budget` or `max_turns` stays valid, without a warning. 0.26.0 changes the pane, the skills `prepare` and `run` and the text of the fix prompt, so going back to 0.25.1 is supported. Update between two runs, never during one, then `/reload-plugins`, or a new session.

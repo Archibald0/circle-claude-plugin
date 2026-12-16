@@ -22,7 +22,7 @@ const SKILLS = ['install', 'prepare', 'ready', 'run', 'status', 'done']
 const text = Object.fromEntries(SKILLS.map(s => [s, read(join(PLUGIN, 'skills', s, 'SKILL.md'))]))
 const FORMAT = read(join(PLUGIN, 'skills', 'prepare', 'format.md'))
 const WF = read(join(PLUGIN, 'workflows', 'run-phase.js'))
-const SRC = Object.fromEntries(['plan-lint', 'progress', 'worktrees', 'migrate', 'status', 'settings'].map(s => [s, read(join(SCRIPTS, `${s}.mjs`))]))
+const SRC = Object.fromEntries(['plan-lint', 'progress', 'worktrees', 'migrate', 'status', 'settings', 'usage'].map(s => [s, read(join(SCRIPTS, `${s}.mjs`))]))
 const AGENTS = sorted(readdirSync(join(PLUGIN, 'agents')).filter(f => f.endsWith('.md')).map(f => f.slice(0, -3)))
 const RULE = s => `Bash(node \${CLAUDE_PLUGIN_ROOT}/scripts/${s} *)`
 
@@ -188,6 +188,7 @@ try {
       if (script === 'progress') assert.ok(sub && progressCommands.includes(sub[1]), `${s}: progress.mjs ${sub && sub[1]}`)
       if (script === 'worktrees') assert.ok(sub && ['clean', 'space'].includes(sub[1]), `${s}: worktrees.mjs ${sub && sub[1]}`)
       if (script === 'settings') assert.ok(sub && ['check', 'apply'].includes(sub[1]), `${s}: settings.mjs ${sub && sub[1]}`)
+      if (script === 'usage') assert.ok(sub && sub[1] === 'add', `${s}: usage.mjs ${sub && sub[1]}`)
     }
     for (const s of ['run', 'ready']) {
       for (const o of ['`--write`', '`--write --run-stopped`']) assert.ok(text[s].includes(o), `${s}: ${o}`)
@@ -324,7 +325,7 @@ try {
 
   test('settings: one script, settings.mjs, for /install, /prepare, /ready and /run; its headers are those the skills read', () => {
     // The model holds the rules of the scripts the workflow's agents run: plan-lint (lint), progress, worktrees (derived from it)
-    assert.deepEqual(sorted(RULED), ['plan-lint.mjs', 'progress.mjs', 'worktrees.mjs'])
+    assert.deepEqual(sorted(RULED), ['plan-lint.mjs', 'progress.mjs', 'usage.mjs', 'worktrees.mjs'])
     assert.ok(WF.includes('worktrees.mjs'))
     // The rules of 0.11 and of other versions are the script's business, no longer written in the skills
     for (const old of ['executer-phase', 'suivi.mjs', 'etat.mjs']) assert.ok(SRC.settings.includes(old), `settings.mjs: ${old}`)
@@ -1077,7 +1078,7 @@ try {
     const VMS = read(join(PLUGIN, 'hooks', 'view-model.mjs')), prefix = VMS.match(/const MUTATION_PREFIX = '([^']+)'/)
     assert.ok(prefix && WF.includes('`' + prefix[1] + '${where(m)}'), 'view-model.mjs strips the prefix run-phase.js writes on each challenger gap')
     // #14: README
-    for (const w of ['`[ Other… ]`', '`[ Accept the N recommended ]`', '`[ ✓ I did it ]`', 'withdraws a ruling or a `did`', 'challenge{"challenge<br/>', '**Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`.', 'to 0.26.0.']) assert.ok(README.includes(w), `README.md: ${w}`)
+    for (const w of ['`[ Other… ]`', '`[ Accept the N recommended ]`', '`[ ✓ I did it ]`', 'withdraws a ruling or a `did`', 'challenge{"challenge<br/>', '**Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`.', 'to 0.27.0.']) assert.ok(README.includes(w), `README.md: ${w}`)
     assert.ok(!README.includes('from 0.12 and from 0.11'), 'README.md: no stale upgrading line')
     // #15: the pre-flight and the challenger's worktrees; the downgrade text of 0.22.0 is pinned as that of 0.21.0 is
     assert.ok(REF.includes("the challenger's detached worktrees go with them when the run has no progress, and one that has changes or commits of its own is kept and reported"), 'reference.md: the challenger worktrees at the pre-flight')
@@ -1267,6 +1268,39 @@ try {
     assert.ok(REF.includes('does not keep a run going') && !REF.includes('have not run for real yet'), 'reference.md: the known limits')
   })
 
+  test('docs of 0.27.0: the CHANGELOG section, the upgrade section and the reference say the same about the measures', () => {
+    const REF = read(join(ROOT, 'docs', 'reference.md')), UPG = read(join(ROOT, 'docs', 'upgrading.md')), CL = read(join(ROOT, 'CHANGELOG.md')), flat = t => t.replace(/\s+/g, ' ')
+    const sec = CL.slice(CL.indexOf('## 0.27.0 '), CL.indexOf('## 0.26.0 '))
+    assert.ok(sec.includes('`progress.json` stays `orchestre-progress/4`') && sec.includes('`plans/<name>/usage.json` (format `orchestre-usage/1`)') && sec.includes('outside git') && sec.includes('Going back to 0.26.0 stays possible') && sec.includes('0.26.0 ignores `usage.json`'), 'CHANGELOG.md: the 0.27.0 section')
+    assert.ok(UPG.includes('## From 0.26.0 to 0.27.0') && UPG.includes('`orchestre-progress/4`') && UPG.includes('`orchestre-usage/1`') && UPG.includes('going back to 0.26.0 is supported') && UPG.includes('`settings.mjs check` reports that rule as missing until `settings.mjs apply`'), 'upgrading.md: the 0.27.0 section')
+    for (const w of ['Measures file', 'Token counter', 'Sign of life', 'Usage-limit line', 'Cost line', 'Tokens in the end-of-plan summary', 'Measures of the workflow', 'Benchmark plan', '`usage.mjs`', '`command-running`', '`[ more ]` whenever its `when · where` line is cut']) assert.ok(sec.includes(w), `CHANGELOG.md: ${w}`)
+    assert.ok(sec.includes('Not checked in a real session') && sec.includes('keeping the `tool.call` hook open until the call ends') && sec.includes('recorded as `no-activity`'), 'CHANGELOG.md: what has not been seen')
+    // V14F: the tie of the agents in a worktree, the untied ones, a Bash call that ends at its timeout, the start measures after
+    // the pass, the sessions that count, the pane fixes not seen; the same words in the reference
+    const UNTIED = 'the plan readers, the replanner and its model choice, the evaluator of a re-evaluation after a refused pass, the clerks that note a start in a worktree, wait for a ruling, close a task or end the run, and the clerk that applies the rulings'
+    const NOT_SEEN = '`[ more ]` on a cut `when · where` line at 58 columns, the label of the folded line falling back to `N later` at 50 and 44 columns, the short first button kept only for a ref at 44 columns, the grouped line after `[ ✓ All done ]`, and the singular `1 auto-decision`'
+    const TIMEOUT = 'Bash call ends at its timeout'
+    const MARKS = '`command-running` marks only a call still open 10 minutes after the agent\'s last activity'
+    const PANELESS = 'a session that draws no pane (a pilot in the background) still counts, which no test covers'
+    for (const w of [UNTIED, NOT_SEEN, TIMEOUT, '10 minutes at most unless `BASH_MAX_TIMEOUT_MS` raises it', MARKS, 'a long verification usually shows as `no-activity`', PANELESS, 'A session where the mod\'s hooks do not run (a Claude Code without the events) counts nothing', '(`Task <id> of the plan <plan>. First read`, `Challenge of the task <id> of the plan <plan>: `)', 'which ties nothing, so its requests never go under the task\'s `worker` step', 'The sign of a parallel task follows its worker, not the clerk that noted its start', 'taken once the scheduling pass has launched every task it can', 'the ready tasks left waiting for a slot']) assert.ok(sec.includes(w), `CHANGELOG.md: ${w}`)
+    for (const w of [UNTIED, NOT_SEEN, TIMEOUT, '10 minutes at most unless `BASH_MAX_TIMEOUT_MS` raises it', MARKS, 'a long verification usually shows as `no-activity`', PANELESS, 'a session where the mod\'s hooks do not run counts nothing', '`Task <id> of the plan <plan>. First read` ties the worker isolated in a worktree to the `worker` step of `<id>`', '`Challenge of the task <id> of the plan <plan>: ` ties the challenger to its `challenge` step', 'a step marked so ties nothing: that clerk stays untied', 'the requests of the start clerk never go under the task\'s `worker` step', 'taken once the pass of the scheduling loop that launched it has launched every task it can', 'the ready tasks the pass left waiting for a slot; a task that waits for the checkout counts as not ready', '`ready-not-launched` above zero: every slot was taken']) assert.ok(flat(REF).includes(flat(w)), `reference.md: ${w}`)
+    for (const w of ['### The measures file', '### Replay the benchmark plan', '**The sign of life** (0.27.0)', '**The usage-limit line** (0.27.0)', '**The cost line** (0.27.0)', '**Tokens in the end-of-plan summary** (0.27.0)', '`sh tests/toy-repo.sh <folder> --benchmark`', 'the highest `number` of `runs` in `<plan>/progress.json`', 'A `workflow` record with the same run, measure, task and step as an earlier one replaces it, so that pouring a run again counts it once', 'falls back on the age of the last step of `progress.json`', 'found in its prompt (`turn.start`) or, failing that, in the first of its Bash calls that carries one', 'becomes `command-running` or `no-activity`, the way a new silence would', 'so the sign of a parallel task follows its worker, not that clerk', 'A token count that is missing or zero is not shown; the context and a limit show only when `$.session.usage()` gives them (0% included)', '`usage-limit`', '`command-running`', '`no-activity`', 'is shown as a duration', 'input + output + cache creation; the cache reads are left out of the count', 'cache reads over input + output + cache creation + cache reads', 'also relies on Claude Code keeping the `tool.call` hook open until the call ends']) assert.ok(flat(REF).includes(flat(w)), `reference.md: ${w}`)
+  })
+
+  test('0.27.0: the pilot pours the measures of the workflow into the measures file, with the command usage.mjs reads', () => {
+    // The sentence of the skill, and the script it names: the verb, the shape of the batch, the run of the batch standing for its records
+    const sentence = 'pour its `measures` into the measures file of the plan, once, whatever its `status`: the run\'s number is the highest `number` of the `runs` of `<plan>/progress.json`, and the command is `node ${CLAUDE_PLUGIN_ROOT}/scripts/usage.mjs add <plan>`, with `{"run":<n>,"records":<measures>}` on standard input in a quoted heredoc, as for `rule` below, `measures` copied as it is. Pouring the same run again counts it once.'
+    assert.ok(text.run.includes(`4. On receiving the report, ${sentence}`), 'run: the pour of the measures, first thing on the report')
+    assert.ok(SRC.usage.includes("argv[0] !== 'add'") && SRC.usage.includes('E.records') && SRC.usage.includes('E.run'), 'usage.mjs: add, { run, records }')
+    assert.ok(SRC.usage.includes('so that pouring a run twice counts it once'), 'usage.mjs: its header says what the skill says')
+    // The workflow returns the key on every exit, through finish, and no step written by progress.mjs carries it
+    assert.ok(WF.includes('...v, measures, progress_failures') && WF.includes(': { ...v, measures }'), 'workflow: measures on every return')
+    // Every measure the workflow records is one the skill's script validates: a name, a value that is a text, a number or null
+    const names = [...WF.matchAll(/measure\('([a-z-]+)'/g)].map(m => m[1])
+    assert.deepEqual(sorted([...new Set(names)]), ['model-choice-call', 'model-choice-ladder', 'not-ready', 'ready-not-launched', 'tasks-in-progress', 'worktree'])
+    // The pilot runs the script itself: its rule is among those settings.mjs writes, never in a skill
+    assert.ok(RULED.includes('usage.mjs') && !text.run.includes('`' + RULE('usage.mjs') + '`'), 'settings: the rule of usage.mjs')
+  })
 
   console.log(`commands: ALL GREEN (${n} tests)`)
 } finally {

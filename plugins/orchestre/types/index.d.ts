@@ -133,8 +133,9 @@ export type Action = { hotkey: string | null; prompt: string; help: string; key?
 // 0.21.0, on an issue (issue: its id): rule (option: the one recorded, progress.mjs rule), other (the text field, whose save
 // records a free ruling), release ([ Decide later ], progress.mjs release); acceptAll (rulings: one rule of a list); on a
 // manual action or an environment, did (prerequisite: its id, progress.mjs did)
-// 1.0.0, on the folded line of the auto-decisions: doneAll (refs: the auto-decisions, one progress.mjs ack of the list), goOver (its prompt, nothing sent), unfold
-// ([ Show the N ], also the key of the line), fold ([ Fold ])
+// 0.26.0, on the folded line of the auto-decisions: doneAll (refs: the auto-decisions, one progress.mjs ack of the list), goOver (its prompt, nothing sent), unfold
+// ([ Show the N ], also the key of the line), fold ([ Fold ]); on the detail card (key: its item), more ([ more ]: the whole card)
+// and less ([ less ]: the compact card again), kept in memory by the mod, nothing written
 export type ActionOp = 'done' | 'ticket' | 'edit' | 'save' | 'cancel' | 'undo' | 'page' | 'closePlan' | 'reopenPlan' | 'rule' | 'other' | 'release' | 'acceptAll' | 'did' | 'doneAll' | 'goOver' | 'unfold' | 'fold' | 'more' | 'less'
 
 // The last action of the pane, with its Undo button (0.16.0). 0.21.0: kind rule, rulings the issues recorded (and the option
@@ -161,6 +162,13 @@ export type Section = 'detail' | 'yourTurn' | 'closed' | 'run' | 'tasks' | 'log'
 // A card: title and counter on the top line, border in the theme color (null: no border)
 export type Card = { id: Section; color: string | null; title: Line; meta: Line; lines: Line[] }
 
+// The signs of life of a run (0.27.0), read by the pane: activity, the last time (ms) an agent of each task in progress did
+// something (a turn.start, a turn.step or a tool.call), by task id, from the hooks of the mod; limit, the limit of the plan that
+// $.session.usage() says is reached (percentUsed of 100 or more), resetsAt in ms or null, null when none is
+// measures (0.27.0): the contents of plans/<name>/usage.json as parsed (null when unreadable) and what $.session.usage()
+// answered (null when absent), for the cost line and the tokens of the summary; absent: no such line
+export type Life = { activity: Record<string, number>; limit: { kind: string; percentUsed: number; resetsAt: number | null } | null; measures?: { usage: unknown; session: unknown } | null }
+
 declare module 'claude-code' {
   interface PluginState {
     'orchestre': {
@@ -176,9 +184,9 @@ declare module 'claude-code' {
       selected: string | null
       // The page of "Your turn" shown, from 0 (0.16.0)
       page: number
-      // The open auto-decisions each have a line of their own, instead of one folded line (1.0.0)
+      // The open auto-decisions each have a line of their own, instead of one folded line (0.26.0)
       unfolded: boolean
-      // The key of the item whose detail card shows whole, null: compact (1.0.0)
+      // The key of the item whose detail card shows whole, null: compact (0.26.0)
       expandedKey: string | null
       // The text of the item of the detail card is being edited (0.16.0)
       editing: boolean

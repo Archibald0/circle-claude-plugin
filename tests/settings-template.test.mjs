@@ -72,4 +72,9 @@ for (const file of ['../plugins/orchestre/workflows/run-phase.js', '../plugins/o
   for (const cmd of found) assert.ok(commandAllowed(cmd, gitRules), `${file}: \`${cmd}\` starts with no rule of the template`)
 }
 for (const [cmd, rule] of [['`test -e ', 'Bash(test -e *)']]) if (workflowSource.includes(cmd)) assert.ok(allow.includes(rule), `missing permission: ${rule}`)
+// The rules of the plugin's scripts come from settings.mjs, not from the template. The pilot runs usage.mjs itself (it pours the
+// measures of the workflow at the end of a run, 0.27.0): without its rule, the call would wait for a permission
+const { SCRIPTS } = await import('../plugins/orchestre/scripts/settings.mjs')
+for (const s of ['plan-lint.mjs', 'progress.mjs', 'worktrees.mjs', 'usage.mjs']) assert.ok(SCRIPTS.includes(s), `settings.mjs: no rule for ${s}`)
+assert.equal(allow.some(r => r.includes('/scripts/')), false, 'a rule of a script written in the template: settings.mjs adds them with the path of the installed plugin')
 console.log('settings template: ALL GREEN')

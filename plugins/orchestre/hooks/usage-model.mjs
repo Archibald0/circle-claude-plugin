@@ -1,0 +1,117 @@
+// The token counter of the orchestre mod (0.27.0): what the turn.step events of the pilot session say each request cost,
+// added up in memory, then poured in batches into plans/<name>/usage.json through scripts/usage.mjs, its sole writer (see the
+// format at the head of that script). Pure functions, without $: hooks/register.tsx calls them, tests/mod-progress.test.mjs
+// tests them and runs the command they build against the real usage.mjs.
+//
+// Tie of an agent to its task and its step (trial R2 of plan v1): no event names them. An agent is tied once, by the first
+// of these that gives them:
+// - the command `progress.mjs step <plan> <<'ORCHESTRE_JSON'` (or `--json`) in its prompt (turn.start text) or in the first
+//   of its Bash calls (tool.call) that carries one, whose JSON gives task and step: the agents of the main checkout. It takes
+//   priority: it replaces a tie made by a prompt text. A step whose JSON carries `isolated: true` ties nothing: it is the
+//   step of the worker of a task in a worktree, run by the clerk that notes its start (pStart of workflows/run-phase.js),
+//   and that clerk stays untied;
+// - else, on turn.start only, the opening words of a prompt at the start of a line (the harness frame before it, its lines
+//   indented): `Task <id> of the plan <plan>. First read` ties the worker isolated in a worktree (pWorker) to <id>/worker,
+//   `Challenge of the task <id> of the plan <plan>: ` ties the challenger (pChallenge) to <id>/challenge. Neither carries a
+//   step command: Claude Code's isolation guard would refuse it.
+// Untied, summed per agent and per run without a task: the plan readers, the replanner and its model choice, the evaluator
+// of a re-evaluation after a refused pass, the clerks that note a start in a worktree, wait for a ruling, close a task or end
+// the run, and the clerk that applies the rulings.
+
+// At most one write every WRITE_MS, plus one at the end of a turn of the pilot
+export const WRITE_MS = 30000
+// An agent seen up to GRACE_MS before its run started belongs to it (the plan reader writes run-start after its first
+// requests); a request that no run claims after that long is dropped
+export const GRACE_MS = 5 * 60000
+export const COUNTS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
+
+// byPrompt: the agents tied by a prompt text, that a step command may still tie again
+export const newCounter = () => ({ pending: [], first: {}, ties: {}, byPrompt: {}, pilotModel: null })
+
+// The task and the step a text gives in a `progress.mjs step` command (heredoc of the workflow, or --json), null otherwise,
+// and null for the step of an isolated worker that its start clerk runs (`isolated: true`)
+const HEREDOC = /progress\.mjs["']?\s+step\s+\S+\s+<<\s*-?\s*['"]?ORCHESTRE_JSON['"]?[ \t]*\r?\n\s*(\{[^\n]*\})/
+const OPTION = /progress\.mjs["']?\s+step\s+\S+\s+--json\s+'(\{[^']*\})'/
+export function tieOf(text) {
+  if (typeof text !== 'string' || !text.includes('progress.mjs')) return null
+  const m = text.match(HEREDOC) || text.match(OPTION)
+  if (!m) return null
+  try {
+    const E = JSON.parse(m[1])
+    return typeof E?.task === 'string' && E.task && typeof E?.step === 'string' && E.step && E.isolated !== true ? { task: E.task, step: E.step } : null
+  } catch {
+    return null
+  }
+}
+
+// The task and the step the opening words of a prompt give, for the agents of a worktree, which carry no step command: the
+// isolated worker (pWorker of workflows/run-phase.js) and the challenger (pChallenge), at the start of a line, null otherwise.
+// The clerk of a challenge step (`Challenge of the task <id> of the plan <plan>, which runs in a worktree`) does not match
+const PROMPTS = [
+  [/^[ \t]*Task (\S+) of the plan \S+\. First read /m, 'worker'],
+  [/^[ \t]*Challenge of the task (\S+) of the plan \S+: /m, 'challenge'],
+]
+export function tieOfPrompt(text) {
+  if (typeof text !== 'string') return null
+  for (const [re, step] of PROMPTS) {
+    const m = text.match(re)
+    if (m) return { task: m[1], step }
+  }
+  return null
+}
+
+// An agent tied once: by the first step command found in its prompt or its Bash calls, else (prompt true: a turn.start text)
+// by the opening words of its prompt. A step command replaces a tie made by a prompt text, never one made by a command
+export function noteTie(counter, agentId, text, prompt = false) {
+  if (!agentId || (counter.ties[agentId] && !counter.byPrompt[agentId])) return false
+  const tie = tieOf(text)
+  if (tie) { counter.ties[agentId] = tie; delete counter.byPrompt[agentId]; return true }
+  if (!prompt || counter.ties[agentId]) return false
+  const guess = tieOfPrompt(text)
+  if (guess) { counter.ties[agentId] = guess; counter.byPrompt[agentId] = true }
+  return !!guess
+}
+
+// One request: t the time it answered, agentId absent for the pilot, model the one that answered, usage its four counts
+export function count(counter, { t, agentId = null, model, usage }) {
+  if (!usage || typeof usage !== 'object') return false
+  const n = k => (Number.isInteger(usage[k]) && usage[k] > 0 ? usage[k] : 0)
+  const m = (typeof usage.model === 'string' && usage.model) || (typeof model === 'string' && model) || 'unknown'
+  counter.pending.push({ t, agent: agentId || null, model: m, ...Object.fromEntries(COUNTS.map(k => [k, n(k)])) })
+  if (agentId) counter.first[agentId] ??= t
+  else counter.pilotModel = m
+  return true
+}
+
+// The run a request belongs to, among the runs of the plan followed ({ number, start, end }, in ms). The pilot: the run in
+// progress when it answered. An agent, by the time of its first request: the earliest run not yet ended then, started at
+// most GRACE_MS later. null: none
+export function runOf(runs, t, agent) {
+  const fits = r => r.start != null && (agent ? r.start - GRACE_MS <= t : r.start <= t) && (r.end == null || t <= r.end)
+  const found = (runs || []).filter(fits).sort((a, b) => a.number - b.number)
+  return found.length ? found[0].number : null
+}
+
+// The batches to pour now, one record per run: the pending requests summed by agent and model. An agent's request that no
+// run claims yet stays pending while it is less than GRACE_MS old; the rest is dropped. Empties what it pours.
+export function batches(counter, runs, now) {
+  const byRun = new Map(), kept = []
+  for (const p of counter.pending) {
+    const t = p.agent ? counter.first[p.agent] ?? p.t : p.t
+    const run = runOf(runs, t, p.agent)
+    if (run == null) { if (p.agent && now - t < GRACE_MS) kept.push(p); continue }
+    const lines = byRun.get(run) ?? new Map()
+    byRun.set(run, lines)
+    const key = `${p.agent ?? ''}\u0000${p.model}`
+    const tie = p.agent ? counter.ties[p.agent] : null
+    const s = lines.get(key) ?? { agent: p.agent, task: tie?.task ?? null, step: tie?.step ?? null, model: p.model, requests: 0, ...Object.fromEntries(COUNTS.map(k => [k, 0])) }
+    s.requests++
+    for (const k of COUNTS) s[k] += p[k]
+    lines.set(key, s)
+  }
+  counter.pending = kept
+  return [...byRun.entries()].sort((a, b) => a[0] - b[0]).map(([run, lines]) => ({ kind: 'tokens', run, pilot_model: counter.pilotModel, sums: [...lines.values()] }))
+}
+
+// The command the mod gives $.process.run: node, usage.mjs of the plugin, the plan; the records on standard input
+export const usageCommand = (node, pluginRoot, plan, records) => ({ argv: [node, `${pluginRoot}/scripts/usage.mjs`, 'add', plan], stdin: JSON.stringify({ records }) })

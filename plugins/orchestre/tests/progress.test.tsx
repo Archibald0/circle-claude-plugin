@@ -1,6 +1,7 @@
 // Tests of the mod under the engine (`claude plugin test plugins/orchestre`): a repository in memory, served by the hooks
 // of the test under the plugin ($.fs, $.session.cwd), and a progress.json that changes between two reads.
 import { expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { banner, width, normalize, DETAILS_RESERVE, HIDE_RESERVE } from '../hooks/view-model.mjs'
 import { FRAME_COUNT, frameInstant, demoSnapshot } from '../hooks/demo.mjs'
@@ -385,8 +386,8 @@ test('buttons of "Your turn" (T07B): Done and Ticket on merged duplicate reviews
   expect(open.size).toBe(0)
 })
 
-// 1.0.0 (Q4): from two open auto-decisions, one folded line; All done is one progress.mjs ack of the whole list
-test('folded auto-decisions (1.0.0): All done runs one ack with the 12, then Undo one reopen with the same 12; Go over fills the prompt and sends nothing; Show the 12 and Fold', async ($, on) => {
+// 0.26.0 (Q4): from two open auto-decisions, one folded line; All done is one progress.mjs ack of the whole list
+test('folded auto-decisions (0.26.0): All done runs one ack with the 12, then Undo one reopen with the same 12; Go over fills the prompt and sends nothing; Show the 12 and Fold', async ($, on) => {
   mock.clock(on, { now: T0 })
   state(on)
   const w = world(on)
@@ -464,6 +465,98 @@ test('folded auto-decisions (1.0.0): All done runs one ack with the 12, then Und
   expect(await ui.find({ type: 'Button', key: 'page' })).toBeUndefined()
   await ui.unmount()
   expect(calls).toHaveLength(2)
+})
+
+// F10 of V07R: an auto-decision closed elsewhere (/orchestre:done) after the pane was drawn is left out of All done, so that
+// Undo does not bring it back
+test('folded auto-decisions (0.26.0): All done leaves out what was closed elsewhere since the pane was drawn; Undo reopens only what it closed', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  state(on)
+  const w = world(on)
+  const TITLES = ['Decision 1', 'Decision 2', 'Decision 3']
+  const open = new Set(TITLES)
+  const write = () => {
+    w.file.text = doc([task('T01', 1, { status: 'merged', attempts: 1 })], {
+      runs: [run({ status: 'finished', end: '2026-10-08T11:58:00+02:00' })],
+      auto_decisions: TITLES.map(title => ({ run: 1, task: 'T01', title, option: 'A', description: '', ...(open.has(title) ? {} : { done: '2026-10-08T12:00:00+02:00' }) })),
+    })
+    w.file.mtime++
+  }
+  write()
+  const calls: string[] = []
+  on('process.run', ($, e) => {
+    const [bin, first, verb] = e.argv
+    if (first === '--version') return bin === 'node' ? { value: { exitCode: 0, stdout: 'v22.1.0\n', stderr: '' } } as never : { deny: `spawn ${bin} ENOENT` } as never
+    const E = JSON.parse(e.init?.stdin ?? '{}') as { items: { text: string }[] }
+    calls.push(`${verb} ${E.items.map(x => x.text).join(', ')}`)
+    for (const { text } of E.items) { if (verb === 'ack') open.delete(text); else open.add(text) }
+    write()
+    return { value: { exitCode: 0, stdout: `progress: ${E.items.length} ${verb === 'ack' ? 'done; they leave' : 'open again; back in'} "Your turn"\n`, stderr: '' } } as never
+  })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.command.run({ ...(CMD('') as object), presentation: { isFullscreen: true, columns: 160 } } as never)
+  const pane = () => $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE })
+  let ui = await pane()
+  expect((await ui.find({ type: 'Button', key: 'action-1' }))?.props.label).toBe('3 auto-decisions to go over')
+  // /orchestre:done closes Decision 2 in another session; the pane still shows the three
+  open.delete('Decision 2')
+  write()
+  await ui.press({ key: 'done-all' })
+  await ui.unmount()
+  expect(calls).toEqual(['ack Decision 1, Decision 3'])
+  ui = await pane()
+  expect(await ui.find({ type: 'Text', text: '2 auto-decisions done' })).toBeDefined()
+  await ui.press({ key: 'undo' })
+  await ui.unmount()
+  expect(calls).toEqual(['ack Decision 1, Decision 3', 'reopen Decision 1, Decision 3'])
+  expect(w.toasts.at(-1)).toBe('Undone: 2 auto-decisions are back in "Your turn".')
+  // Decision 2 stays closed: the line is back for the two the press closed
+  expect([...open].sort()).toEqual(['Decision 1', 'Decision 3'])
+  ui = await pane()
+  expect((await ui.find({ type: 'Button', key: 'action-1' }))?.props.label).toBe('2 auto-decisions to go over')
+  await ui.unmount()
+})
+
+// F9 of V07R: the version comes from plugin.json through $.fs.read, once; a manifest that cannot be read is not read again
+function versionWorld(on: On, manifest: string | null) {
+  const reads: string[] = []
+  down(on)
+  on('fs.exists', ($, e) => ({ value: e.path === `${ROOT}/plans` || e.path === PROGRESS }))
+  on('fs.list', () => ({ value: [{ name: 'demo', kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false }] }))
+  on('fs.stat', ($, e) => (e.path === PROGRESS ? { value: { kind: 'file' as const, size: 10, mtimeMs: 1, isLink: false } } : { deny: 'ENOENT' }))
+  on('fs.read', ($, e) => {
+    if (e.path.endsWith('/.claude-plugin/plugin.json')) { reads.push(e.path); return manifest == null ? { deny: 'ENOENT' } : { value: manifest } }
+    return e.path === PROGRESS ? { value: STOPPED } : { deny: 'ENOENT' }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.open', () => ({ value: { isPlaced: true as const } }) as never)
+  return reads
+}
+test('header (0.26.0): the version of plugin.json after ORCHESTRE in the pane and in /progress text, read once', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  const reads = versionWorld(on, JSON.stringify({ name: 'orchestre', version: '9.8.7' }))
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  expect((await $.command.run(CMD('text'))).text ?? '').toMatch(/^orchestre 9\.8\.7\n■ demo {2}/)
+  for (let i = 0; i < 3; i++) {
+    const ui = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE })
+    expect(await ui.find({ type: 'Text', text: ' 9.8.7' })).toBeDefined()
+    await ui.unmount()
+  }
+  expect(reads).toHaveLength(1)
+  expect(reads[0]).toMatch(/\/\.claude-plugin\/plugin\.json$/)
+})
+test('header (0.26.0): plugin.json that cannot be read: the header of 0.25.1, and the manifest is not read again at each render', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  const reads = versionWorld(on, null)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  expect((await $.command.run(CMD('text'))).text ?? '').toMatch(/^■ demo {2}/)
+  for (let i = 0; i < 3; i++) {
+    const ui = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE })
+    expect(await ui.find({ type: 'Text', text: 'ORCHESTRE' })).toBeDefined()
+    await ui.unmount()
+  }
+  expect((await $.command.run(CMD('text'))).text ?? '').toMatch(/^■ demo {2}/)
+  expect(reads).toHaveLength(1)
 })
 
 test('[ Close the plan ] (0.16.1): the banner goes at once, the pane closes at the next prompt, the plan is no longer followed; /progress plans/<name> and Reopen', async ($, on) => {
@@ -1028,7 +1121,7 @@ test('/progress demo, without a repository: a run played in memory, marked DEMO,
   await p.unmount()
   expect(filled).toEqual([])
   expect(toasts.at(-1) ?? '').toMatch(/^Demo: this button would prepare in the prompt "Plan showcase-site: 5\/5 tasks merged/)
-  // The two auto-decisions of the demo share one line (1.0.0): its buttons say what they would do and run nothing (no process.run here)
+  // The two auto-decisions of the demo share one line (0.26.0): its buttons say what they would do and run nothing (no process.run here)
   const folded = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE })
   expect((await folded.find({ type: 'Button', key: 'unfold' }))?.props.label).toBe('Show the 2')
   await folded.press({ key: 'done-all' })
@@ -1364,9 +1457,9 @@ test('answer an issue (0.21.0): the options of an issue without an entry in ISSU
   }
 })
 
-// 1.0.0: the detail card is compact; [ more ] and [ less ] give the whole text and the bounded one; [ ✎ Edit text ] opens it whole;
+// 0.26.0: the detail card is compact; [ more ] and [ less ] give the whole text and the bounded one; [ ✎ Edit text ] opens it whole;
 // the help note stays until a button of the card is used, the setting kept in $.store ('detailHelp')
-test('compact detail card (1.0.0): [ more ] and [ less ], Edit text opens it whole, the help note until a button is used', async ($, on) => {
+test('compact detail card (0.26.0): [ more ] and [ less ], Edit text opens it whole, the help note until a button is used', async ($, on) => {
   mock.clock(on, { now: T0 })
   state(on)
   const saved = store(on, {})
@@ -1414,8 +1507,8 @@ test('compact detail card (1.0.0): [ more ] and [ less ], Edit text opens it who
   await ui.unmount()
 })
 
-// 1.0.0: without a store that keeps the setting, the help note stays shown after a button is used
-test('compact detail card (1.0.0): when the store refuses the setting, the help note stays shown', async ($, on) => {
+// 0.26.0: without a store that keeps the setting, the help note stays shown after a button is used
+test('compact detail card (0.26.0): when the store refuses the setting, the help note stays shown', async ($, on) => {
   mock.clock(on, { now: T0 })
   state(on)
   on('store.get', () => ({ value: null }) as never)
@@ -1435,4 +1528,217 @@ test('compact detail card (1.0.0): when the store refuses the setting, the help 
   const ui = await pane()
   expect(await ui.find({ type: 'Text', text: /^First button: fills the prompt/ })).toBeDefined()
   await ui.unmount()
+})
+
+// 0.27.0: the token counter. The engine beneath answers each request with its usage; usage.mjs is answered here, its real
+// run is in tests/mod-progress.test.mjs
+function counterWorld(on: On) {
+  const writes: { argv: string[]; records: { run: number; pilot_model: string | null; sums: { agent: string | null; task: string | null; step: string | null; model: string; requests: number; input_tokens: number }[] }[] }[] = []
+  on('process.run', ($, e) => {
+    if (e.argv[1] === '--version') return { value: { exitCode: 0, stdout: 'v22.1.0\n', stderr: '' } } as never
+    writes.push({ argv: [...e.argv], records: JSON.parse(e.init?.stdin ?? '{}').records })
+    return { value: { exitCode: 0, stdout: 'usage: 1 record added to plans/demo/usage.json\n', stderr: '' } } as never
+  })
+  on('turn.step', async function* ($, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn' as const, usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 100, cache_creation_input_tokens: 5, model: e.model } }
+  })
+  on('turn.start', ($, e) => ({ turnId: e.turnId }))
+  on('turn.complete', ($, e) => ({ text: e.answer }))
+  return writes
+}
+async function step($: Engine, model: string, agentId?: string) {
+  const s = $.turn.step({ turnId: `turn-${agentId ?? 'main'}`, index: 0, model, messageCount: 1, ...(agentId ? { agentId } : {}) })
+  for await (const _ of s) { /* the chunks */ }
+  return s.result
+}
+const endTurn = ($: Engine, agentId?: string) => $.turn.complete({ turnId: `turn-${agentId ?? 'main'}`, answer: 'ok', durationMs: 1, isAborted: false, reason: 'answer', ...(agentId ? { agentId } : {}) })
+
+test('token counter (0.27.0): requests summed in memory, poured through usage.mjs at most every 30 s and at the end of a turn of the pilot, never per request', { timeoutMs: 20000 }, async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  world(on)
+  const writes = counterWorld(on)
+  const calls: string[] = []
+  on('tool.call', ($, e) => { calls.push(`${e.tool} ${e.agentId}`); return { deny: 'not run under the test' } })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  // T01 in a worktree, as the workflow starts it: the clerk runs the worker step for it (isolated: true), which ties the clerk to
+  // nothing; the worker carries no step command and is tied by the opening words of its prompt (turn.start), after the
+  // harness frame
+  await $.turn.start({ turnId: 'turn-k1', agentId: 'k1', text: "[Workflow harness — computed task] The computed task text follows:\n  Start of the task T01 of the plan plans/demo, which works in a worktree: note it in the plan's progress, from the main checkout.\n  ~~~sh\n  node /plugin/scripts/progress.mjs step plans/demo <<'ORCHESTRE_JSON'\n  {\"task\":\"T01\",\"step\":\"worker\",\"isolated\":true}\n  ORCHESTRE_JSON\n  ~~~" })
+  await step($, 'claude-haiku-4-5', 'k1')
+  await $.turn.start({ turnId: 'turn-w1', agentId: 'w1', text: "[Workflow harness — computed task] The computed task text follows:\n  Task T01 of the plan plans/demo. First read plans/demo/DISCOVERY.md and the decisions of plans/demo/HANDOFF.md, then plans/demo/tasks/T01.md, and follow its \"Launch prompt\".\n  You are in an isolated worktree: Claude Code's isolation guard only accepts simple commands there (see your rules)." })
+  for (let i = 0; i < 6; i++) await step($, 'claude-opus-5-5')
+  for (let i = 0; i < 4; i++) await step($, 'claude-sonnet-4-6', 'w1')
+  await step($, 'claude-haiku-4-5', 'r1')
+  // The verifier of T01: tied by its first Bash call (tool.call), which the mod lets pass
+  await $.tool.call({ tool: 'Bash', command: "node /plugin/scripts/progress.mjs step plans/demo <<'ORCHESTRE_JSON'\n{\"task\":\"T01\",\"step\":\"verification\"}\nORCHESTRE_JSON", agentId: 'v1' })
+  await step($, 'claude-sonnet-4-6', 'v1')
+  expect(calls).toEqual(['Bash v1'])
+  expect(writes.length).toBe(0)
+  // The end of an agent's turn writes nothing; the batch waits for its 30 s
+  await endTurn($, 'w1')
+  await clock.advance(29000)
+  expect(writes.length).toBe(0)
+  await clock.advance(1500)
+  expect(writes.length).toBe(1)
+  expect(writes[0]!.argv.slice(1)).toEqual([expect.stringMatching(/\/scripts\/usage\.mjs$/), 'add', 'plans/demo'])
+  const [first] = writes[0]!.records
+  expect([first!.run, first!.pilot_model]).toEqual([1, 'claude-opus-5-5'])
+  expect(first!.sums.map(s => [s.agent, s.task, s.step, s.model, s.requests, s.input_tokens])).toEqual([
+    ['k1', null, null, 'claude-haiku-4-5', 1, 10],
+    [null, null, null, 'claude-opus-5-5', 6, 60],
+    ['w1', 'T01', 'worker', 'claude-sonnet-4-6', 4, 40],
+    ['r1', null, null, 'claude-haiku-4-5', 1, 10],
+    ['v1', 'T01', 'verification', 'claude-sonnet-4-6', 1, 10],
+  ])
+  // Many requests within 30 s: one write; the end of a turn of the pilot pours what is left right away
+  for (let i = 0; i < 20; i++) { await step($, 'claude-opus-5-5'); await clock.advance(1000) }
+  expect(writes.length).toBe(1)
+  await clock.advance(10500)
+  expect(writes.length).toBe(2)
+  await step($, 'claude-opus-5-5')
+  await endTurn($)
+  // Poured without holding the end of the turn: settled within the next tick
+  await clock.advance(10)
+  expect(writes.length).toBe(3)
+  expect(writes[2]!.records[0]!.sums.map(s => s.requests)).toEqual([1])
+  // Nothing left: the timer armed by that request writes nothing
+  await clock.advance(60000)
+  expect(writes.length).toBe(3)
+  expect(writes.flatMap(w => w.records).reduce((k, r) => k + r.sums.reduce((j, s) => j + s.requests, 0), 0)).toBe(34)
+})
+
+test('token counter (0.27.0): without any turn.step event, nothing is written and the mod works as before (DO7)', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  world(on)
+  const runs: string[] = []
+  on('process.run', ($, e) => { runs.push(e.argv.join(' ')); return { deny: 'no process here' } })
+  on('turn.complete', ($, e) => ({ text: e.answer }))
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await endTurn($)
+  await clock.advance(120000)
+  expect(runs).toEqual([])
+  const ui = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...BAND })
+  expect(await ui.find({ text: /0\/3/ })).toBeDefined()
+  await ui.unmount()
+})
+
+// 0.27.0: the sign of life. The hooks give each agent's last activity, tied to its task as the counter does; the pane shows
+// "active m:ss" or "silent N min", a notification says a silence once, the silence is poured through usage.mjs
+const STARTS = { at: '2026-10-08T11:31:00+02:00', kind: 'task', task: 'T01', text: 'T01 starts (attempt 1)' }
+const TIE_T01 = "node /plugin/scripts/progress.mjs step plans/demo <<'ORCHESTRE_JSON'\n{\"task\":\"T01\",\"step\":\"worker\"}\nORCHESTRE_JSON"
+const silencesOf = (writes: ReturnType<typeof counterWorld>) => writes.flatMap(w => w.records as unknown as { kind: string; task: string; from: string; to: string | null; cause: string }[]).filter(r => r.kind === 'silence')
+
+test('sign of life (0.27.0): active, then silent after 10 minutes with one notification and one record per change; the activity brings it back', { timeoutMs: 120000 }, async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const w = world(on)
+  w.file.text = doc([task('T01', 1, { step: 'worker', isolated: true, start: '2026-10-08T11:31:00+02:00' }), task('T02', 1), task('T03', 2)], { log: [STARTS] })
+  const writes = counterWorld(on)
+  on('tool.call', () => ({ deny: 'not run under the test' }))
+  on('session.usage', () => ({ value: { startedAt: T0, rateLimits: [{ kind: 'five_hour', percentUsed: 12, resetsAt: '2026-10-08T16:00:00.000Z' }] } }) as never)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  const sign = async () => {
+    const ui = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE })
+    const found = await ui.find({ type: 'Text', text: /^(active \d+:\d\d|silent \d+ min|limit reached)$/ })
+    await ui.unmount()
+    return found ? { text: String(found.text ?? ''), color: found.props.color as string | undefined } : null
+  }
+  // The worker of T01, tied by its prompt; each request and each call is a sign of life
+  await $.turn.start({ turnId: 'turn-w1', agentId: 'w1', text: TIE_T01 })
+  await step($, 'claude-sonnet-4-6', 'w1')
+  await clock.advance(12000)
+  expect((await sign())?.text).toBe('active 0:12')
+  // A call of any tool counts, at its start and at its end
+  await $.tool.call({ tool: 'Read', agentId: 'w1' } as never)
+  await clock.advance(5000)
+  expect((await sign())?.text).toBe('active 0:05')
+  // 9 minutes later: still active, nothing said
+  await clock.advance(9 * 60000)
+  expect((await sign())?.text).toMatch(/^active 9:\d\d$/)
+  expect(w.toasts).toEqual([])
+  expect(silencesOf(writes)).toEqual([])
+  // Past 10 minutes: silent, in the alert color, one notification, however often it is redrawn
+  await clock.advance(2 * 60000)
+  const quiet = await sign()
+  expect(quiet).toEqual({ text: expect.stringMatching(/^silent 1[01] min$/), color: 'warning' })
+  await sign(); await sign()
+  await clock.advance(3 * 60000)
+  expect(w.toasts.filter(t => /^◌ T01 is silent: no activity for 1\d min \(worker\)/.test(t))).toHaveLength(1)
+  expect(w.toasts.filter(t => /silent/.test(t))).toHaveLength(1)
+  expect(w.toasts[0]).toContain(`${15000} ms`)
+  // The silence is poured once, still open, with its cause
+  expect(silencesOf(writes)).toEqual([{ kind: 'silence', run: 1, task: 'T01', step: 'worker', agent: 'w1', from: new Date(T0 + 12000).toISOString(), to: null, cause: 'no-activity' }])
+  // The agent does something: the silence ends (its record is replaced by the file: same start, an end), the sign is active again
+  await step($, 'claude-sonnet-4-6', 'w1')
+  await clock.advance(31000)
+  const ended = silencesOf(writes)
+  expect(ended).toHaveLength(2)
+  expect(ended[1]).toEqual({ ...ended[0], to: expect.any(String) })
+  expect(ended[1]!.to).not.toBeNull()
+  expect((await sign())?.text).toMatch(/^active 0:\d\d$/)
+  expect(w.toasts.filter(t => /silent/.test(t))).toHaveLength(1)
+})
+
+test('sign of life (0.27.0, V11): a silence that starts while the agent has a call started and not ended has the cause command-running; it still shows silent in the alert color and is notified once', { timeoutMs: 120000 }, async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const w = world(on)
+  w.file.text = doc([task('T01', 1, { step: 'worker', isolated: true, start: '2026-10-08T11:31:00+02:00' }), task('T02', 1), task('T03', 2)], { log: [STARTS] })
+  const writes = counterWorld(on)
+  let release: () => void = () => undefined
+  on('tool.call', () => new Promise(done => { release = () => done({ deny: 'not run under the test' } as never) }))
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.turn.start({ turnId: 'turn-w1', agentId: 'w1', text: TIE_T01 })
+  await step($, 'claude-sonnet-4-6', 'w1')
+  // A long command: the call starts and does not end
+  const held = $.tool.call({ tool: 'Bash', command: 'npm test', agentId: 'w1' } as never)
+  await clock.advance(13 * 60000)
+  const ui = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE })
+  const found = await ui.find({ type: 'Text', text: /^silent \d+ min$/ })
+  await ui.unmount()
+  expect(found?.props.color).toBe('warning')
+  expect(w.toasts.filter(t => /^◌ T01 is silent: no activity for 1\d min \(worker\)/.test(t))).toHaveLength(1)
+  expect(silencesOf(writes).map(s => [s.task, s.cause, s.to])).toEqual([['T01', 'command-running', null]])
+  // The command ends: the silence ends with the same cause, and nothing is said again
+  release()
+  await held
+  await clock.advance(31000)
+  const all = silencesOf(writes)
+  expect(all.map(s => [s.cause, s.to === null])).toEqual([['command-running', true], ['command-running', false]])
+  expect(w.toasts.filter(t => /silent/.test(t))).toHaveLength(1)
+})
+
+test('sign of life (0.27.0, R3): a limit of the plan reached is the cause, said by the run card; no task goes into alert, nobody is notified', { timeoutMs: 120000 }, async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const w = world(on)
+  w.file.text = doc([task('T01', 1, { step: 'worker', isolated: true, start: '2026-10-08T11:31:00+02:00' }), task('T02', 1), task('T03', 2)], { log: [STARTS] })
+  const writes = counterWorld(on)
+  let limited = false
+  on('session.usage', () => ({ value: { rateLimits: [{ kind: 'five_hour', percentUsed: limited ? 100 : 40, resetsAt: new Date(T0 + 3 * 3600000).toISOString() }] } }) as never)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.turn.start({ turnId: 'turn-w1', agentId: 'w1', text: TIE_T01 })
+  await step($, 'claude-sonnet-4-6', 'w1')
+  limited = true
+  await clock.advance(12 * 60000)
+  const ui = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE })
+  expect(await ui.find({ type: 'Text', text: /5 h limit reached · resets in 2 h 4\d · the run waits/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'limit reached' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^silent/ })).toBeUndefined()
+  await ui.unmount()
+  expect(w.toasts.filter(t => /silent/.test(t))).toEqual([])
+  expect(silencesOf(writes).map(s => [s.task, s.cause, s.to])).toEqual([['T01', 'usage-limit', null]])
+})
+
+test('sign of life (0.27.0, DO7): without the hooks that feed it, or an agent tied to the task, the age of the last step of progress.json stands in', { timeoutMs: 120000 }, async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const w = world(on)
+  w.file.text = doc([task('T01', 1, { step: 'worker', isolated: true, start: '2026-10-08T11:31:00+02:00' }), task('T02', 1), task('T03', 2)], { log: [STARTS] })
+  const runs: string[] = []
+  on('process.run', ($, e) => { runs.push(e.argv.join(' ')); return { deny: 'no process here' } })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  const pane = async () => { const ui = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE }); const f = await ui.find({ type: 'Text', text: /^(active|silent) / }); await ui.unmount(); return f ? String(f.text ?? '') : null }
+  // 29 minutes after the step started (11:31), no event ever seen: the pane says so, without a notification nor a write
+  expect(await pane()).toBe('silent 29 min')
+  await clock.advance(60000)
+  expect(await pane()).toBe('silent 30 min')
+  expect(w.toasts.filter(t => /silent/.test(t))).toEqual([])
+  expect(runs).toEqual([])
 })

@@ -263,7 +263,7 @@ async function main() {
     writeFileSync(f, keep)
   })
 
-  await test('status: an auto-decision of phase 1 once phase 2 has started is "overdue" under Later, in progress.mjs status as in status.mjs (1.0.0, D1)', () => {
+  await test('status: an auto-decision of phase 1 once phase 2 has started is "overdue" under Later, in progress.mjs status as in status.mjs (0.26.0, D1)', () => {
     const f = join(B.d, 'progress.json')
     const keep = readFileSync(f, 'utf8')
     const moments = out => out.split('\n').filter(l => /^\*\*(Now|At run stop|Later|Your turn)\*\*/.test(l))

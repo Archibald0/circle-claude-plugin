@@ -210,7 +210,7 @@ try {
       '**Later**: 1 auto-decision overdue · 2 reviews after phase 1 · EV1 before phase 2 · D9 before phase 2 · 1 review after phase 2 · +4',
     ])
   })
-  test('moments: an auto-decision of phase 1 is overdue once phase 3 runs, still "before phase 2" while phase 1 runs, and before the PR in the last phase (1.0.0, D1)', () => {
+  test('moments: an auto-decision of phase 1 is overdue once phase 3 runs, still "before phase 2" while phase 1 runs, and before the PR in the last phase (0.26.0, D1)', () => {
     const only = { reviews: [], auto_decisions: [DECISIONS[0]] }
     // Plan in phase 3: a run of phase 3, a task of phase 3 running
     let got = same('plan in phase 3', doc({ steps: { T05: 'worker' }, over: { ...only, runs: [run('in-progress', { phase: 3 })] } }))
@@ -227,6 +227,15 @@ try {
     assert.ok(got.at(-1).includes('1 auto-decision before the PR') && !got.join('\n').includes('overdue'), got.at(-1))
     got = same('all merged', doc({ statuses: { T02: 'merged', T03: 'merged', T04: 'merged', T05: 'merged' }, over: only }))
     assert.ok(got.at(-1).includes('1 auto-decision before the PR') && !got.join('\n').includes('overdue'), got.at(-1))
+  })
+  test('moments (0.26.0, D1): a run of a later phase starts the phases before it; a task still `added` starts nothing, in the mod and in both scripts', () => {
+    const only = { reviews: [], auto_decisions: [DECISIONS[0]] }
+    // Only a run of phase 3 starts phase 2: no run of phase 2, every task of phase 2 still todo (`r.phase >= k`, not `=== k`)
+    let got = same('a run of phase 3 only', doc({ over: { ...only, runs: [run('finished', { phase: 3 })] } }))
+    assert.ok(got.at(-1).startsWith('**Later**: 1 auto-decision overdue'), got.at(-1))
+    // A task of phase 2 added by the replanner and not started: phase 2 has not started, the decision stays before it
+    got = same('a task of phase 2 added', doc({ statuses: { T03: 'added' }, over: { ...only, runs: [run('in-progress')] } }))
+    assert.ok(got.at(-1).includes('1 auto-decision before phase 2') && !got.join('\n').includes('overdue'), got.at(-1))
   })
   test('moments during a run: an issue and a decision to take wait for the run to stop; a waiting task without an issue stays now (row 17)', () => {
     const live = { runs: [run('in-progress')] }

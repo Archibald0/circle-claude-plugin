@@ -1523,7 +1523,7 @@ const shorten = (xs, max) => (xs.length > max ? [...xs.slice(0, max - 1), `+${xs
 //   prerequisite that holds back no task left ........................... before the next (first) run, rank 98
 //   review of a task of phase k ......................................... after phase k
 //   auto-decision of a task of phase k .................................. before phase k + 1
-//   auto-decision of a task of phase k, once phase k + 1 has started .... overdue, line Later, at its head (1.0.0, D1)
+//   auto-decision of a task of phase k, once phase k + 1 has started .... overdue, line Later, at its head (0.26.0, D1)
 //   auto-decision of the last phase; review of the source plan, or of a plan all merged ... before the PR
 // "Started" is read from progress.json alone, as the pane does: a run began on that phase or a later one, or a task of it or of
 // a later one left `todo` and `added` (cancelled never counts) or has a step noted. `overdue` is not `now`: it moves no counter.

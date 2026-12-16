@@ -2,9 +2,13 @@
 # Creates a toy repository with a one-task plan, to try the orchestre plugin end to end in a few minutes.
 # Usage: sh tests/toy-repo.sh <folder-to-create>
 # Then: cd <folder> && claude, /orchestre:install, a new session, /orchestre:run plans/demo
+# With --benchmark as a second argument, it also lays down the fixed benchmark plan of tests/benchmark/ (plans/bench, branch plan/bench).
 set -eu
-DIR="${1:?usage: sh tests/toy-repo.sh <folder-to-create>}"
+DIR="${1:?usage: sh tests/toy-repo.sh <folder-to-create> [--benchmark]}"
+WITH="${2:-}"
+if [ -n "$WITH" ] && [ "$WITH" != "--benchmark" ]; then echo "unknown argument: $WITH" >&2; exit 1; fi
 if [ -e "$DIR" ]; then echo "$DIR already exists" >&2; exit 1; fi
+HERE="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$DIR/plans/demo/tasks" "$DIR/src"
 cd "$DIR"
 git init -q
@@ -87,11 +91,18 @@ cat > 'plans/demo/PREREQUISITES.md' <<'END_PREREQUISITES_MD'
 
 Types: decision · manual · environment. Statuses: open · done · dropped.
 END_PREREQUISITES_MD
+if [ "$WITH" = "--benchmark" ]; then
+  mkdir -p plans/bench tests
+  cp -R "$HERE/benchmark/plan/." plans/bench/
+  cp -R "$HERE/benchmark/seed/." .
+fi
 git add -A
 git config user.name >/dev/null 2>&1 || git config user.name "orchestre"
 git config user.email >/dev/null 2>&1 || git config user.email "orchestre@localhost"
 git commit -qm "toy repository: plan demo"
 git switch -qc plan/demo
+if [ "$WITH" = "--benchmark" ]; then git branch plan/bench; fi
 git switch -q main
+if [ "$WITH" = "--benchmark" ]; then echo "Benchmark plan laid down: plans/bench (6 tasks, 2 phases, branch plan/bench)."; fi
 echo "Toy repository ready: $DIR (plan plans/demo, branch plan/demo)."
 echo "Next: cd \"$DIR\" && claude, then /orchestre:install, a new session, and /orchestre:run plans/demo."

@@ -38,7 +38,7 @@ import { fileURLToPath } from 'node:url'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const TEMPLATE = join(HERE, '..', 'skills', 'install', 'settings.local.template.json')
 const MANIFEST = join(HERE, '..', '.claude-plugin', 'plugin.json')
-export const SCRIPTS = ['plan-lint.mjs', 'progress.mjs', 'worktrees.mjs']
+export const SCRIPTS = ['plan-lint.mjs', 'progress.mjs', 'worktrees.mjs', 'usage.mjs']
 export const MARKETPLACE = 'circle'
 const ENV = { ...process.env, GIT_OPTIONAL_LOCKS: '0' }
 const attempt = f => { try { return f() } catch { return null } }
