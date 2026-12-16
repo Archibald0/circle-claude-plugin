@@ -17,6 +17,12 @@
 // Untied, summed per agent and per run without a task: the plan readers, the replanner and its model choice, the evaluator
 // of a re-evaluation after a refused pass, the clerks that note a start in a worktree, wait for a ruling, close a task or end
 // the run, and the clerk that applies the rulings.
+//
+// The run of a request (runOf): an agent's goes to the earliest run not yet ended at its first request, started at most
+// GRACE_MS later. The pilot's goes to the run in progress when it answered; between two runs, to the run that ended last
+// before it (V15 of plan v1: the pilot is idle while a run is open, and works between two runs, on the report of the run that
+// ended, its measures, its points to settle and the launch of the next one), only when that run ended after the first request
+// this counter saw: a session opened after the end of the last run, or a pilot before the plan's first run, counts nothing.
 
 // At most one write every WRITE_MS, plus one at the end of a turn of the pilot
 export const WRITE_MS = 30000
@@ -25,8 +31,9 @@ export const WRITE_MS = 30000
 export const GRACE_MS = 5 * 60000
 export const COUNTS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
 
-// byPrompt: the agents tied by a prompt text, that a step command may still tie again
-export const newCounter = () => ({ pending: [], first: {}, ties: {}, byPrompt: {}, pilotModel: null })
+// byPrompt: the agents tied by a prompt text, that a step command may still tie again; since: the time of the first request
+// counted (a run that ended before it gets none of the pilot's requests)
+export const newCounter = () => ({ pending: [], first: {}, ties: {}, byPrompt: {}, pilotModel: null, since: null })
 
 // The task and the step a text gives in a `progress.mjs step` command (heredoc of the workflow, or --json), null otherwise,
 // and null for the step of an isolated worker that its start clerk runs (`isolated: true`)
@@ -78,18 +85,22 @@ export function count(counter, { t, agentId = null, model, usage }) {
   const n = k => (Number.isInteger(usage[k]) && usage[k] > 0 ? usage[k] : 0)
   const m = (typeof usage.model === 'string' && usage.model) || (typeof model === 'string' && model) || 'unknown'
   counter.pending.push({ t, agent: agentId || null, model: m, ...Object.fromEntries(COUNTS.map(k => [k, n(k)])) })
+  if (counter.since == null || t < counter.since) counter.since = t
   if (agentId) counter.first[agentId] ??= t
   else counter.pilotModel = m
   return true
 }
 
 // The run a request belongs to, among the runs of the plan followed ({ number, start, end }, in ms). The pilot: the run in
-// progress when it answered. An agent, by the time of its first request: the earliest run not yet ended then, started at
-// most GRACE_MS later. null: none
-export function runOf(runs, t, agent) {
+// progress when it answered, else the run that ended last before it, if that run ended at or after `since` (null: no bound).
+// An agent, by the time of its first request: the earliest run not yet ended then, started at most GRACE_MS later. null: none
+export function runOf(runs, t, agent, since = null) {
   const fits = r => r.start != null && (agent ? r.start - GRACE_MS <= t : r.start <= t) && (r.end == null || t <= r.end)
   const found = (runs || []).filter(fits).sort((a, b) => a.number - b.number)
-  return found.length ? found[0].number : null
+  if (found.length) return found[0].number
+  if (agent) return null
+  const ended = (runs || []).filter(r => r.start != null && r.end != null && r.end <= t && (since == null || r.end >= since))
+  return ended.length ? ended.sort((a, b) => b.end - a.end || b.number - a.number)[0].number : null
 }
 
 // The batches to pour now, one record per run: the pending requests summed by agent and model. An agent's request that no
@@ -98,7 +109,7 @@ export function batches(counter, runs, now) {
   const byRun = new Map(), kept = []
   for (const p of counter.pending) {
     const t = p.agent ? counter.first[p.agent] ?? p.t : p.t
-    const run = runOf(runs, t, p.agent)
+    const run = runOf(runs, t, p.agent, counter.since)
     if (run == null) { if (p.agent && now - t < GRACE_MS) kept.push(p); continue }
     const lines = byRun.get(run) ?? new Map()
     byRun.set(run, lines)

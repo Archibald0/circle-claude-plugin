@@ -1,11 +1,34 @@
 {
   "name": "orchestre",
   "displayName": "Orchestre",
-  "version": "0.27.0",
+  "version": "0.28.0",
   "description": "Runs a dev plan split into tasks (plans/<name>), phase by phase, with subagents: work on the model chosen for each task when the plan is prepared, verification, evaluation, fixes, merge and progress. Sets up the settings of the repository when a plan is prepared. Includes a progress mod in the pilot session: banner above the prompt, spinner, /progress (opened at the first run of the session, with buttons that close the reviews and auto-decisions waiting for you) and /progress demo.",
   "author": { "name": "Fabien Dauvergne" },
   "repository": "https://github.com/Archibald0/circle-claude-plugin",
   "license": "MIT",
   "keywords": ["orchestration", "workflow", "plan", "subagents", "worktree", "mod"],
+  "userConfig": {
+    "sound": {
+      "type": "boolean",
+      "title": "Sound",
+      "description": "Play a sound with the toast when something waits for you (macOS). /progress sound turns it on and off and, once used, wins over this setting.",
+      "required": false,
+      "default": false
+    },
+    "notify": {
+      "type": "boolean",
+      "title": "Notification",
+      "description": "Send what waits for you as a notification of your terminal or your host, outside Claude Code. When nothing is sent, the toast and the sound play.",
+      "required": false,
+      "default": true
+    },
+    "openPane": {
+      "type": "boolean",
+      "title": "Open the pane",
+      "description": "Open the /progress pane by itself at the first run started in the session.",
+      "required": false,
+      "default": true
+    }
+  },
   "types": "./types/index.d.ts"
 }

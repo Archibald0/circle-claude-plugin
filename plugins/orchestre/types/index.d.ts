@@ -124,7 +124,7 @@ export type Piece = { t: string; c?: string; b?: boolean; d?: boolean; f?: strin
 export type Line = Piece[]
 
 // An action of the pane: a text prepared in the prompt, never sent; its key (1 to 9 on the lines of "Your turn"), its help
-export type Action = { hotkey: string | null; prompt: string; help: string; key?: string; mode?: 'select'; op?: ActionOp; ref?: ItemRef; page?: number; bracket?: true; issue?: string; option?: string; rulings?: { issue: string; option: string }[]; prerequisite?: string; refs?: ItemRef[] }
+export type Action = { hotkey: string | null; prompt: string; help: string; key?: string; mode?: 'select'; op?: ActionOp; ref?: ItemRef; page?: number; bracket?: true; issue?: string; option?: string; rulings?: { issue: string; option: string }[]; prerequisite?: string; refs?: ItemRef[]; launch?: LaunchAction }
 // key: the item of "Your turn" it comes from; mode select: a first press shows the detail card, a second one closes it
 // (0.16.0; it acted in 0.14.0). op (0.16.0): what the button does instead of preparing the prompt: done, ticket (progress.mjs
 // run by the mod; prompt: the /orchestre:done it falls back to), edit, save, cancel (the text field), undo, page (to page).
@@ -136,7 +136,24 @@ export type Action = { hotkey: string | null; prompt: string; help: string; key?
 // 0.26.0, on the folded line of the auto-decisions: doneAll (refs: the auto-decisions, one progress.mjs ack of the list), goOver (its prompt, nothing sent), unfold
 // ([ Show the N ], also the key of the line), fold ([ Fold ]); on the detail card (key: its item), more ([ more ]: the whole card)
 // and less ([ less ]: the compact card again), kept in memory by the mod, nothing written
-export type ActionOp = 'done' | 'ticket' | 'edit' | 'save' | 'cancel' | 'undo' | 'page' | 'closePlan' | 'reopenPlan' | 'rule' | 'other' | 'release' | 'acceptAll' | 'did' | 'doneAll' | 'goOver' | 'unfold' | 'fold' | 'more' | 'less'
+// 0.28.0, on the launch card (launch: what the button carries): setMode and setParallelism (the next value of the cycle, kept
+// in memory by the mod), launch ([ ▶ Run phase N ]: $.command.run of /orchestre:run with the arguments, on a click only; the
+// prompt filled with the command when it is refused or missing)
+export type ActionOp = 'done' | 'ticket' | 'edit' | 'save' | 'cancel' | 'undo' | 'page' | 'closePlan' | 'reopenPlan' | 'rule' | 'other' | 'release' | 'acceptAll' | 'did' | 'doneAll' | 'goOver' | 'unfold' | 'fold' | 'more' | 'less' | 'setMode' | 'setParallelism' | 'launch'
+
+// What a button of the launch card carries (0.28.0): the run the card was drawn after (null: no run yet), the value it sets,
+// or the arguments of /orchestre:run it runs
+export type LaunchAction = { run: number | null; mode?: string; parallelism?: number; args?: string }
+
+// The launch card's memory (0.28.0): the mode and the parallelism chosen with its buttons, and what the last press of
+// [ ▶ Run phase N ] gave (sent: handed to $.command.run; failed: it rejected, or this Claude Code has none, and the command went into the prompt).
+// Held for the run it was chosen after: a new run forgets it. null: nothing chosen, the card shows the configuration, then the last run
+export type LaunchChoice = { run: number | null; mode: string | null; parallelism: number | null; outcome: 'sent' | 'failed' | null }
+
+// What the launch card reads beside progress.json (0.28.0): `default_mode` and `max_parallelism` of the plan's
+// orchestre.config.json (null when absent or not valid), and the choice kept by the mod. `busy`: a turn of the main
+// conversation is in progress, so [ ▶ Run phase N ] is not offered (left out: as false, the card of V17)
+export type LaunchInput = { config: { mode: string | null; parallelism: number | null } | null; choice: LaunchChoice | null; busy?: boolean }
 
 // The last action of the pane, with its Undo button (0.16.0). 0.21.0: kind rule, rulings the issues recorded (and the option
 // chosen, null for a free answer), bulk for [ Accept the N recommended ]; kind did, did the prerequisite and the day noted.
@@ -198,6 +215,10 @@ declare module 'claude-code' {
       alert: string | null
       // The pane already opened by itself in this session, at the first run started since it began (0.13.0)
       autoOpened: boolean
+      // The launch card's mode, parallelism and last outcome, for the run it was chosen after (0.28.0); null: nothing chosen
+      launch: LaunchChoice | null
+      // A turn of the main conversation is in progress: its turn.start (without agentId) came, its turn.complete has not (0.28.0)
+      turn: boolean
     }
   }
 }

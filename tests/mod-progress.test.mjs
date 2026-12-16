@@ -3,7 +3,7 @@
 // tested by `claude plugin test`.
 // Usage: node tests/mod-progress.test.mjs
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -11,6 +11,7 @@ import * as M from '../plugins/orchestre/hooks/view-model.mjs'
 import * as D from '../plugins/orchestre/hooks/demo.mjs'
 import * as U from '../plugins/orchestre/hooks/usage-model.mjs'
 import * as S from '../plugins/orchestre/hooks/silence-model.mjs'
+import * as G from '../plugins/orchestre/hooks/settings-model.mjs'
 import { INHERITED, convertV3 } from '../plugins/orchestre/scripts/progress.mjs'
 
 const PROGRESS = resolve('plugins/orchestre/scripts/progress.mjs')
@@ -208,17 +209,129 @@ try {
     assert.match(M.plainText(M.banner(C, tA, 140)), /^■ demo {2}◉○ {2}\S+ {2}1\/4 {2}⚑ 3 to review {2}⚠ 1 your turn {2}run 1 awaiting-ruling {2}⏱ /)
     assert.equal(M.suffix(C, tA), null); assert.deepEqual(M.inProgress(C, tA), [])
     assert.match(text(M.yourTurnCard(C, tA, 100).lines), /^⚑ T02 · Missing secret \(human\) +now$/m)
-    // Run finished: what comes next in one key
+    // Run finished: what comes next, buttons without a key (0.16.0); 0.28.0: the launch card of the phase
     const rc = M.runCard(C, tA, 100, false)
     assert.equal(M.plainText(rc.title), '■ Run 1 · phase 1 · autonomous'); assert.equal(rc.color, 'warning')
-    const next = rc.lines.flat().find(m => m.x)
-    assert.deepEqual([next.x.hotkey, next.x.prompt, next.x.bracket], [null, '/orchestre:run plans/demo --resume', true], 'a button without a key (0.16.0)')
-    assert.match(text(rc.lines), /^next {4}\[ Resume command in the prompt \] {2}\/orchestre:run plans\/demo --resume$/m)
+    const next = rc.lines.flat().find(m => m.x?.prompt.startsWith('/orchestre:run') && !m.x.op)
+    assert.deepEqual([next.t, next.x.hotkey, next.x.prompt, next.x.bracket], ['[ Command in the prompt ]', null, '/orchestre:run plans/demo --resume --mode auto --parallelism 2', true], 'a button without a key (0.16.0)')
+    assert.match(text(rc.lines), /^next {4}phase 1 · waits for you: T02$/m)
     assert.deepEqual(M.pane(C, tA, 100).cards.map(c => c.id), ['yourTurn', 'run', 'tasks', 'log'])
     assert.match(M.plainText(M.pane(C, tA, 100).header[0]), /^ORCHESTRE · DEMO · RUN 1 AWAITING-RULING · {2}⚠ 1 YOUR TURN$/)
     assert.deepEqual([M.pane(C, tA, 100).borders, M.pane(C, tA, 50).borders], [true, false], 'no border below 60 columns')
     assert.deepEqual(M.pane(A, tA, 100).cards.map(c => c.id), ['run', 'tasks', 'log'], 'nothing to do: no "Your turn" card')
     assert.equal(M.statusLine(C, tA), 'orchestre ■ 1/4 · ⚑ 3 · ⚠ 1')
+  })
+
+  testCase('launch card (V17): no run in progress, the next phase, what holds it, the mode and the parallelism as buttons that cycle, [ ▶ Run phase N ]', () => {
+    const buttons = card => card.lines.flat().filter(m => m.x)
+    const byOp = (card, op) => buttons(card).find(m => m.x.op === op)
+    const launch = (config, choice = null) => ({ config, choice })
+    // Nothing waits: run 1 stopped, T02 back to todo, its issue gone; the configuration gives the mode and the parallelism
+    const R = { ...C, tasks: C.tasks.map(t => (t.id === 'T02' ? { ...t, status: 'todo', blocker: [] } : t)), issues: [] }
+    const card = M.runCard(R, tA, 100, false, null, launch({ mode: 'deviation', parallelism: 3 }))
+    assert.deepEqual(text(card.lines).split('\n').slice(-4), [
+      'next    phase 1 is ready · nothing waits for you',
+      'mode    stop on deviation ▾   parallel  3 ▾',
+      '        [ ▶ Run phase 1 ]  [ Command in the prompt ]',
+      '        runs /orchestre:run as if typed, on a click only',
+    ])
+    // Each value is a button that cycles: the button carries the next value, for the run the card was drawn after
+    assert.deepEqual([byOp(card, 'setMode').t, byOp(card, 'setMode').x.launch], ['stop on deviation ▾', { run: 1, mode: 'phase' }])
+    assert.deepEqual([byOp(card, 'setParallelism').t, byOp(card, 'setParallelism').x.launch], ['3 ▾', { run: 1, parallelism: 4 }])
+    assert.deepEqual(M.LAUNCH_MODES.map(M.nextMode), ['deviation', 'phase', 'auto'])
+    assert.deepEqual([1, 7, 8].map(M.nextParallelism), [2, 8, 1], 'from 1 to 8, as the workflow takes it')
+    // [ ▶ Run phase 1 ]: in brackets, without a key; it runs /orchestre:run with the arguments; the prompt it falls back to is the same command
+    const run = byOp(card, 'launch')
+    assert.deepEqual([run.t, run.x.hotkey, run.x.bracket, run.x.launch, run.x.prompt], ['[ ▶ Run phase 1 ]', null, true, { run: 1, args: 'plans/demo --resume --mode deviation --parallelism 3' }, '/orchestre:run plans/demo --resume --mode deviation --parallelism 3'])
+    // No Select (R5): only buttons, and no field
+    assert.ok(buttons(card).every(m => m.x.mode !== 'select') && !card.lines.flat().some(m => m.in), 'buttons only')
+    // Prefilled from the configuration, key by key, then from the last run (auto, 2), then phase and 4
+    const shown = l => text(M.runCard(R, tA, 100, false, null, l).lines).match(/^mode {4}(.*)$/m)?.[1]
+    assert.equal(shown(launch({ mode: null, parallelism: 3 })), 'autonomous ▾   parallel  3 ▾')
+    assert.equal(shown(launch({ mode: 'phase', parallelism: null })), 'stop at each phase ▾   parallel  2 ▾')
+    assert.equal(shown(null), 'autonomous ▾   parallel  2 ▾')
+    const none = { ...R, runs: [], run: null }
+    assert.match(text(M.runCard(none, tA, 100, false).lines), /^The first \/orchestre:run plans\/demo will open it\.\nnext {4}phase 1 is ready · nothing waits for you\nmode {4}stop at each phase ▾ {3}parallel {2}4 ▾\n/)
+    assert.deepEqual(byOp(M.runCard(none, tA, 100, false), 'launch').x.launch, { run: null, args: 'plans/demo --resume --mode phase --parallelism 4' })
+    // The configuration read as /orchestre:run takes it: a value outside the three modes or 1 to 8 is left out
+    assert.deepEqual(M.launchConfig({ default_mode: 'auto', max_parallelism: 3, language: 'en' }), { mode: 'auto', parallelism: 3 })
+    assert.deepEqual(M.launchConfig({ default_mode: 'fast', max_parallelism: 9 }), { mode: null, parallelism: null })
+    assert.deepEqual(M.launchConfig({ max_parallelism: 2.5 }), { mode: null, parallelism: null })
+    assert.equal(M.launchConfig([]), null); assert.equal(M.launchConfig(null), null)
+    // The choice of the buttons wins over the configuration, for the run it was made after; after another run, it is forgotten
+    const chosen = { run: 1, mode: 'auto', parallelism: 5, outcome: null }
+    assert.equal(shown(launch({ mode: 'deviation', parallelism: 3 }, chosen)), 'autonomous ▾   parallel  5 ▾')
+    assert.equal(shown(launch({ mode: 'deviation', parallelism: 3 }, { ...chosen, run: null })), 'stop on deviation ▾   parallel  3 ▾')
+    // What holds the phase: the items of "Your turn" that are now (T02 waits for a human), in the warning color; the button stays
+    const held = M.runCard(C, tA, 100, false)
+    const holdLine = held.lines.find(l => /^next/.test(M.plainText(l)))
+    assert.deepEqual([M.plainText(holdLine), holdLine[1].c], ['next    phase 1 · waits for you: T02', 'warning'])
+    assert.ok(byOp(held, 'launch'), 'held: the button stays, /orchestre:run settles what holds it')
+    // After a press: sent, no second button until the next run; failed (refused, or no $.command.run), the button is back
+    // and the card says the command is in the prompt
+    const after = outcome => M.runCard(R, tA, 100, false, null, launch(null, { ...chosen, outcome }))
+    assert.equal(byOp(after('sent'), 'launch'), undefined)
+    assert.match(text(after('sent').lines), /\n {8}\[ Command in the prompt \]\n {8}sent: \/orchestre:run runs, or waits for the current turn to end$/)
+    const failed = after('failed'), last = failed.lines.at(-1)
+    assert.ok(byOp(failed, 'launch'))
+    assert.deepEqual([M.plainText(last).trim(), last[1].c], ['not run from the pane: the command is in the prompt, send it', 'warning'])
+    // During a turn of the main conversation (V21F): no [ ▶ Run phase N ], [ Command in the prompt ] stays, and the note says
+    // why; a sent run keeps its own note; without the field (no turn events), the card of V17
+    const busy = (choice = null) => M.runCard(R, tA, 100, false, null, { ...launch({ mode: 'deviation', parallelism: 3 }, choice), busy: true })
+    assert.equal(byOp(busy(), 'launch'), undefined)
+    assert.deepEqual(text(busy().lines).split('\n').slice(-2), ['        [ Command in the prompt ]', '        no Run while Claude is in a turn: the button comes back once the turn ends'])
+    assert.equal(busy().lines.at(-1)[1].c, undefined, 'a dim note, not a warning')
+    assert.equal(M.plainText(busy({ ...chosen, outcome: 'failed' }).lines.at(-1)).trim(), M.LAUNCH_NOTES.busy, 'busy over failed')
+    assert.equal(M.plainText(busy({ ...chosen, outcome: 'sent' }).lines.at(-1)).trim(), M.LAUNCH_NOTES.sent, 'sent over busy')
+    assert.equal(M.launchOf(R, tA, { ...launch(null), busy: true }).busy, true)
+    assert.ok(byOp(M.runCard(R, tA, 100, false, null, launch(null)), 'launch'), 'no busy field: the button, as in V17')
+    // At 58 columns, every line holds in the card
+    for (const o of [null, 'sent', 'failed']) for (const b of [false, true]) { const c = M.runCard(R, tA, 58, false, null, { ...launch(null, { ...chosen, mode: 'deviation', outcome: o }), busy: b }); assert.ok(c.lines.every(l => M.width(l) <= 54), text(c.lines)) }
+    // The pane and the text form pass the launch on
+    assert.ok(text(M.pane(R, tA, 100, { launch: launch({ mode: 'deviation', parallelism: 3 }) }).cards.find(c => c.id === 'run').lines).includes('stop on deviation ▾'))
+    assert.match(M.stateText(R, tA, null, null, launch({ mode: 'deviation', parallelism: 3 })), /\nmode {4}stop on deviation ▾ {3}parallel {2}3 ▾\n {8}\[ ▶ Run phase 1 \]/)
+    assert.deepEqual(M.launchOf(R, tA, launch({ mode: 'deviation', parallelism: 3 })), { phase: 1, holds: [], mode: 'deviation', parallelism: 3, run: 1, args: 'plans/demo --resume --mode deviation --parallelism 3', command: '/orchestre:run plans/demo --resume --mode deviation --parallelism 3', outcome: null, busy: false })
+  })
+
+  testCase('launch card (V17): during a run, even without news, and once the plan is finished, no launch and no button', () => {
+    for (const [name, I, t] of [['run in progress', A, tA], ['run without news', A, tA + M.SILENCE_MS + 60000]]) {
+      assert.equal(M.launchOf(I, t, { config: { mode: 'auto', parallelism: 3 }, choice: null }), null, name)
+      const c = M.runCard(I, t, 100, false, null, { config: { mode: 'auto', parallelism: 3 }, choice: null })
+      assert.ok(!c.lines.flat().some(m => m.x), `${name}: no button`)
+      assert.doesNotMatch(text(c.lines), /Run phase|^mode /m, name)
+    }
+    const done = { ...C, tasks: C.tasks.map(t => ({ ...t, status: 'merged' })), issues: [] }
+    assert.equal(M.launchOf(done, tA), null)
+    assert.ok(!M.runCard(done, tA, 100, false).lines.flat().some(m => m.x?.op === 'launch'), 'finished: the PR draft, no launch')
+  })
+
+  testCase('launch card (V17, D2): the mod runs a command in one place, the button [ ▶ Run phase N ], and nowhere else', () => {
+    const REG = readFileSync(resolve('plugins/orchestre/hooks/register.tsx'), 'utf8')
+    // One call of $.command.run, in launchRun; launchRun is reached only from press(), on the op of that button
+    assert.equal(REG.match(/\$\.command\.run\(/g)?.length, 1, '$.command.run once')
+    const fn = REG.slice(REG.indexOf('async function launchRun('), REG.indexOf('\n}\n', REG.indexOf('async function launchRun(')))
+    assert.ok(fn.includes("await $.command.run({ command: 'orchestre:run', args: l.args })"), 'the call is in launchRun')
+    assert.deepEqual(REG.match(/launchRun\(/g)?.length, 2, 'launchRun: its definition and one call')
+    assert.ok(REG.includes("case 'launch': return launchRun($, action)"), 'the call is the press of the launch button')
+    // The view model never gives that op to anything but [ ▶ Run phase N ]
+    const VM = readFileSync(resolve('plugins/orchestre/hooks/view-model.mjs'), 'utf8')
+    assert.equal(VM.match(/op: 'launch'/g)?.length, 1)
+    assert.ok(VM.split('\n').find(l => l.includes("op: 'launch'"))?.includes('{ t: bracketed(runLabel(l.phase)), x: {'), 'the op of [ ▶ Run phase N ] only')
+    // No Select anywhere in the mod (R5)
+    assert.ok(!/\bSelect\b/.test(REG), 'no Select')
+    // Nothing submits a prompt either (D2, F3 of V21R): no $.prompt.submit( in any file of the mod
+    for (const name of readdirSync(resolve('plugins/orchestre/hooks'))) {
+      assert.ok(!readFileSync(resolve('plugins/orchestre/hooks', name), 'utf8').includes('$.prompt.submit('), `no $.prompt.submit( in hooks/${name}`)
+    }
+    // V21F: during a turn of the main conversation, the click puts the command into the prompt before any $.command.run
+    assert.ok(fn.indexOf('if (await pilotBusy($)) return act($, action)') > 0 && fn.indexOf('if (await pilotBusy($)) return act($, action)') < fn.indexOf('$.command.run('), 'busy: the prompt, never the command')
+    // The turns are followed only when both events register, each in its own try (DO7)
+    for (const ev of ['turn.start', 'turn.complete']) {
+      const at = REG.indexOf(`on('${ev}'`), tryAt = REG.lastIndexOf('try {', at), catchAt = REG.indexOf('} catch', at)
+      assert.ok(at > 0 && REG.slice(tryAt, at).trim() === 'try {', `${ev}: registered at the head of its own try`)
+      assert.ok(REG.slice(at, catchAt).includes(ev === 'turn.start' ? 'turnStarts = true' : 'turnEnds = true'), `${ev}: noted only once registered`)
+    }
+    assert.ok(REG.includes('const turnsFollowed = () => turnStarts && turnEnds'))
   })
 
   testCase('big plan: the tasks folded by phase, without activity, and the tasks to do capped', () => {
@@ -651,12 +764,13 @@ try {
     assert.ok(M.taskGrid(I1, t1, 88).timeline > M.taskGrid(I4, t4, 88).timeline)
     const waits = { ...I1, tasks: I1.tasks.map(x => (x.id === 'T03' ? { ...x, waiting: ['T01', 'T02'] } : x)) }
     assert.equal(M.taskGrid(waits, t1, 88).what, [...'waits for T01, T02'].length, 'a task to do counts too')
-    // The resume of a long plan at 60 columns: "in the prompt" goes, then the command is cut; the prompt keeps it whole
+    // The launch of a long plan at 60 columns (0.28.0): every line holds in the card, the command is not shown, the prompt keeps
+    // it whole
     const I11 = D.demoSnapshot(11, T), t11 = D.frameInstant(11, T) + 500, dir = 'plans/checkout-flow-with-saved-cards-and-wallets'
-    const next = M.runCard({ ...I11, dir }, t11, 60, false).lines.find(l => /^next/.test(M.plainText(l)))
-    assert.ok(next && M.width(next) <= 56, `${next && M.plainText(next)}`)
-    assert.equal(next.find(m => m.x)?.x?.prompt, `/orchestre:run ${dir} --resume`)
-    assert.match(M.plainText(next), /…$/)
+    const lines = M.runCard({ ...I11, dir }, t11, 60, false).lines
+    assert.ok(lines.every(l => M.width(l) <= 56), text(lines))
+    assert.ok(!text(lines).includes(dir))
+    assert.equal(lines.flat().find(m => m.t === '[ Command in the prompt ]')?.x?.prompt, `/orchestre:run ${dir} --resume --mode phase --parallelism 2`)
   })
 
   testCase('detail card (0.14.0): the whole text of the selected item, within its width, above "Your turn"; gone with the item', () => {
@@ -1967,7 +2081,7 @@ try {
     const c = U.newCounter()
     U.count(c, { t: 2000, model: 'opus', usage: use(1, { model: 'claude-opus-5-5' }) })
     U.count(c, { t: 3000, model: 'opus', usage: use(2, { model: 'claude-opus-5-5' }) })
-    // The pilot between two runs: no run's
+    // The pilot between two runs: the run that ended before it (V15)
     U.count(c, { t: 7000, model: 'opus', usage: use(5) })
     // a2 began during run 1: its request after the end of run 1 is still run 1's (the clerk of the run end)
     U.count(c, { t: 4000, agentId: 'a2', model: 'sonnet', usage: use(1, { model: 'claude-sonnet-4-6' }) })
@@ -1981,6 +2095,7 @@ try {
     const line = (s, k) => ({ requests: k, input_tokens: s * 10, output_tokens: s * 2, cache_read_input_tokens: s * 100, cache_creation_input_tokens: s * 5 })
     assert.deepEqual(records[0].sums, [
       { agent: null, task: null, step: null, model: 'claude-opus-5-5', ...line(3, 2) },
+      { agent: null, task: null, step: null, model: 'opus', ...line(5, 1) },
       { agent: 'a2', task: null, step: null, model: 'claude-sonnet-4-6', ...line(2, 2) },
     ])
     assert.deepEqual(records[1].sums, [
@@ -2025,6 +2140,34 @@ try {
     U.count(c, { t: 6000, agentId: 'p2', model: 'haiku', usage: use(1) })
     assert.deepEqual(U.batches(c, late, 6000 + U.GRACE_MS), [])
     assert.deepEqual(c.pending, [], 'dropped after the grace')
+  })
+
+  testCase('token counter (V15): the pilot between two runs counts for the run that ended before it, so that pilot is not 0 when the pilot worked; not a run that ended before the counter saw its first request, nor before any run', () => {
+    // Run 1 from 1000 to 5000, run 2 from 10000 to 20000, run 3 in progress from 30000
+    const runs = [{ number: 1, start: 1000, end: 5000 }, { number: 2, start: 10000, end: 20000 }, { number: 3, start: 30000, end: null }]
+    assert.equal(U.runOf(runs, 7000, null), 1, 'between runs 1 and 2: run 1')
+    assert.equal(U.runOf(runs, 25000, null), 2, 'between runs 2 and 3: run 2, the last that ended')
+    assert.equal(U.runOf(runs, 12000, null), 2, 'during a run: that run')
+    assert.equal(U.runOf(runs, 35000, null), 3)
+    assert.equal(U.runOf(runs, 500, null), null, 'before the first run of the plan: none')
+    assert.equal(U.runOf(runs, 25000, null, 21000), null, 'run 2 ended before the first request counted: none')
+    assert.equal(U.runOf(runs, 25000, null, 20000), 2, 'ended at the first request counted: still its')
+    assert.equal(U.runOf(runs, 25000, 'a1'), 3, 'an agent between two runs: the next one, by the grace before its start, never the run that ended')
+    assert.equal(U.runOf(runs.slice(0, 2), 25000, 'a1'), null)
+    // Through the counter: a session that counted during run 1 gives the pilot's requests after its end to run 1, and pilot is
+    // no longer 0 although the pilot was idle during the run
+    const c = U.newCounter()
+    U.count(c, { t: 2000, agentId: 'w1', model: 'sonnet', usage: use(1) })
+    for (const t of [6000, 7000, 8000]) U.count(c, { t, model: 'opus', usage: use(1) })
+    assert.equal(c.since, 2000)
+    const ended = [{ number: 1, start: 1000, end: 5000 }]
+    const records = U.batches(c, ended, 9000)
+    assert.deepEqual(records.map(r => [r.run, r.sums.map(s => [s.agent, s.requests])]), [[1, [['w1', 1], [null, 3]]]])
+    // A session opened after the end of the last run (a new day, the plan finished): its pilot counts nothing
+    const late = U.newCounter()
+    U.count(late, { t: 6000, model: 'opus', usage: use(1) })
+    assert.deepEqual(U.batches(late, ended, 7000), [])
+    assert.deepEqual(late.pending, [], 'dropped, not kept: the pilot has no grace')
   })
 
   testCase('token counter (0.27.0): the command the mod passes to $.process.run, run against the real usage.mjs, writes the record that usage.json gives back', () => {
@@ -2150,20 +2293,27 @@ try {
     assert.ok(M.taskGrid(A, lifeNow, 100, { activity: { T01: 1 }, limit: null }).sign > 0)
   })
 
-  testCase('sign of life (0.27.0, DO7): without the hooks or without a tie, the age of the last step read in progress.json stands in; without `life`, the lines of 0.26.0', () => {
+  testCase('sign of life (V15, DO7): without the hooks, or before an event has tied an agent to the task, no sign and never the alert color — the lines of 0.26.0; without `life`, the same', () => {
     assert.deepEqual(M.taskLines(A, lifeNow, 100, false, null), M.taskLines(A, lifeNow, 100), 'no life: unchanged')
-    const none = M.taskLines(A, lifeNow, 100, false, { activity: {}, limit: null })
+    // No activity known: whatever the age of the last step of progress.json (20 minutes here), no sign at all
+    const none = { activity: {}, limit: null }
     for (const t of A.tasks.filter(x => x.step)) {
-      const from = M.stepsOf(A, t, lifeNow).at(-1)[0]
-      assert.equal(M.plainText([signOf(none, t.id)]), `silent ${Math.floor((lifeNow - from) / 60000)} min`, `${t.id}: the age of its last step`)
+      assert.ok(lifeNow - M.stepsOf(A, t, lifeNow).at(-1)[0] >= M.QUIET_MS, `${t.id}: its last step is older than the threshold`)
+      assert.equal(M.signOf(A, t, lifeNow, none), null, `${t.id}: no sign from the age of its step`)
     }
-    // A task that the hooks know keeps its own age, the other falls back
+    assert.deepEqual(M.taskLines(A, lifeNow, 100, false, none), M.taskLines(A, lifeNow, 100), 'the lines of 0.26.0, to the cell')
+    assert.equal(M.taskGrid(A, lifeNow, 100, none).sign, 0, 'no room kept for a sign')
+    assert.doesNotMatch(M.stateText(A, lifeNow, null, none), /silent|active \d/, '/progress text: no sign either')
+    for (const w of [58, 100]) assert.deepEqual(M.taskLines(A, lifeNow, w, false, none), M.taskLines(A, lifeNow, w), `${w} columns`)
+    // Nor under a limit reached, nor for a step just started
+    assert.equal(M.signOf(A, A.tasks[0], lifeNow, { activity: {}, limit: { kind: 'five_hour', percentUsed: 100, resetsAt: null } }), null)
+    const t1 = Date.parse(rawFile().updated)
+    assert.equal(M.signOf(A, A.tasks.find(t => t.id === 'T02'), t1 + 5000, none), null)
+    // A task that the hooks know has its sign; the other, not tied yet, has none
     const mixed = M.taskLines(A, lifeNow, 100, false, { activity: { T01: lifeNow - 5000 }, limit: null })
     assert.equal(M.plainText([signOf(mixed, 'T01')]), 'active 0:05')
-    assert.match(M.plainText([signOf(mixed, 'T02')]), /^silent \d+ min$/)
-    // A step just started: active, from the log
-    const t1 = Date.parse(rawFile().updated)
-    assert.match(M.plainText([signOf(M.taskLines(A, t1 + 5000, 100, false, { activity: {}, limit: null }), 'T02')]), /^active 0:\d\d$/)
+    assert.doesNotMatch(taskRow(mixed, 'T02'), /silent|active/)
+    assert.equal(M.signOf(A, A.tasks.find(t => t.id === 'T02'), lifeNow, { activity: { T01: lifeNow - 5000 }, limit: null }), null)
     // The demo says nothing of life
     assert.equal(M.signOf({ ...A, demo: true }, A.tasks[0], lifeNow, { activity: { T01: lifeNow }, limit: null }), null)
     // /progress text carries the signs too
@@ -2246,7 +2396,7 @@ try {
     look(min(60), { T01: { at: min(40), agent: 'v1' } })
     const over = S.reconcile(open, { run: 2, tasks: [{ id: 'T01', step: 'worker' }], activity: { T01: { at: min(40), agent: 'v1' } }, now: min(70), limited: false })
     assert.deepEqual(over.records.map(r => [r.run, r.task, r.to]), [[1, 'T01', '2026-12-15T11:10:00.000Z'], [2, 'T01', null]], 'a new run: the record of the run it belongs to ends, the new run has its own')
-    // No agent tied to a task: nothing to watch, the pane falls back on the step
+    // No agent tied to a task: nothing to watch, and the pane shows no sign for it
     assert.deepEqual(S.reconcile({}, { run: 1, tasks: [{ id: 'T01', step: 'worker' }], activity: {}, now: min(99), limited: false }), { records: [], alerts: [] })
   })
 
@@ -2372,6 +2522,160 @@ try {
     assert.deepEqual([a.records.map(r => r.cause), a.alerts], [['usage-limit'], []])
     const b = look(o2, min(40), { at: T0, agent: 'v1', busy: true }, false)
     assert.deepEqual([b.records.map(r => r.cause), b.alerts.length], [['command-running'], 1])
+  })
+
+  testCase('settings (0.28.0, V16): the manifest declares the sound, the notification and the opening of the pane; the options win, $.store is the fallback, and the sound kept by /progress sound wins', () => {
+    const declared = JSON.parse(readFileSync(resolve('plugins/orchestre/.claude-plugin/plugin.json'), 'utf8')).userConfig
+    assert.deepEqual(Object.keys(declared).sort(), ['notify', 'openPane', 'sound'])
+    for (const [key, field] of Object.entries(declared)) {
+      assert.equal(field.type, 'boolean', key)
+      assert.equal(field.required, false, key)
+      assert.equal(field.default, G.SETTING_DEFAULTS[key], `${key}: the default of the manifest is the default of the mod`)
+      assert.ok(field.title && field.description, key)
+    }
+    assert.deepEqual(G.SETTING_DEFAULTS, { sound: false, notify: true, openPane: true })
+    // userConfig missing (no options, an empty object, values that are not booleans): the store, then the default
+    for (const none of [undefined, null, {}, { sound: 'yes', notify: 1, openPane: null }]) {
+      assert.deepEqual(G.settingsOf(none, {}), G.SETTING_DEFAULTS, `nothing kept: ${JSON.stringify(none)}`)
+      assert.deepEqual(G.settingsOf(none, { sound: true, notify: false, openPane: false }), { sound: true, notify: false, openPane: false }, `the store: ${JSON.stringify(none)}`)
+    }
+    assert.deepEqual(G.settingsOf(undefined, undefined), G.SETTING_DEFAULTS)
+    // userConfig given: the notification and the pane follow it over the store
+    assert.deepEqual(G.settingsOf({ sound: false, notify: false, openPane: false }, { notify: true, openPane: true }), { sound: false, notify: false, openPane: false })
+    assert.deepEqual(G.settingsOf({ notify: true, openPane: true }, { notify: false, openPane: false }), { sound: false, notify: true, openPane: true })
+    // The sound: what /progress sound kept wins over the manifest, in both directions; without it, the manifest
+    assert.equal(G.settingsOf({ sound: true }, { sound: false }).sound, false)
+    assert.equal(G.settingsOf({ sound: false }, { sound: true }).sound, true)
+    assert.equal(G.settingsOf({ sound: true }, { sound: null }).sound, true)
+    assert.equal(G.settingsOf({ sound: true }, {}).sound, true)
+  })
+
+  testCase('receipt of a run (V19): the run and its end, the merged tasks, the extra attempts with their natures, what waits by kind, the harness notes, the tokens and what comes next; within the width; nothing for a run in progress', () => {
+    const task3 = (id, phase, extra = {}) => ({ id, title: `Task ${id}`, phase, batch: null, depends_on: [], model: 'sonnet', model_used: null, status: 'todo', attempts: 0, branch: null, token_estimate: 1, actual_tokens: null, added_by: null, step: null, isolated: null, start: null, end: null, waiting: [], rejections: [], flaky: [], unverifiable: [], blocker: [], ...extra })
+    const run3 = extra => ({ number: 2, run_id: null, phase: 1, mode: 'auto', parallelism: 2, max_fixes: 2, max_auto_decisions: 3, status: 'finished', start: '2026-10-08T11:00:00+02:00', end: '2026-10-08T11:37:00+02:00', detail: null, rulings_applied: [], discarded_amendments: [], added_tasks: [], deferred: [], not_started: [], waiting: [], waiting_on_prerequisites: [], ...extra })
+    const raw = (tasks, extra = {}) => ({ format: 'orchestre-progress/3', plan: 'demo', dir: 'plans/demo', integration: 'plan/demo', base: null, updated: '2026-10-08T11:37:00+02:00', tasks, runs: [run3({ number: 1, start: '2026-10-08T10:00:00+02:00', end: '2026-10-08T10:20:00+02:00' }), run3()], issues: [], auto_decisions: [], reviews: [], prerequisites: [], handoff: {}, lint: { ok: true, errors: [] }, log: [], log_omitted: 0, ...extra })
+    const at = (min, sec = 0) => `2026-10-08T11:${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}+02:00`
+    const tasks = [
+      task3('T00', 1, { status: 'merged', attempts: 3, start: '2026-10-08T10:01:00+02:00', end: '2026-10-08T10:19:00+02:00' }),
+      task3('T01', 1, { status: 'merged', attempts: 2, start: at(1), end: at(30), rejections: [{ attempt: 1, by: 'evaluation', gaps: ['[text] the README says 3 lines', '[test] no case'] }] }),
+      task3('T02', 1, { status: 'merged', attempts: 1, start: at(1), end: at(20) }),
+      task3('T03', 1, { status: 'blocked', attempts: 3, start: at(2), end: at(36), blocker: ['tool missing'] }),
+      task3('T04', 2),
+    ]
+    const I = M.normalize(raw(tasks, {
+      reviews: [{ task: 'T01', phase: 1, text: 'check the README', run: 2, at: at(30) }],
+      auto_decisions: [{ run: 2, task: 'T01', title: 'Threshold', option: 'A', description: 'cap' }, { run: 2, task: 'T02', title: 'Cache', option: 'B', description: 'keep' }],
+      prerequisites: [{ id: 'H1', type: 'manual', status: 'open', blocks: ['T04'], text: 'Create the bucket' }],
+    }))
+    const t = Date.parse(at(38))
+    const usage = { format: 'orchestre-usage/1', runs: [{ run: 1, tokens: { total: { input_tokens: 5e6 } } }, { run: 2, tokens: { total: { input_tokens: 900000, output_tokens: 150000, cache_creation_input_tokens: 50000, cache_read_input_tokens: 4400000 } }, harness: [1, 2, 3, 4].map(k => ({ task: 'T01', step: k === 1 ? 'worker' : `fix ${k - 1}`, note: `note ${k}` })) }] }
+    const lines = M.receiptLines(I, 2, usage, 100, t)
+    assert.equal(text(lines), [
+      'orchestre · run 2 · phase 1 finished · 37 min',
+      '  ✓ merged T01 T02',
+      '  attempts 3 more · T01 [text] [test], T03',
+      '  waits    ◇ 2 to settle · ⚑ 1 review · ⇒ 2 auto-decisions',
+      '  harness  T01 worker: note 1',
+      '           T01 fix 1: note 2',
+      '           T01 fix 2: note 3',
+      '           … 1 more in usage.json',
+      '  tokens   1.1M this run · 80% from the cache',
+      '  next     phase 1 waits for T03 (you)',
+    ].join('\n'))
+    assert.equal(lines[0][0].c, 'success')
+    // Without the measures file: no harness nor tokens line; a stopped run says so in the warning color
+    const stopped = M.normalize(raw(tasks, { runs: [run3({ status: 'awaiting-ruling' })] }))
+    const bare = M.receiptLines(stopped, 2, null, 100, t)
+    assert.equal(M.plainText(bare[0]), 'orchestre · run 2 · phase 1 stopped: waits for a ruling · 37 min')
+    assert.equal(bare[0][0].c, 'warning')
+    assert.doesNotMatch(text(bare), /harness|tokens/)
+    // Nothing merged in the run, nothing waits; a plan all merged: what comes next is the PR
+    const all = M.normalize(raw(tasks.map(x => ({ ...x, status: 'merged', attempts: 1, start: '2026-10-08T10:01:00+02:00', end: '2026-10-08T10:19:00+02:00' }))))
+    assert.match(text(M.receiptLines(all, 2, null, 100, t)), /✓ merged none\n {2}waits {4}nothing waits for you\n {2}next {5}plan finished · the PR draft is in \/progress$/)
+    // At 58 columns, every line holds; a run in progress, interrupted, or unknown: no receipt
+    assert.ok(M.receiptLines(I, 2, usage, 58, t).every(l => M.width(l) <= 58), text(M.receiptLines(I, 2, usage, 58, t)))
+    for (const status of ['in-progress', 'interrupted']) assert.equal(M.receiptLines(M.normalize(raw(tasks, { runs: [run3({ status })] })), 2, usage, 100, t), null, status)
+    assert.equal(M.receiptLines(I, 7, usage, 100, t), null)
+    assert.deepEqual([M.receiptId(12), M.receiptRun('receipt-12'), M.receiptRun('receipt-x'), M.receiptRun(null)], ['receipt-12', 12, null, null])
+    assert.deepEqual(M.receiptEnds, ['finished', 'partial', 'awaiting-ruling', 'rerun', 'error'])
+  })
+
+  testCase('receipt of a run (V19, DO7): $.ui.place is called in one place, placeReceipt, inside a try; the record of the receipt goes through usage.mjs', () => {
+    const REG = readFileSync(resolve('plugins/orchestre/hooks/register.tsx'), 'utf8')
+    assert.equal(REG.split('$.ui.place(').length, 2, 'one call of $.ui.place')
+    const fn = REG.slice(REG.indexOf('async function placeReceipt('), REG.indexOf('\n}\n', REG.indexOf('async function placeReceipt(')))
+    assert.ok(fn.includes('try {\n    const answer = await $.ui.place({ id: receiptId(r.number) })'), 'inside a try')
+    assert.ok(fn.includes("await pourRecords($, inst, [{ kind: 'receipt', run: r.number, placed, reason }])"), 'recorded through usage.mjs')
+    // The same strings as the run skill cites: the record placeReceipt writes is the kind usage.mjs reads
+    assert.ok(readFileSync(resolve('plugins/orchestre/scripts/usage.mjs'), 'utf8').includes("export const KINDS = ['tokens', 'silence', 'workflow', 'harness', 'receipt']"))
+  })
+
+  testCase('surface without shortcuts (V20): no reminder of the keys 1, l and x; where the surface is not known, the pane keeps them as in 0.27.0 (DO7)', () => {
+    // Only the VS Code extension is known to have no keys; what is not a surface name is not one
+    assert.equal(M.hasKeys('vscode'), false)
+    for (const known of ['terminal', 'desktop', 'mobile']) assert.equal(M.hasKeys(known), true, known)
+    for (const unread of [undefined, null, '', 'unknown', 3, {}]) assert.equal(M.hasKeys(unread), true, String(unread))
+    const first = M.yourTurnItems(B, tA).items[0]
+    assert.ok(first, 'an item waits')
+    // The detail card: the title gives the key of the line, unless the surface has none
+    assert.equal(M.plainText(M.detailCard(B, tA, 100, first.key).title), `▸ Detail · 1 · ${first.task} · ${first.kind}`)
+    assert.equal(M.plainText(M.detailCard(B, tA, 100, first.key, { keys: true }).title), `▸ Detail · 1 · ${first.task} · ${first.kind}`)
+    assert.equal(M.plainText(M.detailCard(B, tA, 100, first.key, { keys: false }).title), `▸ Detail · ${first.task} · ${first.kind}`)
+    // The counter of the log: "l: all (7)" and "l: less" become "all (7)" and "less"; nothing to show, nothing to remind of
+    assert.equal(M.plainText(M.logCard(B, tA, 100, false).meta), `l: all (${B.log.length})`)
+    assert.equal(M.plainText(M.logCard(B, tA, 100, false, false).meta), `all (${B.log.length})`)
+    assert.equal(M.plainText(M.logCard(B, tA, 100, true, false).meta), 'less')
+    assert.equal(M.plainText(M.logCard(H, tE, 100, true).meta), 'l: less')
+    assert.equal(M.plainText(M.logCard({ ...B, log: [] }, tA, 100, false, false).meta), '')
+    // The whole pane: not one "1:", "l:" or "x:" reminder in any card, the log whole or not, a card open or not
+    const REMINDER = /^[1-9lx]: /
+    const everywhere = p => p.cards.flatMap(c => [...c.title, ...c.meta, ...c.lines.flat()].map(m => m.t))
+    for (const options of [{}, { fullLog: true }, { selected: first.key }, { selected: first.key, expanded: true, fullLog: true }]) {
+      assert.ok(everywhere(M.pane(B, tA, 100, { ...options, keys: true })).some(t => REMINDER.test(t)), `keys: reminders, ${JSON.stringify(options)}`)
+      assert.deepEqual(everywhere(M.pane(B, tA, 100, { ...options, keys: false })).filter(t => REMINDER.test(t)), [], `no key: no reminder, ${JSON.stringify(options)}`)
+    }
+    assert.match(M.stateText(B, tA), /\bl: all \(/)
+    assert.doesNotMatch(M.stateText(B, tA, null, null, null, false), /\bl: /)
+    // Where the surface is not known, the pane is the one of 0.27.0, to the last piece
+    for (const options of [{}, { selected: first.key }]) {
+      const before = M.pane(B, tA, 100, options)
+      for (const unread of [undefined, null, 'unknown']) assert.deepEqual(M.pane(B, tA, 100, { ...options, keys: M.hasKeys(unread) }), before, String(unread))
+    }
+    // The lines of "Your turn" keep their number, which names their button: the key is not drawn, the click is
+    assert.equal(M.yourTurnCard(B, tA, 100).lines.flat().find(m => m.x?.mode === 'select').x.hotkey, '1')
+  })
+
+  testCase('surface without shortcuts (V20): a toast holds in 500 characters and the status line in 200 on the VS Code extension, the narrowest surface wins, the others and the unknown ones are untouched', () => {
+    const long = 'x'.repeat(900)
+    const cutAt = (text, what, surfaces) => M.fitted(text, what, surfaces)
+    assert.equal([...cutAt(long, 'toast', ['vscode'])].length, 500)
+    assert.equal([...cutAt(long, 'status', ['vscode'])].length, 200)
+    assert.equal(cutAt(long, 'toast', ['vscode']), `${'x'.repeat(499)}…`)
+    assert.equal(cutAt(long, 'status', ['vscode']), `${'x'.repeat(199)}…`)
+    // At the limit, whole; a character more, cut; counted in characters, not in UTF-16 units
+    assert.equal(cutAt('y'.repeat(500), 'toast', ['vscode']), 'y'.repeat(500))
+    assert.equal(cutAt('y'.repeat(200), 'status', ['vscode']), 'y'.repeat(200))
+    assert.equal([...cutAt('y'.repeat(501), 'toast', ['vscode'])].length, 500)
+    assert.equal([...cutAt('😀'.repeat(600), 'toast', ['vscode'])].length, 500)
+    assert.equal(cutAt('😀'.repeat(500), 'toast', ['vscode']), '😀'.repeat(500))
+    // A short text, and a text with its lines, are not touched
+    assert.equal(cutAt('two\nlines  ', 'toast', ['vscode']), 'two\nlines  ')
+    // The narrowest of the surfaces the session draws on; none, or none with a limit: whole (DO7)
+    assert.equal([...cutAt(long, 'status', new Set(['terminal', 'vscode']))].length, 200)
+    for (const surfaces of [undefined, [], ['terminal'], ['terminal', 'desktop'], new Set(['desktop']), [null, 3, 'constructor', '__proto__']]) {
+      assert.equal(cutAt(long, 'toast', surfaces), long, JSON.stringify(surfaces && [...surfaces]))
+      assert.equal(cutAt(long, 'status', surfaces), long)
+    }
+    // The mod cuts in one place each: every toast goes through toast(), the status line through fitted()
+    const REG = readFileSync(resolve('plugins/orchestre/hooks/register.tsx'), 'utf8')
+    assert.equal(REG.split('$.ui.toast(').length, 2, 'one call of $.ui.toast, in toast()')
+    assert.ok(REG.includes("$.ui.toast(fitted(text, 'toast', surfaces), options)"), 'cut to what the surfaces hold')
+    assert.equal(REG.split('$.ui.status(').length, 2, 'one call of $.ui.status')
+    assert.ok(REG.includes("fitted(line, 'status', surfaces)"), 'the status line is cut too')
+    // …and the call passes the cut text, not the line (F4 of V21R)
+    const status = REG.slice(REG.indexOf('async function updateStatus('), REG.indexOf('\n}\n', REG.indexOf('async function updateStatus(')))
+    assert.ok(status.includes("const text = line === undefined ? undefined : fitted(line, 'status', surfaces)"), 'text is the cut line')
+    assert.ok(status.includes('$.ui.status(text)') && !status.includes('$.ui.status(line'), 'the status line set is the cut text')
   })
 
   console.log(`progress mod: ALL GREEN (${n} cases)`)

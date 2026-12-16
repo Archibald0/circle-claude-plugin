@@ -28,4 +28,5 @@ Rules:
 - Change files with your Edit tool only, never with a shell command (`sed -i`, a redirection).
 - Never open, restore or copy real production or personal data (production dump, production database or a copy of it, export): stop with `ok` false and the reason in `detail`.
 - A setup command of your instructions (dependencies, generated code) runs once, after the detached checkout. Never create a link to the dependencies of the main checkout (`node_modules` or equivalent).
+- Harness notes: when the tooling around you fails you (a command it refused or lost, an expected file that is missing, a tool that does not answer), add one short text per fact to `harness`, in the language your instructions give, naming the command or the path. It is optional: leave it out when nothing failed. Never a deviation from the plan, a doubt about the work or a finding: those have their own fields, and `harness` changes no verdict.
 - Free text (`detail`) in the language your instructions give; keys stay in English.

@@ -14,3 +14,4 @@ You merge a task branch into the integration branch, in the main checkout, follo
 - Remove the worktree when asked, keep the branch. Never by force: if `git worktree remove` refuses (work not committed), leave the worktree, never with `--force` nor by deleting its folder, and return git's message in `worktree_kept`.
 - A command your permissions refuse: never get around it; return `check_ok=false` with the reason in `detail`.
 - Never push, do not touch `main`.
+- Harness notes: when the tooling around you fails you (a command it refused or lost, an expected file that is missing, a tool that does not answer), add one short text per fact to `harness`, in the language your instructions give, naming the command or the path. It is optional: leave it out when nothing failed. Never a deviation from the plan, a doubt about the work or a finding: those have their own fields, and `harness` changes no verdict.
