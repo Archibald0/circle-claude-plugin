@@ -1908,11 +1908,11 @@ test('token counter (V15): the requests of the pilot between two runs go to the 
   expect(writes.flatMap(x => x.records).every(r => r.run === 1)).toBe(true)
 })
 
-// 0.28.0 (V17): the launch card. Run 1 stopped, T02 to do again, nothing waits; the configuration gives the mode and the
-// parallelism. Each case opens the pane, presses buttons (the pane is mounted again after each press: $.state does not redraw
+// 0.28.0 (V17): the launch card. Run 1 stopped, T02 to do again, nothing waits; the last run gives the mode and the
+// parallelism (V22: before the configuration, which here says something else). Each case opens the pane, presses buttons (the pane is mounted again after each press: $.state does not redraw
 // under the kit), and looks at what the mod ran, put in the prompt and drew.
 const READY = doc([task('T01', 1, { status: 'merged', attempts: 1 }), task('T02', 1), task('T03', 2)], {
-  runs: [run({ mode: 'phase', parallelism: 2, status: 'finished', end: '2026-10-08T11:50:00+02:00' })],
+  runs: [run({ mode: 'deviation', parallelism: 3, status: 'finished', end: '2026-10-08T11:50:00+02:00' })],
 })
 // absent: the TypeError a Claude Code without $.command.run throws at the call; unanswered: nothing beneath answers the command
 type Launch = 'sent' | 'refused' | 'absent' | 'unanswered'
@@ -1921,7 +1921,7 @@ async function launchWorld($: Engine, on: On, answer: Launch) {
   state(on)
   const w = world(on)
   w.file.text = READY
-  w.config.text = JSON.stringify({ integration_branch: 'plan/demo', default_mode: 'deviation', max_parallelism: 3 })
+  w.config.text = JSON.stringify({ integration_branch: 'plan/demo', default_mode: 'auto', max_parallelism: 5 })
   const runs: string[] = []
   if (answer !== 'unanswered') {
     on('command.run', { command: 'orchestre:run' }, ($, e) => {
@@ -1940,7 +1940,7 @@ async function launchWorld($: Engine, on: On, answer: Launch) {
   return { w, clock, runs, press, label, shows }
 }
 
-test('launch card (V17): the configuration prefills, the buttons cycle, [ ▶ Run phase 1 ] runs /orchestre:run through $.command.run with the values chosen', async ($, on) => {
+test('launch card (V17, V22): the last run prefills, the buttons cycle, [ ▶ Run phase 1 ] runs /orchestre:run through $.command.run with the values chosen', async ($, on) => {
   const { w, runs, press, label, shows } = await launchWorld($, on, 'sent')
   expect(await shows(/^phase 1 is ready · nothing waits for you$/)).not.toBeNull()
   expect([await label('launch-mode'), await label('launch-parallel'), await label('launch-run'), await label('action-next')]).toEqual(['stop on deviation ▾', '3 ▾', '▶ Run phase 1', 'Command in the prompt'])
@@ -1996,12 +1996,12 @@ test('launch card (V17, D2): no drawing, hook or timer runs /orchestre:run; only
     await $.prompt.submit({ text: `hello ${i}` } as never)
     await clock.advance(5 * 60000)
   }
-  w.config.text = JSON.stringify({ default_mode: 'auto', max_parallelism: 2 })
+  w.config.text = JSON.stringify({ default_mode: 'phase', max_parallelism: 2 })
   w.config.mtime = 2
   w.file.text = READY.replace('"updated":"2026-10-08T11:59:00+02:00"', '"updated":"2026-10-08T12:15:00+02:00"')
   w.file.mtime = 2
   await clock.advance(2100)
-  expect(await label('launch-mode')).toBe('autonomous ▾')
+  expect(await label('launch-mode')).toBe('stop on deviation ▾')
   // Every other button of the card: the values and the command in the prompt
   await press('launch-mode')
   await press('launch-parallel')
@@ -2016,6 +2016,45 @@ test('launch card (V17, D2): no drawing, hook or timer runs /orchestre:run; only
   expect(await shows(/^runs \/orchestre:run as if typed/)).toBeNull()
   await clock.advance(10 * 60000)
   expect(runs).toEqual([])
+})
+
+// V22 (EV3): the mode and the parallelism of the card come from the choice of the buttons, then the last run of the plan, then
+// `default_mode` and `max_parallelism` of orchestre.config.json, then `phase` and 4, each key on its own. In the toy run of EV3,
+// phase 1 ran with `--mode phase` and the card launched phase 2 in the configuration's `auto`, dropping the stop between phases.
+test('launch card (V22): the last run first, then the configuration, then phase and 4; the parallelism follows the same order', async ($, on) => {
+  const { w, clock, runs, press, label } = await launchWorld($, on, 'sent')
+  const both = async () => [await label('launch-mode'), await label('launch-parallel')]
+  const reread = async (file: string, config: string | null) => {
+    w.file.text = file; w.file.mtime++
+    w.config.text = config; w.config.mtime++
+    await clock.advance(2100)
+  }
+  const T = (extra: object = { runs: [] }) => doc([task('T01', 1, { status: 'merged', attempts: 1 }), task('T02', 1), task('T03', 2)], extra)
+  const ended = (extra: object) => ({ runs: [run({ status: 'finished', end: '2026-10-08T11:50:00+02:00', ...extra })] })
+  const CONFIG = JSON.stringify({ default_mode: 'auto', max_parallelism: 5 })
+  // A last run in phase with a configuration in auto: phase, and its parallelism, not the configuration's
+  await reread(T(ended({ mode: 'phase', parallelism: 2 })), CONFIG)
+  expect(await both()).toEqual(['stop at each phase ▾', '2 ▾'])
+  // Without any run, the configuration gives both, key by key (a key absent falls to phase or 4)
+  await reread(T(), CONFIG)
+  expect(await both()).toEqual(['autonomous ▾', '5 ▾'])
+  await reread(T(), JSON.stringify({ default_mode: 'deviation' }))
+  expect(await both()).toEqual(['stop on deviation ▾', '4 ▾'])
+  // Without a run nor a configuration: phase and 4
+  await reread(T(), null)
+  expect(await both()).toEqual(['stop at each phase ▾', '4 ▾'])
+  // A last run in auto, a configuration in phase: auto; a run whose parallelism is not valid leaves that key to the configuration
+  await reread(T(ended({ mode: 'auto', parallelism: 2 })), JSON.stringify({ default_mode: 'phase', max_parallelism: 5 }))
+  expect(await both()).toEqual(['autonomous ▾', '2 ▾'])
+  await reread(T(ended({ mode: 'fast', parallelism: 0 })), JSON.stringify({ default_mode: 'phase', max_parallelism: 5 }))
+  expect(await both()).toEqual(['stop at each phase ▾', '5 ▾'])
+  // The choice of the buttons still wins over all of them, and is what the click runs
+  await reread(T(ended({ mode: 'phase', parallelism: 2 })), CONFIG)
+  await press('launch-mode')
+  await press('launch-parallel')
+  expect(await both()).toEqual(['autonomous ▾', '3 ▾'])
+  await press('launch-run')
+  expect(runs).toEqual(['plans/demo --resume --mode auto --parallelism 3'])
 })
 
 // V21F: the turns of the main conversation hold [ ▶ Run phase N ]. Beneath the mod, the engine answers the turn events; a turn
@@ -2336,3 +2375,96 @@ for (const [name, start, attach] of [['a terminal', 'terminal', undefined], ['a 
     expect(await longToast($, on, start, attach)).toEqual([WHOLE])
   })
 }
+
+// V28 (Q5, EC3): the real-time guard. Beneath the mod, the engine would run the call: noted here, and answered by a refusal of
+// its own so that nothing runs under the test
+function beneath(on: On) {
+  const ran: string[] = []
+  on('tool.call', ($, e) => { ran.push(`${e.agentId ?? 'main'}: ${(e as { command?: string }).command ?? e.tool}`); return { deny: 'ran beneath' } })
+  return ran
+}
+// One spelling of each form of the deny rules of the settings template (each spelling of each form: tests/mod-progress.test.mjs)
+const GUARD_FORMS = [
+  ['Bash(git push *)', 'cd /repo && git  push origin task/V28'],
+  ['Bash(git -C * push *)', 'git -C /repo/.claude/worktrees/w1 push'],
+  ['Bash(git -c * push *)', 'git -c push.default=current push'],
+  ['Bash(git --git-dir* push *)', 'git --git-dir=/repo/.git push origin'],
+  ['Bash(git --work-tree* push *)', 'git --work-tree /repo push'],
+  ['Bash(gh pr merge *)', 'gh pr merge 46 --squash'],
+] as const
+const PUSH_REFUSED = /^orchestre: `git push` is refused to the agents during a run, .* Commit on your branch and say in your report what is left to push\.$/
+const MERGE_REFUSED = /^orchestre: `gh pr merge` is refused to the agents during a run, .* Leave the pull request open and say in your report that it waits for the user\.$/
+
+for (const [rule, command] of GUARD_FORMS) {
+  test(`real-time guard (V28, Q5): during a run, an agent's ${rule} is refused with what to do instead`, async ($, on) => {
+    mock.clock(on, { now: T0 })
+    world(on)
+    const ran = beneath(on)
+    await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+    const r = await $.tool.call({ tool: 'Bash', command, agentId: 'w1' })
+    expect(r.deny).toMatch(rule.startsWith('Bash(gh ') ? MERGE_REFUSED : PUSH_REFUSED)
+    expect(ran).toEqual([])
+    // The other calls of the same agent run
+    expect((await $.tool.call({ tool: 'Bash', command: 'git commit -m "ready to push"', agentId: 'w1' })).deny).toBe('ran beneath')
+    expect((await $.tool.call({ tool: 'Read', file_path: '/repo/README.md', agentId: 'w1' } as never)).deny).toBe('ran beneath')
+    expect(ran).toEqual(['w1: git commit -m "ready to push"', 'w1: Read'])
+  })
+}
+
+test('real-time guard (V28): during a run, a call of the main conversation (no agentId) passes', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  world(on)
+  const ran = beneath(on)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  for (const [, command] of GUARD_FORMS) expect((await $.tool.call({ tool: 'Bash', command })).deny).toBe('ran beneath')
+  expect(ran).toEqual(GUARD_FORMS.map(([, command]) => `main: ${command}`))
+})
+
+test('real-time guard (V28): outside a run, and during the demo, an agent\'s calls pass', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const w = world(on)
+  w.file.text = STOPPED
+  const ran = beneath(on)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  for (const [, command] of GUARD_FORMS) expect((await $.tool.call({ tool: 'Bash', command, agentId: 'w1' })).deny).toBe('ran beneath')
+  // The demo plays a run in progress: it is no run
+  await $.command.run(CMD('demo'))
+  await clock.advance(5000)
+  expect((await $.tool.call({ tool: 'Bash', command: 'git push', agentId: 'w2' })).deny).toBe('ran beneath')
+  expect(ran).toEqual([...GUARD_FORMS.map(([, command]) => `w1: ${command}`), 'w2: git push'])
+})
+
+test('real-time guard (V28): during the demo, the run in progress of the plan on disk still refuses', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  world(on)
+  const ran = beneath(on)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.command.run(CMD('demo'))
+  await clock.advance(5000)
+  expect((await $.tool.call({ tool: 'Bash', command: 'git push', agentId: 'w1' })).deny).toMatch(PUSH_REFUSED)
+  expect(ran).toEqual([])
+})
+
+test('real-time guard (V28): a pilot in the background (a session that draws nothing) refuses from progress.json; once the run ends, the call passes', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  const w = world(on)
+  const ran = beneath(on)
+  await $.session.start({ cwd: ROOT, surface: null, isInteractive: false })
+  expect((await $.tool.call({ tool: 'Bash', command: 'git -C /repo push', agentId: 'w1' })).deny).toMatch(PUSH_REFUSED)
+  w.file.text = STOPPED
+  w.file.mtime = 2
+  expect((await $.tool.call({ tool: 'Bash', command: 'git -C /repo push', agentId: 'w1' })).deny).toBe('ran beneath')
+  expect(ran).toEqual(['w1: git -C /repo push'])
+})
+
+test('real-time guard (V28, DO7): a guard in error lets the call through, the deny rules of the settings staying the guard', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  // Run 1 in progress on disk, as in the background pilot above, where the same call is refused; here $.state cannot be read,
+  // so the guard throws before it knows whether a run is in progress
+  on('state.get', () => ({ deny: 'no state under the test' }))
+  world(on)
+  const ran = beneath(on)
+  await $.session.start({ cwd: ROOT, surface: null, isInteractive: false })
+  expect((await $.tool.call({ tool: 'Bash', command: 'git push origin main', agentId: 'w1' })).deny).toBe('ran beneath')
+  expect(ran).toEqual(['w1: git push origin main'])
+})

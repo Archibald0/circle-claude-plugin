@@ -1014,7 +1014,7 @@ try {
     assert.ok(ch.includes('do not try them again, pick other lines of the diff') && def('pChallenge').includes('do not try them again, pick other lines of the diff') && WF.slice(WF.indexOf('async function challenge')).includes('pChallenge(t, r, cmds, trace.tried)'), 'the mutations already tried')
     assert.ok(WF.includes('const equivalentOf = m => m.detected === false && m.equivalent === true && typeof m.reason === \'string\' && oneLine(m.reason) !== \'\''), 'run-phase.js: equivalentOf')
     assert.ok(def('pFix').includes('answer it with a deviation of your report that names the mutation (file:line) and says why no test could observe it') && def('pEval').includes('weigh its reason against the diff, and accept it only if it holds'), 'pFix and pEval: the deviation of an equivalent survivor')
-    assert.ok(WF.includes('pEval(t, r, facts, scope, null, challenged, earlier)') && WF.includes('pEval(t, r, facts, scope, refusal, challenged, earlier)'), 'run-phase.js: both evaluations get the survivors (and the earlier gaps, 0.24.0)')
+    assert.ok(WF.includes('pEval(t, r, facts, scope, null, challenged, earlier, held)') && WF.includes('pEval(t, r, facts, scope, refusal, challenged, earlier, held)'), 'run-phase.js: both evaluations get the survivors (and the earlier gaps, 0.24.0, and what a text-only rejection held, V23)')
     // The gap of a survivor keeps its text: the pane strips the prefix (T38)
     assert.ok(WF.includes('`mutation not detected by any verification command: ${where(m)}, ${oneLine(m.change)}`'), 'run-phase.js: the gap text of a survivor')
     // Isolated: no progress command (the clerk notes its step), and the guard rules of the isolated worker, word for word
@@ -1079,7 +1079,7 @@ try {
     const VMS = read(join(PLUGIN, 'hooks', 'view-model.mjs')), prefix = VMS.match(/const MUTATION_PREFIX = '([^']+)'/)
     assert.ok(prefix && WF.includes('`' + prefix[1] + '${where(m)}'), 'view-model.mjs strips the prefix run-phase.js writes on each challenger gap')
     // #14: README
-    for (const w of ['`[ Other… ]`', '`[ Accept the N recommended ]`', '`[ ✓ I did it ]`', 'withdraws a ruling or a `did`', 'challenge{"challenge<br/>', '**Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`.', 'to 0.28.0.']) assert.ok(README.includes(w), `README.md: ${w}`)
+    for (const w of ['`[ Other… ]`', '`[ Accept the N recommended ]`', '`[ ✓ I did it ]`', 'withdraws a ruling or a `did`', 'challenge{"challenge<br/>', '**Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`.', 'to 0.29.0.']) assert.ok(README.includes(w), `README.md: ${w}`)
     assert.ok(!README.includes('from 0.12 and from 0.11'), 'README.md: no stale upgrading line')
     // #15: the pre-flight and the challenger's worktrees; the downgrade text of 0.22.0 is pinned as that of 0.21.0 is
     assert.ok(REF.includes("the challenger's detached worktrees go with them when the run has no progress, and one that has changes or commits of its own is kept and reported"), 'reference.md: the challenger worktrees at the pre-flight')
@@ -1149,6 +1149,65 @@ try {
     for (const [k, meaning] of [['code', 'the behavior does not hold a criterion'], ['test', 'a test is missing or does not prove'], ['text', 'a comment, a header, a doc or a label says something false'], ['report', 'the report or a proof of execution is missing']]) assert.ok(rule.includes(`\`[${k}]\` (${meaning})`), `evaluator.md: [${k}] and its meaning`)
     assert.ok(rule.includes('The nature stays in English, as written here, whatever the language of your instructions; the rest of the gap follows that language.'), 'evaluator.md: the nature stays in English')
     assert.ok(rule.includes('The workflow puts `[other]` in front of a gap without one of these natures.') && WF.includes('`[other] ${g}`'), 'the workflow marks [other]')
+  })
+
+  test('text-only rejection (V23): evaluator.md and the evaluator\'s prompt state the same rule; the replanner is told it gets no such rejection', () => {
+    const agent = a => read(join(PLUGIN, 'agents', `${a}.md`))
+    const evaluator = agent('evaluator'), replanner = agent('replanner')
+    const inWF = x => WF.includes(x.replace(/`/g, '\\`'))
+    const def = n => { const i = WF.indexOf(`\nconst ${n} = `); assert.ok(i >= 0, `run-phase.js: ${n}`); return WF.slice(i, WF.indexOf('\nconst ', i + 1)) }
+    // The rule, one constant of the workflow, word for word in the agent and in the part of the prompt that follows such a fix
+    const rule = (WF.match(/\nconst TEXT_ONLY_RULE = '([^'\n]*)'\n/) || [])[1]
+    assert.equal(rule, 'when the diff of the fix touches only comments, docs or texts, re-check the gaps and confirm the proofs; otherwise judge everything again')
+    assert.ok(evaluator.includes(`Rule of a text-only rejection: ${rule}.`), 'evaluator.md: the rule')
+    assert.ok(def('pHeld').includes('Rule of a text-only rejection: ${TEXT_ONLY_RULE}.'), 'pHeld: the rule')
+    assert.ok(def('pEval').includes("${held ? pHeld(r, held) : ''}"), 'pEval: the held part')
+    // The rest of the rule, the same on both sides: the proofs asked on such a fail, how the diff of the fix is read, a proof confirmed
+    assert.ok(evaluator.includes('on a fail whose gaps are all `[text]`, also return `proofs` for the criteria you hold, in the same form as on a pass') && inWF('On a fail whose gaps are all `[text]`, also return "proofs" for the criteria you hold, in the same form'), 'the proofs held on a text-only fail')
+    assert.ok(evaluator.includes('from the last commit of the attempt you rejected, as its report gives it): read that diff yourself') && def('pHeld').includes('as its report gives it: read it yourself'), 'the diff of the fix, read by the evaluator')
+    assert.ok(evaluator.includes('if that commit is not an ancestor of the branch, judge everything again') && def('pHeld').includes('--is-ancestor ${held.commit} ${r.branch}\\` exits with a code other than 0, judge everything again'), 'a commit that is not an ancestor')
+    for (const x of ['To confirm a proof, check that it still holds on the branch and give its current file:line.', 'Either way, a pass returns one proof per criterion.']) { assert.ok(evaluator.includes(x), `evaluator.md: ${x}`); assert.ok(def('pHeld').includes(x), `pHeld: ${x}`) }
+    // The proof contract does not move: the pass rule and the schema of the proofs are those of 0.19.0
+    assert.ok(evaluator.includes('On a pass, return `proofs`: one entry per criterion of `definition_of_done`') && WF.includes("const PROOF_BY = ['diff', 'test', 'command', 'report']"))
+    // Text-only: the evaluation's gaps, all [text]; no model choice, the task's model and effort
+    assert.ok(def('textOnly').includes("x.by === 'evaluation' && x.gaps.every(g => natureOf(g) === 'text')"), 'textOnly')
+    assert.ok(WF.includes("else if (textOnly(rejection)) { model = t.model || 'sonnet'; reason = \"text-only rejection: the fix keeps the task's model and effort, without a model choice\" }"), 'chooseModel: no call')
+    assert.ok(replanner.includes("A rejection by the evaluation whose gaps are all `[text]` never reaches you: the workflow runs its fix on the task's model and effort."), 'replanner.md')
+  })
+
+  test('targeted reads (V24): the worker, the isolated worker, the task template and the worker\'s prompt state one reading of DISCOVERY.md and HANDOFF.md; the replanner\'s prompt names what to find; the challenger stops at the first command that detects; the exception of V23 is in format.md and in prepare', () => {
+    const agent = a => read(join(PLUGIN, 'agents', `${a}.md`))
+    const def = n => { const i = WF.indexOf(`\nconst ${n} = `); assert.ok(i >= 0, `run-phase.js: ${n}`); return WF.slice(i, WF.indexOf('\nconst ', i + 1)) }
+    const flat = t => t.replace(/\s+/g, ' ')
+    // The workers: why the two files are read, what is searched in them, the decisions already given, and D7 kept
+    const reading = [
+      'First read the task file. Then look in the plan\'s DISCOVERY.md for the commands, pitfalls and conventions that touch the task\'s files, and in HANDOFF.md for the decisions that cite the task or its files: those are what the two files are for.',
+      'Search them (grep the task id and the paths of its `owned_files`) rather than reading them whole: HANDOFF.md can weigh over 100,000 characters.',
+      'A launch prompt that says to read DISCOVERY.md first means this reading, and the decisions already given in your instructions ("Decisions taken") are not to be read again. Then follow the task\'s "Launch prompt".']
+    for (const a of ['worker', 'isolated-worker']) {
+      for (const x of reading) assert.ok(agent(a).includes(x), `${a}.md: ${x}`)
+      assert.ok(!agent(a).includes('First read the plan\'s DISCOVERY.md'), `${a}.md: the whole reading of 0.28.0`)
+      assert.ok(agent(a).includes('- Before handing back, run all the `verification` commands of the task.'), `${a}.md: D7`)
+    }
+    // The worker's prompt (pWorker, isolated or not), in the same words; the prefix the token counter ties the worker by stays
+    const pw = def('pWorker')
+    for (const x of ['Task ${t.id} of the plan ${PLAN}. First read ${t.file}. Then look in ${PLAN}/DISCOVERY.md for the commands, pitfalls and conventions that touch the task\'s files, and in ${PLAN}/HANDOFF.md for the decisions that cite the task or its files: search them (grep the task id and the paths of its owned_files) rather than reading them whole.', 'A launch prompt that says to read DISCOVERY.md first means this reading, and the decisions given below are not to be read again. Then follow the task\'s "Launch prompt".', 'Run the task\'s verification commands before handing back.']) assert.ok(pw.includes(x), `pWorker: ${x}`)
+    assert.ok(!pw.includes('First read ${PLAN}/DISCOVERY.md'), 'pWorker: the whole reading of 0.28.0')
+    // The task template: the same reading, in its launch prompt
+    assert.ok(flat(FORMAT).includes('Look in DISCOVERY.md for the commands, pitfalls and conventions that touch your files, and in HANDOFF.md for the decisions that cite this task or its files: search them rather than reading them whole. Then read the files listed in Useful context.') && !FORMAT.includes('Read DISCOVERY.md first'), 'format.md: launch prompt of the template')
+    // The replanner's prompt: what to find, not the files to read
+    const pr = def('pReplan')
+    for (const x of ['Find, rather than reading whole files: in ${PLAN}/PROGRESS.md, the tasks not launched (status todo, added, blocked or needs-human) and, among them, in ${PLAN}/tasks/, those that own the files at stake', 'in ${PLAN}/HANDOFF.md, the decisions that touch the deviation', 'Read a file or a task whole only when what you found asks for it.']) assert.ok(pr.includes(x), `pReplan: ${x}`)
+    assert.ok(!pr.includes('Read ${PLAN}/PROGRESS.md') && !pr.includes('the remaining tasks of ${PLAN}/tasks/'), 'pReplan: the list of files to read')
+    // The challenger: it stops at the first command that detects, after a mutation; the run before any mutation stays whole
+    const ch = agent('challenger'), pc = def('pChallenge')
+    const stop = 'stop at the first one that exits with a code other than 0: the mutation is detected, '
+    assert.ok(ch.includes(`and ${stop}\`by\` is that command, and the commands after it are not run. A mutation is not detected only when every command exits with 0. The run before any mutation stays whole.`), 'challenger.md: the first detection')
+    assert.ok(pc.includes(`and ${stop}"by" is that command, and the commands after it are not run (point 3 alone stays whole)`) && pc.includes('A mutation is not detected only when every command exits with 0.'), 'pChallenge: the first detection')
+    assert.ok(ch.includes('- Before any mutation, run the task\'s verification commands once, as your instructions give them. If one fails, stop:') && pc.includes('3. Without any mutation, run once each command below, one by one, as it is. If one fails, stop there'), 'the run before the mutations stays whole')
+    // The exception of V23, in the same words in the format and in the preparation
+    const exception = 'A rejection by the evaluation whose gaps are all `[text]` gets no model choice: its fix runs on the task\'s model and at the task\'s effort (sonnet for a task without `model`, not along the `escalation` ladder).'
+    for (const [name, t] of [['format.md', FORMAT], ['prepare', text.prepare]]) assert.ok(t.includes(exception), `${name}: the exception of a text-only rejection`)
   })
 
   test('no criterion on the report (0.24.0): format.md carries the rule with its ways out and its exception; prepare, run and the replanner cite it; the fix model is no longer chosen for opus or fable', () => {
@@ -1291,11 +1350,11 @@ try {
   test('docs of 0.28.0: the CHANGELOG section, the upgrade section, the reference and the README say the same about the notification, the settings, the launch card, the receipt, the harness notes and the VS Code pane', () => {
     const REF = read(join(ROOT, 'docs', 'reference.md')), UPG = read(join(ROOT, 'docs', 'upgrading.md')), CL = read(join(ROOT, 'CHANGELOG.md')), RD = read(join(ROOT, 'README.md')), flat = t => t.replace(/\s+/g, ' ')
     const sec = CL.slice(CL.indexOf('## 0.28.0 '), CL.indexOf('## 0.27.0 '))
-    assert.ok(sec.length > 0 && JSON.parse(read(join(PLUGIN, '.claude-plugin', 'plugin.json'))).version === '0.28.0' && RD.includes('orchestre-0.28.0-E8743B'), 'the version, the badge and the section of 0.28.0')
+    assert.ok(sec.length > 0, 'the section of 0.28.0')
     assert.ok(sec.includes('`progress.json` stays `orchestre-progress/4`') && sec.includes('stays in format `orchestre-usage/1` and gains the record kinds `harness` and `receipt`') && sec.includes('a `usage.json` written by 0.27.0 is read as is') && sec.includes('Going back to 0.27.0 stays possible') && sec.includes('refuses to write a record of the kind `harness` or `receipt`') && sec.includes('`userConfig`'), 'CHANGELOG.md: the 0.28.0 section')
     assert.ok(UPG.includes('## From 0.27.0 to 0.28.0') && UPG.includes('`orchestre-progress/4`') && UPG.includes('`orchestre-usage/1`') && UPG.includes('Going back to 0.27.0 is supported') && UPG.includes('refuses a record of the kind `harness` or `receipt`') && UPG.includes('read as is'), 'upgrading.md: the 0.28.0 section')
     for (const w of ['Fixes of the measures', 'Notification outside Claude Code', 'Settings of the mod', 'Launch card', 'Arguments of `/orchestre:run`', 'Harness notes', 'Measures file', 'Run receipt', 'The pane in the VS Code extension', 'neither plays', 'the sound it keeps wins over its `/config` row', 'the mod has no `/config` row', '`receipt: placed in the conversation by /progress for run <run>`', '`receipt: none recorded for run <run>`', 'a pilot started with `claude --bg`', 'Not checked in a real session', 'the three rows of the mod in `/config`', 'its redraw with the harness notes after the pilot\'s pour', 'whether the receipt record lands before the pour', 'the whole-line click on the lines of "Your turn" and on the log counter', 'a toast to 500 characters and of the status line to 200', 'these two limits come from the plan, not from the documentation of Claude Code']) assert.ok(sec.includes(w), `CHANGELOG.md: ${w}`)
-    for (const w of ['It also draws in the VS Code extension since 2.1.299, without keyboard shortcuts and with clickable lines', '**The settings of the mod** (0.28.0)', '**The launch card** (0.28.0)', '**The run receipt** (0.28.0)', '**The pane in the VS Code extension** (0.28.0)', '**The harness notes** (0.28.0)', 'When it is sent, neither the toast nor the sound plays', 'once `/progress sound` has been used, the sound it keeps in the store wins over the `/config` row', 'In the VS Code extension the mod has no `/config` row (R5', 'so its settings are changed from the terminal', '`[ Command in the prompt ]`', '`--mode <auto|deviation|phase>` and `--parallelism <n>`', 'stays in format `orchestre-usage/1`', 'a `usage.json` written by 0.27.0 is read as is', 'read as `harness: []` and `receipt: null`', '`receipt: placed in the conversation by /progress for run <run>`, `receipt: not placed for run <run>`', '`receipt: none recorded for run <run>`', 'nly the session that ran the run\'s agents places it and records it', 'There is no receipt for a pilot started with `claude --bg`: a session that draws nothing never starts following the plan, so the reread of `progress.json` that places the receipt never runs there', 'It is not placed in the VS Code extension', 'the pilot writes its full summary', 'ilot\'s requests go to the run in progress; between two runs, to the run that ended last before the request', 'the key reminders (`1:`, `l:`, `x:`)', 'a click does what the key does in a terminal: it opens the detail card of the line, switches between the last entries and the whole log, or closes the card', 'a toast is cut to 500 characters and the status line to 200, on every surface of that session, until the next session start', 'A surface the mod does not know keeps the keys and cuts nothing', 'the native notification on each surface (terminal, Desktop app, VS Code extension) and the three rows of the mod in `/config`', 'its redraw with the harness notes after the pilot\'s pour, and whether the receipt record lands before the pour', 'the whole-line click on the lines of "Your turn" and on the log counter']) assert.ok(flat(REF).includes(flat(w)), `reference.md: ${w}`)
+    for (const w of ['It also draws in the VS Code extension since 2.1.299, without keyboard shortcuts and with clickable lines', '**The settings of the mod** (0.28.0)', '**The launch card** (0.28.0)', '**The run receipt** (0.28.0)', '**The pane in the VS Code extension** (0.28.0)', '**The harness notes** (0.28.0)', 'When it is sent, neither the toast nor the sound plays', 'once `/progress sound` has been used, the sound it keeps in the store wins over the `/config` row', 'In the VS Code extension the mod has no `/config` row (R5', 'so its settings are changed from the terminal', '`[ Command in the prompt ]`', '`--mode <auto|deviation|phase>` and `--parallelism <n>`', 'stays in format `orchestre-usage/1`', 'a `usage.json` written by 0.27.0 is read as is', 'read as `harness: []` and `receipt: null`', '`receipt: placed in the conversation by /progress for run <run>`, `receipt: not placed for run <run>`', '`receipt: none recorded for run <run>`', 'nly the session that ran the run\'s agents places it and records it', 'There is no receipt for a pilot started with `claude --bg`: a session that draws nothing never starts following the plan, so the reread of `progress.json` that places the receipt never runs there', 'It is not placed in the VS Code extension', 'the pilot writes its full summary', 'ilot\'s requests go to the run in progress; between two runs, to the run that ended last before the request', 'the key reminders (`1:`, `l:`, `x:`)', 'a click does what the key does in a terminal: it opens the detail card of the line, switches between the last entries and the whole log, or closes the card', 'a toast is cut to 500 characters and the status line to 200, on every surface of that session, until the next session start', 'A surface the mod does not know keeps the keys and cuts nothing', 'the native notification and the toast on each surface (terminal, Desktop app, VS Code extension)', 'so the receipt\'s redraw with the harness notes after the pilot\'s pour', 'the whole-line click on the lines of "Your turn" there']) assert.ok(flat(REF).includes(flat(w)), `reference.md: ${w}`)
     assert.ok(!REF.includes('nothing is drawn.') || !REF.includes('In the VS Code extension panel, under'), 'reference.md: the VS Code extension draws')
     assert.ok(!REF.includes('Resume command in the prompt') && RD.includes('`[ Command in the prompt ]`') && !RD.includes('Resume command in the prompt'), 'the button is `[ Command in the prompt ]` in the README and the reference')
     for (const w of ['## What the `/progress` mod reaches', '**Reads:**', '**Writes:**', '**Launches:**', '**Submits:**', '`$.process.run`', '--mode <auto\\|deviation\\|phase>']) assert.ok(RD.includes(w), `README.md: ${w}`)
@@ -1322,12 +1381,84 @@ try {
     // V21F (F6): what the acceptance of 0.27.0 saw is off the lists of what was not seen; usage.json and /workflows are two measures
     for (const w of ['which has not been shown yet', 'the match of its totals with `/workflows`', 'a live `/orchestre:run` pouring them has not been seen', '`/workflows` stays the reference']) assert.ok(!REF.includes(w), `reference.md, no longer: ${w}`)
     for (const w of ['came to 65–87% of the `totalTokens` of `/workflows` per phase run', 'Every agent of the run is counted in `usage.json`.', 'A benchmark therefore compares `usage.json` with `usage.json`.', 'saw the pilot pour 12 workflow records per phase run under that run\'s number', 'saw the rest of 0.27.0 in a real session']) assert.ok(REF.includes(w), `reference.md: ${w}`)
-    for (const t of [REF, sec]) for (const w of ['a click on `[ ▶ Run phase N ]` during a turn of the pilot', 'the pilot reading the two arguments the card passes', 'the plan reader on haiku copying `run_start_output` (if it does not, no measures are poured, with no message)', 'a harness note given by a real agent']) assert.ok(t.includes(w), `not seen in a real session: ${w}`)
+    // 0.28.0 as released lists all four as not seen; the acceptance of 0.28.0 saw the first three, so the reference keeps only the last (V29)
+    for (const w of ['a click on `[ ▶ Run phase N ]` during a turn of the pilot', 'the pilot reading the two arguments the card passes', 'the plan reader on haiku copying `run_start_output` (if it does not, no measures are poured, with no message)', 'a harness note given by a real agent']) assert.ok(sec.includes(w), `not seen in a real session: ${w}`)
+    assert.ok(REF.includes('a harness note given by a real agent') && !REF.includes('the pilot reading the two arguments the card passes') && !REF.includes('a click on `[ ▶ Run phase N ]` during a turn of the pilot'), 'reference.md: what the acceptance of 0.28.0 saw is off the list')
     // V21F (F6 e): the settings of the mod and the arguments in docs/configuration.md, as the manifest gives them
     const CONF = read(join(ROOT, 'docs', 'configuration.md'))
     assert.ok(CONF.includes('## Mod settings: `userConfig`'), 'configuration.md: the settings of the mod')
     for (const [k, v] of Object.entries(JSON.parse(read(join(PLUGIN, '.claude-plugin', 'plugin.json'))).userConfig)) assert.ok(CONF.includes(`| \`${k}\` | ${v.title} | ${v.default ? 'on' : 'off'} |`), `configuration.md: ${k}`)
     for (const w of ['once `/progress sound` has been used, the sound it keeps in the store wins over the `/config` row', 'The VS Code extension has no `/config` row for these settings', '`--mode <auto|deviation|phase>` and `--parallelism <n>` (1 to 8) replace `default_mode` and `max_parallelism` for that launch only']) assert.ok(CONF.includes(w), `configuration.md: ${w}`)
+  })
+
+  // The real-time guard, in one wording (V29F): reading .env files is the Read rules' alone; what the guard does not see
+  const GUARD_ENV = 'reading `.env` files stays refused by the `Read(...)` rules of the settings alone'
+  const GUARD_LIMITS = 'does not see a push or a merge in a script file or a program (node, python…), in a script a shell reads from its input (a heredoc, a here-string, a pipe), behind a program built by an expansion (`$x push`; a git or gh verb built by one is refused), behind a program that runs its arguments and that the guard does not unwrap (`find -exec`, `watch`…), through a git alias from a config file, from `GIT_CONFIG_*` variables or through another alias, or through a `gh` alias, nor during a run of a plan other than the one the mod follows.'
+
+  test('docs of 0.29.0: the CHANGELOG section, the upgrade section, the reference and the configuration say the same about the text-only rejection, the targeted reads, the challenger, the guard and the launch card', () => {
+    const REF = read(join(ROOT, 'docs', 'reference.md')), UPG = read(join(ROOT, 'docs', 'upgrading.md')), CL = read(join(ROOT, 'CHANGELOG.md')), RD = read(join(ROOT, 'README.md')), CONF = read(join(ROOT, 'docs', 'configuration.md')), flat = x => x.replace(/\s+/g, ' ')
+    const sec = CL.slice(CL.indexOf('## 0.29.0 '), CL.indexOf('## 0.28.0 '))
+    assert.ok(sec.length > 0 && JSON.parse(read(join(PLUGIN, '.claude-plugin', 'plugin.json'))).version === '0.29.0' && RD.includes('orchestre-0.29.0-E8743B'), 'the version, the badge and the section of 0.29.0')
+    assert.ok(sec.includes('`progress.json` stays `orchestre-progress/4`') && sec.includes('Going back to 0.28.0 stays possible') && sec.includes('V26, the model of a fix by the ladder, is cancelled (EC1') && sec.includes('V27, the verification timeout, is cancelled (EC2') && sec.includes('V28, the real-time guard, is delivered (EC3') && sec.includes('there is no key `verification_timeout`'), 'CHANGELOG.md: the 0.29.0 section')
+    assert.ok(UPG.includes('## From 0.28.0 to 0.29.0') && UPG.includes('`orchestre-progress/4`') && UPG.includes('Going back to 0.28.0 is supported') && UPG.includes('there is no `verification_timeout`'), 'upgrading.md: the 0.29.0 section')
+    // The exception of V23, in the words of format.md, in each place that describes the ladder
+    const EXC = "gets no model choice: its fix runs on the task's model and at the task's effort (sonnet for a task without `model`, not along the `escalation` ladder)"
+    assert.ok(FORMAT.includes('A rejection by the evaluation whose gaps are all `[text]` ' + EXC), 'format.md: the exception')
+    for (const [name, text] of [['reference.md', REF], ['CHANGELOG.md', sec], ['upgrading.md', UPG.slice(UPG.indexOf('## From 0.28.0 to 0.29.0'), UPG.indexOf('## From 0.27.0 to 0.28.0'))]]) assert.ok(flat(text).includes(flat(EXC)), `${name}: the exception of the text-only rejection`)
+    assert.ok(CONF.includes('since 0.29.0 the ladder does not apply to a rejection by the evaluation whose gaps are all `[text]`'), 'configuration.md: the exception')
+    // The guard: the .env files and its limits, each text on its own (F2 of V29R: `A && B || C` left the upgrade section unchecked)
+    const GUARD = [['reference.md', REF], ['CHANGELOG.md', sec], ['upgrading.md', UPG.slice(UPG.indexOf('## From 0.28.0 to 0.29.0'), UPG.indexOf('## From 0.27.0 to 0.28.0'))]]
+    for (const [name, x] of GUARD) {
+      assert.ok((x.length > 0) && (flat(x).includes(GUARD_ENV)), `${name}: the Read rules alone refuse reading .env files`)
+      assert.ok((x.length > 0) && (flat(x).includes(flat(GUARD_LIMITS))), `${name}: the known limits of the guard`)
+    }
+    assert.ok(flat(REF).includes('reading `.env` files stays refused by the `Read(...)` rules of the settings alone (`Read(.env)`, `Read(.env.*)` and their exceptions), which the guard does not check') && flat(REF).includes('A run left `in-progress` by a crash keeps the agents\' pushes refused until the run is closed') && flat(REF).includes('a guard in error lets the call through'), 'reference.md: the guard')
+    const GUARD_SRC = read(join(PLUGIN, 'hooks', 'guard-model.mjs'))
+    assert.ok(GUARD_SRC.includes('export const DENY_RULES') && GUARD_SRC.includes("'Bash(gh pr merge *)'"), 'guard-model.mjs: the rules the docs cite')
+    // The targeted reads, the challenger, the launch card, the measure
+    for (const w of ['**Text-only rejection** (0.29.0)', '**Targeted reads** (0.29.0)', '**The real-time guard** (0.29.0)', 'stops at the first one that exits with a code other than 0 (that command is `by`)', 'then from the last run (0.29.0; 0.28.0 took the plan\'s configuration first), then from `default_mode`', '`skipped: text-only rejection`', 'the commands after it are not run (0.29.0)', "searches `DISCOVERY.md` and `HANDOFF.md` instead of reading them whole"]) assert.ok(flat(REF).includes(flat(w)), `reference.md: ${w}`)
+    assert.ok(!REF.includes("then from `default_mode` and `max_parallelism` of the plan's `orchestre.config.json` (a key that is absent or invalid is ignored, key by key), then from the last run"), 'reference.md: the launch card order of 0.28.0 is gone')
+    assert.ok(sec.includes('0.28.0 took the configuration before the last run') && UPG.includes('before those of `orchestre.config.json`'), 'CHANGELOG.md and upgrading.md: the launch card order')
+    assert.ok(read(join(PLUGIN, 'hooks', 'view-model.mjs')).length > 0 && flat(REF).includes('Of 0.29.0, covered by tests but not seen in a real session: the real-time guard'), 'reference.md: the guard is not seen yet')
+  })
+
+  test('docs of 0.29.0 (V29F): the guard in one wording (its scope, its limits), the launch card after a run, the README, one list of what was not seen, the text-only exception', () => {
+    const REF = read(join(ROOT, 'docs', 'reference.md')), UPG = read(join(ROOT, 'docs', 'upgrading.md')), CL = read(join(ROOT, 'CHANGELOG.md')), RD = read(join(ROOT, 'README.md')), CONF = read(join(ROOT, 'docs', 'configuration.md')), flat = x => x.replace(/\s+/g, ' ')
+    const between = (t, a, b) => { const i = t.indexOf(a), j = t.indexOf(b, i + a.length); assert.ok(i >= 0 && j > i, `section: ${a}`); return t.slice(i, j) }
+    const SRC_GUARD = read(join(PLUGIN, 'hooks', 'guard-model.mjs'))
+    // The four texts of the guard: the reference bullet and its Known limits, the CHANGELOG item, step 4 of the upgrade, the header of guard-model.mjs
+    const HEAD = SRC_GUARD.slice(0, SRC_GUARD.indexOf('\n\n')).split('\n').map(l => l.replace(/^\/\/ ?/, '')).join(' ')
+    const TEXTS = [
+      ['reference.md, the guard bullet', between(REF, '- **The real-time guard** (0.29.0)', '\n- ')],
+      ['reference.md, Known limits', between(REF, '- The real-time guard (0.29.0) refuses', '\n- ')],
+      ['CHANGELOG.md, Real-time guard', between(CL, '- Real-time guard. ', '\n- ')],
+      ['upgrading.md, step 4', between(between(UPG, '## From 0.28.0 to 0.29.0', '## From 0.27.0 to 0.28.0'), '4. ', '\n5. ')],
+      ['guard-model.mjs, the header', HEAD],
+    ]
+    for (const [name, x] of TEXTS) {
+      assert.ok((flat(x).includes(flat(GUARD_LIMITS))), `${name}: the known limits, in one wording`)
+      assert.ok((flat(x).includes('any subagent of the session (a call that carries an `agentId`), not only the agents of the workflow')), `${name}: any subagent of the session`)
+    }
+    // No text promises every spelling
+    const docs = readdirSync(join(ROOT, 'docs')).filter(f => f.endsWith('.md')).map(f => [`docs/${f}`, read(join(ROOT, 'docs', f))])
+    const titles = [...read(join(ROOT, 'tests', 'mod-progress.test.mjs')).matchAll(/testCase\('([^']*)'/g)].map(m => m[1]).join('\n')
+    for (const [name, x] of [...docs, ['CHANGELOG.md', CL], ['README.md', RD], ['guard-model.mjs', SRC_GUARD], ['the case titles of mod-progress.test.mjs', titles]]) {
+      for (const w of ['whatever its spelling', 'however spelled']) assert.ok(!flat(x).includes(w), `${name}: no "${w}"`)
+    }
+    // F5: the README says what the mod refuses and what it reads for it
+    const reach = between(RD, '## What the `/progress` mod reaches', '\n## ')
+    assert.ok(reach.includes('- **Refuses:** during a run, the Bash calls of any subagent of the session (not only the agents of the workflow) that the guard reads as `git push` or `gh pr merge` (0.29.0). To know a run is in progress, it reads the plan\'s `progress.json`. A guard in error lets the call through'), 'README.md: the Refuses line')
+    // F4: after a run, the card keeps the last run's values until its buttons change them
+    const CARD = 'After a run, the card offers the last run\'s mode and parallelism until its buttons change them, so a change of `orchestre.config.json` takes effect from the card only once the buttons choose it.'
+    for (const [name, x] of [['reference.md, the launch card', between(REF, '- **The launch card** (0.28.0)', '\n- ')], ['README.md, the launch row', between(RD, '| `[ ▶ Run phase N ]`, `mode ▾`', '\n')], ['configuration.md', CONF]]) assert.ok((flat(x).includes(CARD)), `${name}: the card after a run`)
+    // F6: one list of what 0.29.0 has not seen in a real session, in the reference and the CHANGELOG
+    const SEEN = 'covered by tests but not seen in a real session: the real-time guard refusing a call of a subagent (only the engine kit ran it; the refusal reaching an agent as a tool error with the hook\'s text was seen in a trial of the mod, R1, not with the guard itself; the acceptance of 0.29.0 checks it in a toy repository before the release is merged), the launch card taking the last run before the configuration, the text-only rejection with the evaluator reading the diff of the fix, the targeted reads of the worker and the replanner, and the challenger\'s stop at the first command that detects a mutation.'
+    assert.ok((flat(between(REF, '## Known limits', '\n## ')).includes(SEEN)), 'reference.md, Known limits: what 0.29.0 has not seen')
+    assert.ok((flat(between(CL, '- Not checked in a real session. Of 0.29.0', '\n\n')).includes(SEEN)), 'CHANGELOG.md 0.29.0: what it has not seen')
+    // F7: the text-only exception, in the words of format.md, where the ladder or the cases without a model choice are given
+    const EXC = "A rejection by the evaluation whose gaps are all `[text]` gets no model choice: its fix runs on the task's model and at the task's effort (sonnet for a task without `model`, not along the `escalation` ladder)."
+    assert.ok(FORMAT.includes(EXC), 'format.md: the sentence quoted')
+    for (const [name, x] of [['ready/SKILL.md, models', between(text.ready, '2. Models:', '\n   - ')], ['configuration.md, no model choice', between(CONF, '`plan-lint` refuses any other value with an error.', '\n')], ['reference.md, the model of a fix', between(REF, 'Each task carries its model and the reason for it', '\n')]]) assert.ok((flat(x).includes(EXC)), `${name}: the text-only exception`)
   })
 
   test('harness notes (V18): the five reports accept `harness`, the six agents that write them carry one rule, the plan reader copies run_start_output, all and max_phase', () => {

@@ -8,7 +8,7 @@ disallowedTools: "mcp__*"
 You carry out a single task of an orchestre plan, without asking questions.
 
 Rules:
-- First read the plan's DISCOVERY.md, the decisions of HANDOFF.md, then the task file, and follow its "Launch prompt".
+- First read the task file. Then look in the plan's DISCOVERY.md for the commands, pitfalls and conventions that touch the task's files, and in HANDOFF.md for the decisions that cite the task or its files: those are what the two files are for. Search them (grep the task id and the paths of its `owned_files`) rather than reading them whole: HANDOFF.md can weigh over 100,000 characters. A launch prompt that says to read DISCOVERY.md first means this reading, and the decisions already given in your instructions ("Decisions taken") are not to be read again. Then follow the task's "Launch prompt".
 - Change only the files of `owned_files`. Never touch PROGRESS.md, HANDOFF.md or DISCOVERY.md: your deviations and findings go in your report.
 - Work on the branch `task/<id>`, or on the branch taken back that your instructions give, and return its exact name. Atomic conventional commits, explicit `git add`, never `-A`.
 - Do not merge, do not push, do not deploy.

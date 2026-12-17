@@ -81,7 +81,7 @@ Each task gets `model` and `model_reason`, a required line that says why this mo
 - `sonnet` by default to implement;
 - `opus` for architecture, ambiguous tasks and those that touch several modules.
 
-Never choose `fable` on your own: only on the tasks the user designates (2d). The final global review is on `opus`. The workflow launches the worker on this model, as is; after a rejected attempt, for a task on haiku or sonnet, the replanner chooses the model of the fix, never below this one; for a task on opus or fable, no choice is made and the fix runs on the task's model.
+Never choose `fable` on your own: only on the tasks the user designates (2d). The final global review is on `opus`. The workflow launches the worker on this model, as is; after a rejected attempt, for a task on haiku or sonnet, the replanner chooses the model of the fix, never below this one; for a task on opus or fable, no choice is made and the fix runs on the task's model. A rejection by the evaluation whose gaps are all `[text]` gets no model choice: its fix runs on the task's model and at the task's effort (sonnet for a task without `model`, not along the `escalation` ladder).
 
 ## 2d. Fable
 

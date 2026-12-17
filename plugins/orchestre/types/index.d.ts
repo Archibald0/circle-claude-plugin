@@ -147,7 +147,7 @@ export type LaunchAction = { run: number | null; mode?: string; parallelism?: nu
 
 // The launch card's memory (0.28.0): the mode and the parallelism chosen with its buttons, and what the last press of
 // [ ▶ Run phase N ] gave (sent: handed to $.command.run; failed: it rejected, or this Claude Code has none, and the command went into the prompt).
-// Held for the run it was chosen after: a new run forgets it. null: nothing chosen, the card shows the configuration, then the last run
+// Held for the run it was chosen after: a new run forgets it. null: nothing chosen, the card shows the last run, then the configuration
 export type LaunchChoice = { run: number | null; mode: string | null; parallelism: number | null; outcome: 'sent' | 'failed' | null }
 
 // What the launch card reads beside progress.json (0.28.0): `default_mode` and `max_parallelism` of the plan's

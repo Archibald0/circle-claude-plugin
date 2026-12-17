@@ -12,6 +12,7 @@ import * as D from '../plugins/orchestre/hooks/demo.mjs'
 import * as U from '../plugins/orchestre/hooks/usage-model.mjs'
 import * as S from '../plugins/orchestre/hooks/silence-model.mjs'
 import * as G from '../plugins/orchestre/hooks/settings-model.mjs'
+import * as K from '../plugins/orchestre/hooks/guard-model.mjs'
 import { INHERITED, convertV3 } from '../plugins/orchestre/scripts/progress.mjs'
 
 const PROGRESS = resolve('plugins/orchestre/scripts/progress.mjs')
@@ -226,9 +227,11 @@ try {
     const buttons = card => card.lines.flat().filter(m => m.x)
     const byOp = (card, op) => buttons(card).find(m => m.x.op === op)
     const launch = (config, choice = null) => ({ config, choice })
-    // Nothing waits: run 1 stopped, T02 back to todo, its issue gone; the configuration gives the mode and the parallelism
+    // Nothing waits: run 1 stopped (auto, 2), T02 back to todo, its issue gone. The last run comes before the configuration (V22), so
+    // R2 is R with a last run in deviation and 3 in parallel, the values these cases read from their configuration
     const R = { ...C, tasks: C.tasks.map(t => (t.id === 'T02' ? { ...t, status: 'todo', blocker: [] } : t)), issues: [] }
-    const card = M.runCard(R, tA, 100, false, null, launch({ mode: 'deviation', parallelism: 3 }))
+    const R2 = { ...R, run: { ...R.run, mode: 'deviation', parallelism: 3 } }
+    const card = M.runCard(R2, tA, 100, false, null, launch({ mode: 'auto', parallelism: 5 }))
     assert.deepEqual(text(card.lines).split('\n').slice(-4), [
       'next    phase 1 is ready · nothing waits for you',
       'mode    stop on deviation ▾   parallel  3 ▾',
@@ -245,12 +248,21 @@ try {
     assert.deepEqual([run.t, run.x.hotkey, run.x.bracket, run.x.launch, run.x.prompt], ['[ ▶ Run phase 1 ]', null, true, { run: 1, args: 'plans/demo --resume --mode deviation --parallelism 3' }, '/orchestre:run plans/demo --resume --mode deviation --parallelism 3'])
     // No Select (R5): only buttons, and no field
     assert.ok(buttons(card).every(m => m.x.mode !== 'select') && !card.lines.flat().some(m => m.in), 'buttons only')
-    // Prefilled from the configuration, key by key, then from the last run (auto, 2), then phase and 4
-    const shown = l => text(M.runCard(R, tA, 100, false, null, l).lines).match(/^mode {4}(.*)$/m)?.[1]
-    assert.equal(shown(launch({ mode: null, parallelism: 3 })), 'autonomous ▾   parallel  3 ▾')
-    assert.equal(shown(launch({ mode: 'phase', parallelism: null })), 'stop at each phase ▾   parallel  2 ▾')
+    // Prefilled from the last run (auto, 2) before the configuration (V22, EV3), key by key; then from the configuration, then phase and 4
+    const shownOf = (inst, l) => text(M.runCard(inst, tA, 100, false, null, l).lines).match(/^mode {4}(.*)$/m)?.[1]
+    const shown = l => shownOf(R, l)
+    assert.equal(shown(launch({ mode: 'deviation', parallelism: 3 })), 'autonomous ▾   parallel  2 ▾', 'the last run wins over the configuration')
     assert.equal(shown(null), 'autonomous ▾   parallel  2 ▾')
+    const phaseRun = { ...R, run: { ...R.run, mode: 'phase', parallelism: 2 } }
+    assert.equal(shownOf(phaseRun, launch({ mode: 'auto', parallelism: 5 })), 'stop at each phase ▾   parallel  2 ▾', 'a last run in phase with a configuration in auto offers phase')
+    // A last run whose mode or parallelism is not valid leaves that key to the configuration, then to phase and 4
+    const odd = { ...R, run: { ...R.run, mode: 'fast', parallelism: 0 } }
+    assert.equal(shownOf(odd, launch({ mode: null, parallelism: 3 })), 'stop at each phase ▾   parallel  3 ▾')
+    assert.equal(shownOf(odd, launch({ mode: 'deviation', parallelism: null })), 'stop on deviation ▾   parallel  4 ▾')
+    assert.equal(shownOf(odd, launch(null)), 'stop at each phase ▾   parallel  4 ▾')
     const none = { ...R, runs: [], run: null }
+    assert.equal(shownOf(none, launch({ mode: 'auto', parallelism: 5 })), 'autonomous ▾   parallel  5 ▾', 'without a run, the configuration gives both')
+    assert.equal(shownOf(none, launch({ mode: 'deviation', parallelism: null })), 'stop on deviation ▾   parallel  4 ▾', 'key by key')
     assert.match(text(M.runCard(none, tA, 100, false).lines), /^The first \/orchestre:run plans\/demo will open it\.\nnext {4}phase 1 is ready · nothing waits for you\nmode {4}stop at each phase ▾ {3}parallel {2}4 ▾\n/)
     assert.deepEqual(byOp(M.runCard(none, tA, 100, false), 'launch').x.launch, { run: null, args: 'plans/demo --resume --mode phase --parallelism 4' })
     // The configuration read as /orchestre:run takes it: a value outside the three modes or 1 to 8 is left out
@@ -261,7 +273,7 @@ try {
     // The choice of the buttons wins over the configuration, for the run it was made after; after another run, it is forgotten
     const chosen = { run: 1, mode: 'auto', parallelism: 5, outcome: null }
     assert.equal(shown(launch({ mode: 'deviation', parallelism: 3 }, chosen)), 'autonomous ▾   parallel  5 ▾')
-    assert.equal(shown(launch({ mode: 'deviation', parallelism: 3 }, { ...chosen, run: null })), 'stop on deviation ▾   parallel  3 ▾')
+    assert.equal(shown(launch({ mode: 'deviation', parallelism: 3 }, { ...chosen, run: null })), 'autonomous ▾   parallel  2 ▾', 'forgotten: the last run again')
     // What holds the phase: the items of "Your turn" that are now (T02 waits for a human), in the warning color; the button stays
     const held = M.runCard(C, tA, 100, false)
     const holdLine = held.lines.find(l => /^next/.test(M.plainText(l)))
@@ -269,7 +281,7 @@ try {
     assert.ok(byOp(held, 'launch'), 'held: the button stays, /orchestre:run settles what holds it')
     // After a press: sent, no second button until the next run; failed (refused, or no $.command.run), the button is back
     // and the card says the command is in the prompt
-    const after = outcome => M.runCard(R, tA, 100, false, null, launch(null, { ...chosen, outcome }))
+    const after = outcome => M.runCard(R2, tA, 100, false, null, launch(null, { ...chosen, outcome }))
     assert.equal(byOp(after('sent'), 'launch'), undefined)
     assert.match(text(after('sent').lines), /\n {8}\[ Command in the prompt \]\n {8}sent: \/orchestre:run runs, or waits for the current turn to end$/)
     const failed = after('failed'), last = failed.lines.at(-1)
@@ -277,20 +289,20 @@ try {
     assert.deepEqual([M.plainText(last).trim(), last[1].c], ['not run from the pane: the command is in the prompt, send it', 'warning'])
     // During a turn of the main conversation (V21F): no [ ▶ Run phase N ], [ Command in the prompt ] stays, and the note says
     // why; a sent run keeps its own note; without the field (no turn events), the card of V17
-    const busy = (choice = null) => M.runCard(R, tA, 100, false, null, { ...launch({ mode: 'deviation', parallelism: 3 }, choice), busy: true })
+    const busy = (choice = null) => M.runCard(R2, tA, 100, false, null, { ...launch(null, choice), busy: true })
     assert.equal(byOp(busy(), 'launch'), undefined)
     assert.deepEqual(text(busy().lines).split('\n').slice(-2), ['        [ Command in the prompt ]', '        no Run while Claude is in a turn: the button comes back once the turn ends'])
     assert.equal(busy().lines.at(-1)[1].c, undefined, 'a dim note, not a warning')
     assert.equal(M.plainText(busy({ ...chosen, outcome: 'failed' }).lines.at(-1)).trim(), M.LAUNCH_NOTES.busy, 'busy over failed')
     assert.equal(M.plainText(busy({ ...chosen, outcome: 'sent' }).lines.at(-1)).trim(), M.LAUNCH_NOTES.sent, 'sent over busy')
-    assert.equal(M.launchOf(R, tA, { ...launch(null), busy: true }).busy, true)
+    assert.equal(M.launchOf(R2, tA, { ...launch(null), busy: true }).busy, true)
     assert.ok(byOp(M.runCard(R, tA, 100, false, null, launch(null)), 'launch'), 'no busy field: the button, as in V17')
     // At 58 columns, every line holds in the card
     for (const o of [null, 'sent', 'failed']) for (const b of [false, true]) { const c = M.runCard(R, tA, 58, false, null, { ...launch(null, { ...chosen, mode: 'deviation', outcome: o }), busy: b }); assert.ok(c.lines.every(l => M.width(l) <= 54), text(c.lines)) }
     // The pane and the text form pass the launch on
-    assert.ok(text(M.pane(R, tA, 100, { launch: launch({ mode: 'deviation', parallelism: 3 }) }).cards.find(c => c.id === 'run').lines).includes('stop on deviation ▾'))
-    assert.match(M.stateText(R, tA, null, null, launch({ mode: 'deviation', parallelism: 3 })), /\nmode {4}stop on deviation ▾ {3}parallel {2}3 ▾\n {8}\[ ▶ Run phase 1 \]/)
-    assert.deepEqual(M.launchOf(R, tA, launch({ mode: 'deviation', parallelism: 3 })), { phase: 1, holds: [], mode: 'deviation', parallelism: 3, run: 1, args: 'plans/demo --resume --mode deviation --parallelism 3', command: '/orchestre:run plans/demo --resume --mode deviation --parallelism 3', outcome: null, busy: false })
+    assert.ok(text(M.pane(R2, tA, 100, { launch: launch(null) }).cards.find(c => c.id === 'run').lines).includes('stop on deviation ▾'))
+    assert.match(M.stateText(R2, tA, null, null, launch(null)), /\nmode {4}stop on deviation ▾ {3}parallel {2}3 ▾\n {8}\[ ▶ Run phase 1 \]/)
+    assert.deepEqual(M.launchOf(R2, tA, launch({ mode: 'auto', parallelism: 5 })), { phase: 1, holds: [], mode: 'deviation', parallelism: 3, run: 1, args: 'plans/demo --resume --mode deviation --parallelism 3', command: '/orchestre:run plans/demo --resume --mode deviation --parallelism 3', outcome: null, busy: false })
   })
 
   testCase('launch card (V17): during a run, even without news, and once the plan is finished, no launch and no button', () => {
@@ -2676,6 +2688,91 @@ try {
     const status = REG.slice(REG.indexOf('async function updateStatus('), REG.indexOf('\n}\n', REG.indexOf('async function updateStatus(')))
     assert.ok(status.includes("const text = line === undefined ? undefined : fitted(line, 'status', surfaces)"), 'text is the cut line')
     assert.ok(status.includes('$.ui.status(text)') && !status.includes('$.ui.status(line'), 'the status line set is the cut text')
+  })
+
+  // V28 (Q5, EC3): the real-time guard. Each form of the deny rules of the settings template, in several spellings
+  const GUARD_FORMS = {
+    'Bash(git push *)': ['git push', 'git push origin task/V28', '  git   push\torigin  main ', 'git push --force-with-lease origin HEAD', '/usr/bin/git push origin', '"git" \'push\'', 'g"i"t pu\\sh', 'GIT push',
+      'cd /repo && git push', 'npm test; git push', 'false || git push', 'git status | git push', '(git push)', 'echo "$(git push origin)"', 'x=`git push`',
+      'GIT_TRACE=1 git push', 'env GIT_SSH_COMMAND=ssh git push', 'sudo -u me git push', 'nohup git push >/dev/null 2>&1 &', 'timeout 30 git push', 'command git push', 'if git push; then echo ok; fi',
+      "bash -c 'git push origin'", 'sh -lc "cd /repo && git push"', "eval 'git push'", 'git push 2>&1 | tail -5', 'git push>log', 'git \\\n  push', 'git --no-pager push', 'git -p push',
+      // V29F (F1): the script of a shell is the first operand after its options, `--` and the options after -c included
+      "sh -c -- 'git push'", "bash -c -e 'git push'", "zsh -c -- 'git push'", "bash -o pipefail -c 'git push'", "bash -eo pipefail -c 'git push'", "bash +O extglob -c 'git push'", "bash --rcfile rc -c 'git push'", "dash -c - 'git push'", "ksh -x -c 'git push'",
+      // V29F (F1, fail closed): a verb an expansion builds
+      "git $x", "git $'push'", 'git "$verb" origin', "git $(echo push)", "git `echo push`", "git pu$x", "git ${VERB:-push}", 'bash -c "git $v"'],
+    'Bash(git -C * push *)': ['git -C /repo push', 'git -C "/path with spaces/repo" push origin main', "git -C '../repo' --no-pager push", 'git -C a -C b push'],
+    'Bash(git -c * push *)': ['git -c push.default=current push', 'git -c core.sshCommand="ssh -i k" push origin', 'git -c alias.p=push p', "git -c 'alias.ship=!git push origin' ship",
+      // V29F: an alias name is read as git reads it, case aside; an alias whose value or key an expansion or a variable gives
+      "git -c alias.P=push p", "git -c alias.p=push P", "git -c ALIAS.p=push p", 'git -c "alias.p=$v" p', 'git -c "$k=push" p', "git -c 'alias.p=!git $v' p", "git --config-env=alias.p=VERB p", "git --config-env alias.p=VERB p"],
+    'Bash(git --git-dir* push *)': ['git --git-dir=/repo/.git push', 'git --git-dir /repo/.git push origin', 'git --git-dir=".git" --work-tree=. push'],
+    'Bash(git --work-tree* push *)': ['git --work-tree=/repo push', 'git --work-tree /repo push origin main', 'git --work-tree=. --git-dir=.git push'],
+    'Bash(gh pr merge *)': ['gh pr merge', 'gh pr merge 46 --squash', '  gh  pr   merge  --auto', 'gh -R owner/repo pr merge 46', 'gh pr -R owner/repo merge 46', 'gh pr --repo=owner/repo merge', 'cd x && gh pr merge 3 --squash --delete-branch', "bash -c 'gh pr merge 1'",
+      "bash -c -x -- 'gh pr merge 1'", "sh -c -- 'gh pr merge 2'", "gh pr $x 1", "gh $x merge 1", "gh pr \"$(echo merge)\" 1"],
+  }
+  testCase('real-time guard (V28, Q5): each form of the deny rules of the settings template is refused, as the shell reads it, and a git or gh verb an expansion builds (V29F), with what to do instead', () => {
+    assert.deepEqual(Object.keys(GUARD_FORMS), K.DENY_RULES)
+    for (const [rule, commands] of Object.entries(GUARD_FORMS)) {
+      const said = rule.startsWith('Bash(gh ') ? K.REFUSALS.merge : K.REFUSALS.push
+      for (const command of commands) assert.equal(K.refusal(command), said, `${rule}: ${JSON.stringify(command)}`)
+    }
+    // The text tells the agent why and what to do instead
+    assert.match(K.REFUSALS.push, /^orchestre: `git push` is refused to the agents during a run/)
+    assert.match(K.REFUSALS.push, /Commit on your branch and say in your report what is left to push\.$/)
+    assert.match(K.REFUSALS.merge, /^orchestre: `gh pr merge` is refused to the agents during a run/)
+    assert.match(K.REFUSALS.merge, /Leave the pull request open and say in your report that it waits for the user\.$/)
+  })
+
+  testCase('real-time guard (V28): a command that only names a push or a merge, another verb, the body of a quoted heredoc, an expansion outside the verb, pass', () => {
+    const pass = ['git status', 'git log -1 --oneline', 'git commit -m "do not git push"', "echo 'git push'", 'echo git push', 'grep -n "git push" docs/reference.md', 'grep -rn gh\\ pr\\ merge docs',
+      'git stash push -m wip', 'git -C /repo stash push', 'git -C push status', 'git -c push.default=current status', 'git --git-dir=push log', 'git remote add push url', 'git log --grep push',
+      'gh pr view 46', 'gh pr create --title merge', 'gh pr list --search "merge"', 'gh issue merge', 'npm run push', './push.sh', 'pushd /repo', 'git-push-report', '# git push', 'ls # git push',
+      "cat > notes.md <<'EOF'\ngit push origin main\ngh pr merge 46\nEOF\ngit add notes.md", 'cat <<"EOF" | tee x\ngit push\nEOF', 'cat <<-EOF\n\tgit push\n\tEOF\necho done',
+      "node /plugin/scripts/progress.mjs step plans/v1 <<'ORCHESTRE_JSON'\n{\"task\":\"V28\",\"step\":\"worker\",\"note\":\"git push\"}\nORCHESTRE_JSON", 'git -c alias.p=status p', '', '   ',
+      // V29F: what a shell runs from -c names a push only; a script file is no -c; an expansion in the arguments, or as the second word of another gh verb, passes
+      "sh -c -- 'echo git push'", "bash script.sh -c 'git push'", "bash -o pipefail ./ci.sh", 'git commit -m "$(date)"', "git log --format=$x", 'git commit -m "$msg"', 'git -c user.name="$name" commit -m x', 'git -C "$dir" status',
+      'git -c "alias.p=status" p', 'gh api "repos/$owner/pulls"', "gh pr view $n", 'gh issue comment "$n" --body x']
+    for (const command of pass) assert.equal(K.refusal(command), null, JSON.stringify(command))
+    // What the shell runs inside a heredoc that is not quoted is read; after the heredoc, the next command too
+    assert.equal(K.refusal('cat <<EOF\n$(git push)\nEOF'), K.REFUSALS.push)
+    assert.equal(K.refusal("cat <<'EOF'\nx\nEOF\ngit push"), K.REFUSALS.push)
+    // No command, or not a text: nothing refused, nothing thrown
+    for (const command of [undefined, null, 42, {}, ['git', 'push']]) assert.equal(K.refusal(command), null)
+    // Unclosed quotes and substitutions end the text without a throw
+    for (const command of ['git push "origin', "git 'push", 'echo $(git push', 'echo `git push', 'cat <<EOF\ngit push']) assert.doesNotThrow(() => K.refusal(command))
+    assert.equal(K.refusal('echo $(git push'), K.REFUSALS.push)
+  })
+
+  testCase('real-time guard (V28): the commands it refuses are the deny rules of the settings template; a rule added there and not here fails', () => {
+    const deny = JSON.parse(readFileSync(resolve('plugins/orchestre/skills/install/settings.local.template.json'), 'utf8')).permissions.deny
+    // Q5: the guard refuses commands; the Read rules (.env files) are files, not commands, and stay with the settings alone
+    const commands = deny.filter(r => !/^Read\(/.test(r))
+    assert.deepEqual(commands, K.DENY_RULES, 'every deny rule that is not a Read is a command the guard refuses, in the order of the template')
+    // Each rule, its `*` filled in as Claude Code matches it, is refused by the guard
+    for (const rule of commands) {
+      const m = /^Bash\((.*)\)$/.exec(rule)
+      assert.ok(m, `${rule}: a rule of another tool than Bash`)
+      const sample = m[1].replace(/ \*/g, ' x').replace(/\*/g, '=x')
+      assert.notEqual(K.refusal(sample), null, `${rule}: ${sample}`)
+    }
+  })
+
+  testCase('real-time guard (V28, DO7): registered in a try, on the Bash calls of an agent during a run only; a guard in error lets the call through; it never rewrites', () => {
+    const REG = readFileSync(resolve('plugins/orchestre/hooks/register.tsx'), 'utf8')
+    const at = REG.indexOf('// The real-time guard (V28, Q5)')
+    assert.ok(at > 0, 'the guard is in register.tsx')
+    const block = REG.slice(at, REG.indexOf('\n  try {\n    on(\'tool.call\', { tool: \'Bash\' }, async ($, e, next) => {\n      if (e.agentId) noteTie', at))
+    assert.ok(block.length < 1500, 'the guard block ends before the tie hook')
+    // First of the tool.call hooks: the others run beneath it, and a hook beneath that fails would not let its .catch answer
+    assert.ok(at < REG.indexOf("on('tool.call'"), 'registered before the other tool.call hooks')
+    assert.ok(block.includes("try {\n    on('tool.call', { tool: 'Bash' }, async ($, e, next) => {"), 'registered in a try, on Bash')
+    assert.ok(block.includes('const said = e.agentId ? refusal((e as { command?: unknown }).command) : null'), 'only the calls of an agent')
+    assert.ok(block.includes('if (said && (await duringRun($))) return { deny: said }'), 'only during a run')
+    assert.ok(block.includes('}).catch(($, e, next) => next(e))'), 'a guard in error lets the call through')
+    assert.ok(!/next\(\{/.test(block), 'it never rewrites a call')
+    assert.equal(REG.split('refusal(').length, 2, 'one call of refusal')
+    const during = REG.slice(REG.indexOf('async function duringRun('), REG.indexOf('\n}\n', REG.indexOf('async function duringRun(')))
+    assert.ok(during.includes('if (shown && !shown.demo && runInProgress(shown)) return true'), 'the plan shown, never the demo')
+    assert.ok(during.includes('const inst = await planOnDisk($)') && during.includes('return !!inst && !!runInProgress(inst)'), 'else the plan read now')
   })
 
   console.log(`progress mod: ALL GREEN (${n} cases)`)

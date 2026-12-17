@@ -1494,8 +1494,10 @@ function limitLine(limit, now, inner) {
 // of the main conversation is in progress (`busy`, from turn.start and turn.complete in register.tsx), [ ▶ Run phase N ] is
 // not offered and the note says why: it comes back once the turn ends. Once sent, it is not offered either, until the turn
 // that ran the command ends without a new run (register.tsx gives it back then) or the next run. The values
-// come from the choice kept by the mod, then from `default_mode` and `max_parallelism` of orchestre.config.json, then from
-// the last run, then `phase` and 4 (the most careful mode, the parallelism of the template). No `Select`: in the terminal it
+// come from the choice kept by the mod, then from the last run of the plan, then from `default_mode` and `max_parallelism`
+// of orchestre.config.json, then `phase` and 4 (the most careful mode, the parallelism of the template); each of the two
+// follows that order on its own. The last run comes before the configuration so that a plan run with `--mode phase` offers
+// `phase` for the next phase, whatever its `default_mode` (EV3). No `Select`: in the terminal it
 // keeps the keyboard and does nothing (R5).
 export const LAUNCH_MODES = ['auto', 'deviation', 'phase']
 // The bounds the workflow puts on the parallelism (run-phase.js PAR)
@@ -1538,8 +1540,8 @@ export function launchOf(inst, now, launch = null) {
   const run = inst.run?.number ?? null
   const chosen = launch?.choice && launch.choice.run === run ? launch.choice : null
   const config = launch?.config ?? null
-  const mode = modeOf(chosen?.mode) ?? config?.mode ?? modeOf(inst.run?.mode) ?? DEFAULT_MODE
-  const parallelism = parallelismOf(chosen?.parallelism) ?? config?.parallelism ?? parallelismOf(inst.run?.parallelism) ?? DEFAULT_PARALLELISM
+  const mode = modeOf(chosen?.mode) ?? modeOf(inst.run?.mode) ?? config?.mode ?? DEFAULT_MODE
+  const parallelism = parallelismOf(chosen?.parallelism) ?? parallelismOf(inst.run?.parallelism) ?? config?.parallelism ?? DEFAULT_PARALLELISM
   const holds = [...new Set(yourTurnItems(inst, now).items.filter(isNow).map(it => it.task))]
   const args = `${dirOf(inst)} --resume --mode ${mode} --parallelism ${parallelism}`
   return { phase: s.current.number, holds, mode, parallelism, run, args, command: `/orchestre:run ${args}`, outcome: chosen?.outcome ?? null, busy: launch?.busy === true }
@@ -2082,7 +2084,7 @@ export function since(inst, t0, now) {
  * field, the last action of the pane (0.16.0); unfolded: the auto-decisions have their own lines (0.26.0); expanded, helpSeen: the whole
  * detail card, no help note in it any more (0.26.0); version: the version of the plugin, after ORCHESTRE in the header (0.26.0), null
  * when plugin.json cannot be read; life: the signs of life of the tasks in progress and the limit reached (0.27.0), null: no sign, as in 0.26.0;
- * launch: the configuration and the choice the launch card reads (0.28.0), null: the last run gives the mode and the parallelism;
+ * launch: the configuration and the choice the launch card reads (0.28.0), null: the last run gives the mode and the parallelism, else `phase` and 4;
  * keys: false on a surface without shortcuts (0.28.0, see hasKeys): no reminder of the keys 1 to 9, l and x in the texts; true, as in 0.27.0
  * @returns {{ header: Line[], cards: Card[], borders: boolean, selection: string | null }}
  */
