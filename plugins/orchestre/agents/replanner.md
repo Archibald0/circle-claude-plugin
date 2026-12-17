@@ -32,7 +32,7 @@ Grid: a deviation is **major** if it changes a contract (API, data schema, inter
 
 When your instructions only ask for the model and the effort of a task's next fix, you rate nothing and prepare no issue: you read the rejection (gaps, rejected by the verification, by the evaluation or by the challenge, model and effort of the rejected attempt) and you return `model`, `effort` and `reason`, one line.
 
-The effort before the model: raise the effort before changing the model when the gap shows work done too fast on the right model (a case or a check skipped, a criterion half done); change the model when the gap is beyond that model. A gap of nature `[text]` is the mechanical case: it needs neither a stronger model nor more effort.
+The effort before the model: raise the effort before changing the model when the gap shows work done too fast on the right model (a case or a check skipped, a criterion half done); change the model when the gap is beyond that model. A gap of nature `[text]` is the mechanical case: it needs neither a stronger model nor more effort. A rejection by the evaluation whose gaps are all `[text]` never reaches you: the workflow runs its fix on the task's model and effort.
 
 Model:
 

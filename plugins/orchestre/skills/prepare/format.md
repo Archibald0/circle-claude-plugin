@@ -67,7 +67,7 @@ Each task also carries an `effort`, chosen along this grid, which holds for `/or
 
 A task without `effort` stays valid: its worker runs at `high`.
 
-During a run, the worker runs on the task's model, as is, and at the task's effort. After a rejected attempt, for a task on haiku or sonnet, the replanner chooses the model of the next fix, from the rejection, among haiku, sonnet and opus, never below the task's model, which serves as a floor. It returns an effort with the model, from `low` to `xhigh`, never `max`; the workflow raises that effort to the task's effort, which serves as a floor too. The replanner is told to raise the effort before it changes the model: that is its rule, not something the workflow enforces. When the model answer is not valid, the `escalation` ladder applies for the model. When the effort answer is missing or not valid, or when no choice is made, the fix runs at the task's effort, which can be `max`. For a task on opus or fable, no model choice is made: the fix runs on the task's model and at the task's effort. The choice only holds for the run: the plan is not changed, and the next run starts again from the plan's model. A task without `model` (older plan) runs as before orchestre 0.11.0: worker on sonnet, fixes along the ladder, without a call to the replanner, at the task's effort.
+During a run, the worker runs on the task's model, as is, and at the task's effort. After a rejected attempt, for a task on haiku or sonnet, the replanner chooses the model of the next fix, from the rejection, among haiku, sonnet and opus, never below the task's model, which serves as a floor. It returns an effort with the model, from `low` to `xhigh`, never `max`; the workflow raises that effort to the task's effort, which serves as a floor too. The replanner is told to raise the effort before it changes the model: that is its rule, not something the workflow enforces. When the model answer is not valid, the `escalation` ladder applies for the model. When the effort answer is missing or not valid, or when no choice is made, the fix runs at the task's effort, which can be `max`. For a task on opus or fable, no model choice is made: the fix runs on the task's model and at the task's effort. A rejection by the evaluation whose gaps are all `[text]` gets no model choice: its fix runs on the task's model and at the task's effort (sonnet for a task without `model`, not along the `escalation` ladder). The choice only holds for the run: the plan is not changed, and the next run starts again from the plan's model. A task without `model` (older plan) runs as before orchestre 0.11.0: worker on sonnet, fixes along the ladder, without a call to the replanner, at the task's effort.
 
 ## Task template
 
@@ -95,8 +95,10 @@ definition_of_done:
 
 ## Launch prompt
 You carry out T01 on the branch your instructions give (task/T01, or
-a resumed branch). Read DISCOVERY.md first,
-then the files listed in Useful context.
+a resumed branch). Look in DISCOVERY.md for the commands, pitfalls and
+conventions that touch your files, and in HANDOFF.md for the decisions
+that cite this task or its files: search them rather than reading them
+whole. Then read the files listed in Useful context.
 Change nothing outside owned_files. Ask no question:
 if you are blocked, finish with the status blocked and say why.
 Return your report in the requested format: status, changed files,

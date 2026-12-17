@@ -22,7 +22,7 @@
 //     sound only when it sent nothing or is missing; the sound, the notification and the opening of the pane are settings of
 //     the manifest (userConfig, hooks/settings-model.mjs), with $.store as the fallback;
 //   - the launch card (0.28.0): when no run is in progress, the next phase, its mode and its parallelism (buttons that cycle
-//     them, from orchestre.config.json, then the last run), and [ ▶ Run phase N ], the only place the mod runs a command:
+//     them, from the last run, then orchestre.config.json), and [ ▶ Run phase N ], the only place the mod runs a command:
 //     $.command.run of /orchestre:run, on a click of that button and on nothing else (no drawing, hook or timer, D2). Refused,
 //     or on a Claude Code without $.command.run, the command goes into the prompt instead, as before, and the card says so.
 //     While a turn of the main conversation is in progress (turn.start without agentId, until its turn.complete), the
@@ -34,6 +34,9 @@
 //   - the VS Code extension (0.28.0): it draws the pane without keyboard shortcuts, so there the lines of "Your turn" are one
 //     button each, the buttons carry no key and the pane drops its reminders (1:, l:, x:); a toast and the status line are cut to
 //     500 and 200 characters; where the surface is not read or has keys, as in 0.27.0 (view-model.mjs hasKeys, fitted).
+//   - the real-time guard (V28): during a run, the Bash calls of the agents that the deny rules of the settings template
+//     refuse (git push in its forms, gh pr merge) are refused with what to do instead (hooks/guard-model.mjs); a guard in
+//     error lets the call through, the deny rules staying the guard.
 // In the repository, it writes only through scripts/progress.mjs, the sole writer of progress.json: the buttons Done,
 // Ticket, Edit text, the options of an issue (rule), Other… (rule with a text), Decide later (release), Accept the N
 // recommended (rule of a list), I did it (did) and Undo (reopen, relabel, unrule, undid) run it ($.process.run), with the
@@ -48,6 +51,7 @@ import { FRAME_COUNT, DEMO_FRAME_MS, DEMO_PLAN, demoEnd, demoSnapshot, frameAt }
 import { WRITE_MS, newCounter, noteTie, count, batches, usageCommand } from './usage-model.mjs'
 import { newActivity, touch, begin, finish, taskActivity, limitOf, reconcile } from './silence-model.mjs'
 import { settingsOf } from './settings-model.mjs'
+import { refusal } from './guard-model.mjs'
 import type { Limit, OpenSilence } from './silence-model.mjs'
 import { IMPORTANT_TOAST_MS, DETAILS_GAP, DETAILS_LABEL, DETAILS_RESERVE, HIDE_GAP, HIDE_LABEL, HIDE_RESERVE, CLOSE_LABEL, FORMAT, FORMATS, LEGACY_FORMATS, IMAGE_MS, banner, plainText, changes, cut, since, formatOf, isImportant, statusLine, normalize, news, pane, activeRun, runInProgress, runStartedSince, suffix, stateText, yourTurnItems, mergedTexts, launchConfig, receiptId, receiptRun, receiptEnds, receiptLines, hasKeys, fitted } from './view-model.mjs'
 
@@ -607,6 +611,17 @@ export const register: Register = (on, options) => {
     }).catch(($, e, next) => next(e))
     turnStarts = true
   } catch { /* no turn.start: the tie comes from tool.call alone, and the launch card stays as in V17 */ }
+  // The real-time guard (V28, Q5): during a run, a Bash call of an agent (agentId) that pushes or merges a pull request is
+  // refused, with what to do instead (hooks/guard-model.mjs); the main conversation and the calls outside a run pass. It
+  // refuses, it never rewrites. A guard in error lets the call through: the deny rules of the settings stay the guard (DO7).
+  // Registered before the other tool.call hooks of the mod, which run beneath it: its .catch answers for its own failure
+  try {
+    on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+      const said = e.agentId ? refusal((e as { command?: unknown }).command) : null
+      if (said && (await duringRun($))) return { deny: said }
+      return next(e)
+    }).catch(($, e, next) => next(e))
+  } catch { /* no tool.call on this engine: the deny rules of the settings alone */ }
   try {
     on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
       if (e.agentId) noteTie(counter, e.agentId, (e as { command?: unknown }).command)
@@ -680,10 +695,25 @@ async function tokensPlan($: EngineInterface): Promise<Snapshot | null> {
   const inst = await read($, snapshot)
   if (inst) return inst.demo ? null : inst
   if (started) return null
+  return planOnDisk($)
+}
+
+// The plan the mod would follow, read from its progress.json now
+async function planOnDisk($: EngineInterface): Promise<Snapshot | null> {
   const base = await repoRoot($)
   const plan = base ? await findPlan($, base) : null
   const doc = plan ? await readJson($, `${base}/${plan}/progress.json`) : null
   return doc && FORMATS.includes(formatOf(doc) ?? '') ? normalize(doc, null) : null
+}
+
+// A run of the plan is in progress, for the real-time guard (V28): the plan shown when its run is in progress, else the
+// progress.json of the plan read now (a session that draws nothing, a pilot in the background, the demo shown, a plan just
+// started); the demo is never a run
+async function duringRun($: EngineInterface): Promise<boolean> {
+  const shown = await read($, snapshot)
+  if (shown && !shown.demo && runInProgress(shown)) return true
+  const inst = await planOnDisk($)
+  return !!inst && !!runInProgress(inst)
 }
 
 // ─── Sign of life (0.27.0) ──────────────────────────────────────────────────────────────────────────────────────────
@@ -837,7 +867,7 @@ async function redrawReceipts($: EngineInterface, file: string): Promise<void> {
 
 // ─── Launch card (0.28.0) ───────────────────────────────────────────────────────────────────────────────────────────
 // What it reads beside progress.json: `default_mode` and `max_parallelism` of the plan's orchestre.config.json (read again
-// only when its mtime changes; absent or unreadable: none, the last run gives them), the choice kept in $.state, and whether a
+// only when its mtime changes; absent or unreadable: none; the card takes them after the last run), the choice kept in $.state, and whether a
 // turn of the main conversation is in progress. Only while no run is in progress: during a run the card offers nothing, and
 // nothing is read.
 let configSeen: { file: string; mtime: number; config: LaunchInput['config'] } | null = null

@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/orchestre-0.28.0-E8743B" alt="orchestre 0.28.0">
+  <img src="https://img.shields.io/badge/orchestre-0.29.0-E8743B" alt="orchestre 0.29.0">
   <img src="https://img.shields.io/badge/Claude%20Code-%E2%89%A5%202.1.287-1F2340" alt="Claude Code 2.1.287 or later">
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A5%2018-1F2340" alt="Node.js 18 or later">
 </p>
@@ -164,7 +164,7 @@ The actions are buttons, in brackets, without a key:
 | `[ ✓ I did it ]` | Detail card of a prerequisite | Notes a manual action done. Recorded in `progress.json` (`PREREQUISITES.md` is written at the next apply). |
 | `[ Undo ]` | Under "Your turn" | Cancels the last of these actions, and withdraws a ruling or a `did` until `apply` writes it. |
 | `[ Next 3 › ]` | Under "Your turn" | Shows the items beyond the 9th. |
-| `[ ▶ Run phase N ]`, `mode ▾`, `parallel ▾`, `[ Command in the prompt ]` | Launch card, in the run card when no run is in progress and a phase is left | The two `▾` buttons cycle the mode and the parallelism (1 to 8); `[ ▶ Run phase N ]` runs `/orchestre:run plans/<name> --resume --mode <m> --parallelism <n>` as if you had typed it, on a click and nothing else. While Claude is in a turn of the main conversation, the card does not offer `[ ▶ Run phase N ]` and says why, and a click on a card drawn before that turn puts the command in the prompt: nothing runs. A sent command whose turn ends without a new run gives `[ ▶ Run phase N ]` back. `[ Command in the prompt ]` puts the same command in the prompt without sending it. Where Claude Code refuses the command or has no such API, the command goes in the prompt and the card says so. |
+| `[ ▶ Run phase N ]`, `mode ▾`, `parallel ▾`, `[ Command in the prompt ]` | Launch card, in the run card when no run is in progress and a phase is left | The two `▾` buttons cycle the mode and the parallelism (1 to 8). After a run, the card offers the last run's mode and parallelism until its buttons change them, so a change of `orchestre.config.json` takes effect from the card only once the buttons choose it. `[ ▶ Run phase N ]` runs `/orchestre:run plans/<name> --resume --mode <m> --parallelism <n>` as if you had typed it, on a click and nothing else. While Claude is in a turn of the main conversation, the card does not offer `[ ▶ Run phase N ]` and says why, and a click on a card drawn before that turn puts the command in the prompt: nothing runs. A sent command whose turn ends without a new run gives `[ ▶ Run phase N ]` back. `[ Command in the prompt ]` puts the same command in the prompt without sending it. Where Claude Code refuses the command or has no such API, the command goes in the prompt and the card says so. |
 | `[ PR draft in the prompt ]` | Run card, once the plan is finished | Prepares the PR draft. |
 | `[ Close the plan ]` | Run card, once every task is merged | Closes the plan: the banner and the status line go at once, the pane closes at your next prompt, and nothing shows for the plan in the next sessions. What is left open stays in the PR draft. A run that starts on the plan opens it again. |
 | `[ Reopen ]` | Card of the closed plan (`/progress plans/<name>`) | Opens the plan again: it is followed as before. |
@@ -177,7 +177,7 @@ More:
 
 - [`docs/reference.md`](docs/reference.md): installation, each command in detail, the progress display, what a run does, known limits, development.
 - [`docs/configuration.md`](docs/configuration.md): the settings orchestre writes into a repository, sharing with a team, `orchestre.config.json`.
-- [`docs/upgrading.md`](docs/upgrading.md): from each version to the next, 0.11 to 0.28.0.
+- [`docs/upgrading.md`](docs/upgrading.md): from each version to the next, 0.11 to 0.29.0.
 - [Plan format, `format.md`](plugins/orchestre/skills/prepare/format.md): tasks, `PROGRESS.md`, `PREREQUISITES.md`, `HANDOFF.md`, `DISCOVERY.md`, `orchestre.config.json`.
 - [`CHANGELOG.md`](CHANGELOG.md).
 
@@ -189,6 +189,7 @@ The pane is a mod of the plugin (`plugins/orchestre/hooks/`). It writes the `pro
 - **Writes:** `progress.json`, through its writer `scripts/progress.mjs`, which the buttons run (close, ticket, edit or rule an item, decide later, note a manual action, undo, close or reopen the plan); the measures file, through its writer `scripts/usage.mjs` (tokens, silences, the receipt record); its own settings in the store of the mod (`/progress sound`, the help note of the detail card).
 - **Launches:** `scripts/progress.mjs` (the buttons that close, ticket, edit or rule an item) and `scripts/usage.mjs`, through `$.process.run`.
 - **Submits:** a command, `/orchestre:run`, on a click of `[ ▶ Run phase N ]` and on nothing else (`$.command.run`). While Claude is in a turn of the main conversation, the card does not offer `[ ▶ Run phase N ]` and says why, and a click on a card drawn before that turn puts the command in the prompt: nothing runs. A sent command whose turn ends without a new run gives `[ ▶ Run phase N ]` back. It also fills the prompt on some buttons, but sends nothing.
+- **Refuses:** during a run, the Bash calls of any subagent of the session (not only the agents of the workflow) that the guard reads as `git push` or `gh pr merge` (0.29.0). To know a run is in progress, it reads the plan's `progress.json`. A guard in error lets the call through: the `deny` rules of the settings stay the guard.
 - **Notifies:** what waits for you goes through the notification of your terminal or host first; the toast and the sound play only when nothing was sent. Three settings of the mod, in `/config` (Sound, Notification, Open the pane), where the host shows them.
 
 Details: [The progress display](docs/reference.md#the-progress-display).
@@ -198,7 +199,7 @@ Details: [The progress display](docs/reference.md#the-progress-display).
 Update between two runs, never during one: `/plugin marketplace update circle`, then `/reload-plugins`.
 
 - **From 0.19 to 0.20.** Settle the open issues of your plans before updating: a `progress.json` of the `/3` format is converted at the first write of 0.20, and an issue left open in it can then only be settled by a free answer.
-- **Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`. Going back from 0.23 to 0.22 is supported too, from 0.25 to 0.24, from 0.26 to 0.25.1, from 0.27 to 0.26.0, and from 0.28 to 0.27.0 (plans and `progress.json` keep their format).
+- **Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`. Going back from 0.23 to 0.22 is supported too, from 0.25 to 0.24, from 0.26 to 0.25.1, from 0.27 to 0.26.0, from 0.28 to 0.27.0, and from 0.29 to 0.28.0 (plans and `progress.json` keep their format).
 - **From 0.17.** The next `/orchestre:prepare`, `/orchestre:ready` or `/orchestre:run` offers to replace four settings rules and to add the new denials of `git push`, in one agreement.
 - **From 0.12.** The next `/orchestre:prepare`, `/orchestre:ready` or `/orchestre:run` offers to replace the settings rules of 0.12, in one agreement.
 - **From 0.11.** The commands move to English (`/orchestre:lancer` becomes `/orchestre:run`, `/suivi` becomes `/progress`…). `/orchestre:ready` or `/orchestre:run` migrates each plan to the new format, after your agreement.

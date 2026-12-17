@@ -35,8 +35,8 @@ export const meta = {
 //   (measure, value, task, step, unit, note), also written to the log ("measures: …"). Counted, never timed. At each start of a
 //   task: tasks-in-progress, ready-not-launched, not-ready (the other tasks and why: dependency, shared resource, open prerequisite,
 //   wait for a ruling) and, for a task launched in a worktree, worktree (running or canOverlap). At each model choice of a fix:
-//   model-choice-call (model/effort the call returned) and model-choice-ladder (model/effort the ladder gives, with the one chosen
-//   in the note). No decision, prompt or JSON of a step depends on them. With progress, the return also carries "run" (V15),
+//   model-choice-call (model/effort the call returned; null with the note "skipped: text-only rejection" when V23 skips the call)
+//   and model-choice-ladder (model/effort the ladder gives, with the one chosen in the note). No decision, prompt or JSON of a step depends on them. With progress, the return also carries "run" (V15),
 //   the number of the run it opened, read from the line run-start printed that the plan reader copies: /orchestre:run pours
 //   the measures under that number, and pours nothing when the return carries no "run".
 // Harness notes (V18): the worker, the verifier, the evaluator, the challenger and the integrator may add "harness" to their report, a list
@@ -62,12 +62,18 @@ export const meta = {
 //   chooses the model of the next fix from the rejection; the task's model is a floor, and without a valid answer
 //   the escalation ladder applies. The choice holds for the run. Task without a model: sonnet, then the ladder, without a call (0.10 and earlier).
 //   Task on opus or fable (0.24.0): no call either, the fix keeps the task's model.
+//   Text-only rejection (V23): no call either, the fix runs on the task's model (sonnet without one) and effort.
 //   The worker and each fix pass their model, and the change if there is one, in their step command.
 // Fix loop (0.24.0): the report of each attempt adds to the earlier ones (accumulate): the evaluator gets the summary of every
 //   attempt with its number and the changed files of all, and from the second attempt on the gaps of its earlier rejections; each
 //   fix gets the same summaries and files, plus the gaps of every earlier rejection. Each gap of a rejection by the evaluation
 //   starts with its nature ([code], [test], [text], [report], or [other] put by the workflow), counted per nature in the log. The
 //   JSON of the step of a fix keeps its keys of 0.23.0: all of this goes into the prompts and the log only.
+// Text-only rejection (plan v1, V23): a rejection by the evaluation whose gaps are all [text] stays a rejection, made cheaper. Its
+//   fix runs on the task's model and effort, without a model choice. The evaluator returns, on that fail, the proofs of the
+//   criteria it holds; the next evaluation gets them, the gaps, the commit the fix starts from and the rule TEXT_ONLY_RULE, and reads
+//   the diff of the fix itself to apply it. The proof contract does not change: a pass is asked for one proof per criterion and
+//   checked as any pass (proofsRefused).
 // language (0.12.0): language of the free text the agents write (summaries, descriptions, findings, gaps, issues, HANDOFF.md and
 //   DISCOVERY.md content), "en" by default; keys, statuses, types and section titles stay in English.
 const A = args || {}
@@ -287,6 +293,15 @@ const GAP_NATURES = ['code', 'test', 'text', 'report']
 const natureOf = g => { const m = String(g).match(/^\[([a-z]+)\]/); return m && [...GAP_NATURES, 'other'].includes(m[1]) ? m[1] : null }
 const withNature = g => (natureOf(g) ? String(g) : `[other] ${g}`)
 const countByNature = gaps => [...GAP_NATURES, 'other'].map(k => `${k} ${gaps.filter(g => (natureOf(g) || 'other') === k).length}`).join(', ')
+// Text-only rejection (plan v1, V23): a rejection by the evaluation whose gaps all start with [text]. Its fix runs on the task's
+// model and effort, without a model choice (chooseModel); the proofs the evaluator held on that fail go to the next evaluation,
+// with the commit the fix starts from, and the evaluator itself reads the diff of the fix (pHeld). A rejection always has gaps; only
+// those of the evaluation have a nature, a failure the verifier cites could start with "[text]" too
+const textOnly = x => x.by === 'evaluation' && x.gaps.every(g => natureOf(g) === 'text')
+// The rule the evaluator applies at the evaluation that follows such a fix, word for word in agents/evaluator.md
+const TEXT_ONLY_RULE = 'when the diff of the fix touches only comments, docs or texts, re-check the gaps and confirm the proofs; otherwise judge everything again'
+// A commit cited in a git command of a prompt: hexadecimal only, as git prints it
+const COMMIT = /^[0-9a-f]{4,64}$/i
 // Command cited by an agent, compared with the task's: without the "cd <working folder> &&" the verifier adds
 // (another leading cd is part of the command), without the echo of the exit code, spaces collapsed
 const withoutPrefix = (x, dir) => { const m = x.match(/^cd\s+("[^"]*"|'[^']*'|\S+)\s*&&\s*/); return m && dir && m[1].replace(/^["']|["']$/g, '') === dir ? x.slice(m[0].length) : x }
@@ -297,11 +312,12 @@ const scopeOf = (x, t, r) => (x && typeof x === 'object' && x.task === t.id && x
 // Proof contract (0.19.0): the reason a pass is refused, null when its proofs hold. A command proof needs a result of code 0
 // of the verifier for that command
 const filled = x => typeof x === 'string' && !!x.trim()
+const wellFormed = p => !!p && typeof p === 'object' && filled(p.criterion) && PROOF_BY.includes(p.by) && filled(p.ref)
 function proofsRefused(e, v, dir) {
   if (e.verdict !== 'pass') return null
   const proofs = arr(e.proofs)
   if (!proofs.length) return 'pass without proofs'
-  const incomplete = proofs.filter(p => !p || typeof p !== 'object' || !filled(p.criterion) || !PROOF_BY.includes(p.by) || !filled(p.ref))
+  const incomplete = proofs.filter(p => !wellFormed(p))
   if (incomplete.length) return `proofs without a criterion, a "by" among ${PROOF_BY.join(', ')} or a ref: ${short(JSON.stringify(incomplete), 200)}`
   const passed = arr(v && v.results).filter(x => x && x.code === 0)
   const unproven = proofs.filter(p => p.by === 'command' && !passed.some(x => sameCommand(x.command, p.ref, dir)))
@@ -340,7 +356,7 @@ const pBranch = t => `Branch: if no branch \`task/${t.id}\` exists, create it wi
 const pSetup = (t, when, onFailure) => { const c = setupOf(t); return c.length ? `
 Environment setup, ${when}: run one by one, as they are, these project commands: ${c.map(x => '`' + x + '`').join(', ')}. ${onFailure}` : '' }
 // The isolated worker has no step command: the clerk ran it before (pStart)
-const pWorker = (t, isolated, model, wo = []) => `${isolated ? '' : pStep(t.id, 'worker', { isolated: false, model, ...withoutOf(wo) })}Task ${t.id} of the plan ${PLAN}. First read ${PLAN}/DISCOVERY.md and the decisions of ${PLAN}/HANDOFF.md, then ${t.file}, and follow its "Launch prompt".
+const pWorker = (t, isolated, model, wo = []) => `${isolated ? '' : pStep(t.id, 'worker', { isolated: false, model, ...withoutOf(wo) })}Task ${t.id} of the plan ${PLAN}. First read ${t.file}. Then look in ${PLAN}/DISCOVERY.md for the commands, pitfalls and conventions that touch the task's files, and in ${PLAN}/HANDOFF.md for the decisions that cite the task or its files: search them (grep the task id and the paths of its owned_files) rather than reading them whole. A launch prompt that says to read DISCOVERY.md first means this reading, and the decisions given below are not to be read again. Then follow the task's "Launch prompt".
 ${isolated ? "You are in an isolated worktree: Claude Code's isolation guard only accepts simple commands there (see your rules)." : `You are in the main checkout, on ${INTEG}.`} ${pBranch(t)}${pSetup(t, 'once on your branch, before any other work', 'If one fails, go on, and describe the failure (command and excerpt of its output) in a deviation. If they change tracked files you do not own, do not commit them and describe it in a deviation.')}
 Decisions taken: ${JSON.stringify(runDecisions())}.
 A file your permissions forbid you to read or change (organization or project settings): never get around the ban, by any command or script; describe the expected change in a deviation of type "review", the human will make it before the PR. The type "review" is for that only, and for a verification command that stays refused: a file outside your owned files, a test not run, a doubt, a remark or a choice you made is a deviation of another type.
@@ -356,15 +372,19 @@ The failures listed as pre-existing in ${PLAN}/DISCOVERY.md do not count. A comm
 // Facts of the scope check passed to the evaluator (0.19.0); without them (copy unfaithful twice), it checks the scope itself
 const pScopeFacts = scope => scope ? `Scope check of this branch by plan-lint --scope, a script whose copy the workflow checked: the files outside owned_files are already checked, do not read the scope yourself. Test files deleted or renamed (tests_removed): ${JSON.stringify(arr(scope.tests_removed))}. Skipped-test markers added (skips_added): ${JSON.stringify(arr(scope.skips_added))}. A test deleted or skipped is a gap, unless the definition of done asks for it. tests_removed lists the paths containing \`test\` or \`spec\` (case-insensitive), which can include files that are not tests (such as \`docs/latest.md\`): such a file is not a gap by itself.`
   : 'The scope check of this branch (plan-lint --scope) could not be read: check yourself, in the diff, that it touches no file outside owned_files, and that it deletes or skips no test, unless the definition of done asks for it.'
-const pProofs = `On a pass, return "proofs": one entry per criterion of the definition of done, with "criterion" (its text), "by" and "ref": \`diff\` and the file:line of the diff, \`test\` and the test file and case, \`command\` and the command exactly as in the results of the verifier above (only a result of code 0 proves), or \`report\` and the passage of the report of an attempt (only for a criterion that asks for report content). A pass without proofs, or with a \`command\` proof that matches no result of code 0, is refused.`
-const pEval = (t, r, v, scope, refused = null, challenged = [], earlier = []) => `${refused ? `Your first evaluation of this attempt of the task ${t.id} returned pass, refused by the workflow: ${refused}. Evaluate again, from the start.
+const pProofs = `On a pass, return "proofs": one entry per criterion of the definition of done, with "criterion" (its text), "by" and "ref": \`diff\` and the file:line of the diff, \`test\` and the test file and case, \`command\` and the command exactly as in the results of the verifier above (only a result of code 0 proves), or \`report\` and the passage of the report of an attempt (only for a criterion that asks for report content). A pass without proofs, or with a \`command\` proof that matches no result of code 0, is refused. On a fail whose gaps are all \`[text]\`, also return "proofs" for the criteria you hold, in the same form: the next evaluation is given them, with the rule it then applies, when the report of this attempt names its last commit.`
+// After a text-only rejection (V23): the proofs held on that fail, the commit the fix starts from, and the rule. The gaps are
+// those of the earlier rejections, given just before. The workflow has no file access: the evaluator reads the diff of the fix
+const pHeld = (r, held) => `Your rejection of attempt ${held.attempt} was text-only (all its gaps are \`[text]\`, given above), and you held the other criteria with these proofs: ${JSON.stringify(held.proofs)}. The diff of the fix is \`git diff ${held.commit}..${r.branch}\`, from the last commit of attempt ${held.attempt} as its report gives it: read it yourself; if \`git merge-base --is-ancestor ${held.commit} ${r.branch}\` exits with a code other than 0, judge everything again. Rule of a text-only rejection: ${TEXT_ONLY_RULE}. To confirm a proof, check that it still holds on the branch and give its current file:line. Either way, a pass returns one proof per criterion.
+`
+const pEval = (t, r, v, scope, refused = null, challenged = [], earlier = [], held = null) => `${refused ? `Your first evaluation of this attempt of the task ${t.id} returned pass, refused by the workflow: ${refused}. Evaluate again, from the start.
 ` : pStep(t.id, 'evaluation')}Evaluate the task ${t.id}. Read the definition of done in ${t.file}, then the diff \`git diff ${INTEG}...${r.branch}\`.
 Results of the verifier, taken on this branch just before you; they are proof of execution: ${JSON.stringify((v && v.results) || [])}.${v && (v.flaky || []).length ? ` Tests passed only on the second run, counted as passed: ${JSON.stringify(v.flaky)}.` : ''}
 ${pScopeFacts(scope)}
 ${(v && (v.forbidden || []).length) ? `Commands refused to the agents by their permissions, that the human will run before the PR: ${JSON.stringify(v.forbidden)}. A criterion that only they demonstrate is neither a gap nor an unverifiable criterion.
 ` : ''}Report of the worker and of its fixes, the summary of each attempt with its number (attempt 1 is the worker's); it is a deliverable, not a proof: its claims of execution demonstrate nothing. ${JSON.stringify({ summaries: summariesOf(r), changed_files: arr(r.changed_files), findings: r.findings || [], deviations: r.deviations || [] })}
 ${earlier.length ? `Gaps of your earlier rejections of this task, per attempt (see your rules): ${JSON.stringify(earlier.map(x => ({ attempt: x.attempt, gaps: arr(x.gaps).map(oneLine) })))}.
-` : ''}For each criterion, look for a proof: file:line of the diff, a test that covers it, or a result of the verifier above. A criterion that asks for report content is met if that content is in the report of one attempt, unless a later attempt contradicts it. PROGRESS.md, HANDOFF.md and DISCOVERY.md are written by the scribe only at the end of the task: their state proves nothing, either way. A criterion that no verification command nor the diff can demonstrate in the context of this task, whatever the worker does (for example a behavior in a worktree for a task of the main checkout), is not a gap: cite it in "unverifiable" with the reason. This is rare: a criterion that is merely not proven stays a gap. A file of the diff your permissions forbid you to read (organization or project settings): never get around the ban; it is neither a gap nor an unverifiable criterion: cite it in "unreadable", the human will review it before the PR. A criterion that can only be demonstrated by reading such a file follows the same rule. Also check that the comments, headers, DECISIONS entries and procedures added or changed by the diff tell the truth: they describe what the code really does, and each command of a procedure meant for a human exists in the repository and does what the text says. A false text is a gap.${challenged.length ? ` An earlier attempt was rejected by the challenger, for changes of the code that no verification command detected: ${JSON.stringify(shorts(challenged))}. The worker may answer one that it judges equivalent (the change alters no behavior that any test could observe) by a deviation of its report, instead of a test: weigh its reason against the diff, and accept it only if it holds. A change that a test could observe, with neither a test for it nor a reason that holds, is a gap.` : ''} Verdict fail if a single demonstrable criterion is not demonstrated; then list the precise gaps. ${pProofs} Change nothing.${pLanguage}`
+` : ''}${held ? pHeld(r, held) : ''}For each criterion, look for a proof: file:line of the diff, a test that covers it, or a result of the verifier above. A criterion that asks for report content is met if that content is in the report of one attempt, unless a later attempt contradicts it. PROGRESS.md, HANDOFF.md and DISCOVERY.md are written by the scribe only at the end of the task: their state proves nothing, either way. A criterion that no verification command nor the diff can demonstrate in the context of this task, whatever the worker does (for example a behavior in a worktree for a task of the main checkout), is not a gap: cite it in "unverifiable" with the reason. This is rare: a criterion that is merely not proven stays a gap. A file of the diff your permissions forbid you to read (organization or project settings): never get around the ban; it is neither a gap nor an unverifiable criterion: cite it in "unreadable", the human will review it before the PR. A criterion that can only be demonstrated by reading such a file follows the same rule. Also check that the comments, headers, DECISIONS entries and procedures added or changed by the diff tell the truth: they describe what the code really does, and each command of a procedure meant for a human exists in the repository and does what the text says. A false text is a gap.${challenged.length ? ` An earlier attempt was rejected by the challenger, for changes of the code that no verification command detected: ${JSON.stringify(shorts(challenged))}. The worker may answer one that it judges equivalent (the change alters no behavior that any test could observe) by a deviation of its report, instead of a test: weigh its reason against the diff, and accept it only if it holds. A change that a test could observe, with neither a test for it nor a reason that holds, is a gap.` : ''} Verdict fail if a single demonstrable criterion is not demonstrated; then list the precise gaps. ${pProofs} Change nothing.${pLanguage}`
 // The second reading of the scope, by the plan-reader, when the verifier's copy does not match its digest (0.19.0)
 const pScope = (t, r) => `Your instructions read the scope of a task branch, not the plan. Run \`${scopeCmd(t, r)}\`, from the folder you start in (the main checkout), and return its JSON exactly as printed: every field and every value, \`digest\` included, character for character. Leave nothing out, add nothing, rephrase nothing: the workflow checks the copy against the digest.`
 // Challenge of a task (0.22.0), by the challenger isolated in a worktree of its own: every command it is given is a simple one
@@ -374,7 +394,7 @@ const pChallenge = (t, r, cmds, tried = []) => `Challenge of the task ${t.id} of
 2. Read ${t.file}, then \`git diff --name-only ${INTEG}...HEAD\` and \`git diff ${INTEG}...HEAD -- <file>\` for each file you may change: a file of code of that diff, never a test (a path that contains test or spec, a fixture, a snapshot), never a file outside the diff nor of ${PLAN}.
 3. Without any mutation, run once each command below, one by one, as it is. If one fails, stop there: ok=false, the command and an excerpt of its output in "detail"; a challenge proves nothing where the verification already fails.
 ${bullets(cmds.map(c => '`' + c + '`'))}
-4. Then ${MUTATIONS_MAX} mutations at most, one at a time, each on a line the diff adds or changes, where a wrong change would do the most harm: invert a condition, remove a guard, a check or a call, shift a bound or a constant. For each: change that line with your Edit tool; run the commands of point 3, one by one, as they are; then \`git checkout HEAD -- <file>\`, then \`git status --porcelain\`, which must print nothing before the next mutation. A mutation is detected when one of the commands exits with a code other than 0.${tried.length ? `
+4. Then ${MUTATIONS_MAX} mutations at most, one at a time, each on a line the diff adds or changes, where a wrong change would do the most harm: invert a condition, remove a guard, a check or a call, shift a bound or a constant. For each: change that line with your Edit tool; run the commands of point 3 in order, one by one, as they are, and stop at the first one that exits with a code other than 0: the mutation is detected, "by" is that command, and the commands after it are not run (point 3 alone stays whole); then \`git checkout HEAD -- <file>\`, then \`git status --porcelain\`, which must print nothing before the next mutation. A mutation is not detected only when every command exits with 0.${tried.length ? `
 Mutations already tried by the earlier passes of this task (file:line, change, result): do not try them again, pick other lines of the diff.
 ${bullets(tried.map(m => `${m.file}${Number.isInteger(m.line) ? `:${m.line}` : ''}, ${m.change}, ${m.result}`))}` : ''}
 5. Return ok=true, "path" (what \`pwd\` prints) and "mutations": for each mutation tried, "file", "line", "change" (the line before → after), "detected" and "by" (the first command that detected it, nothing if none). A mutation that no test could observe, because it changes no behavior (dead code, a guard another one already makes redundant, a value no path reads), is an equivalent mutant: return it with "equivalent" true and its "reason", the one thing that makes it equivalent. Never use it to dismiss a survivor: a mutation that a test could observe, and that none detected, is not equivalent, and "equivalent" without a "reason" counts as not detected. Never commit, never change a test, and leave the worktree as you found it, without a mutation.${pLanguage}`
@@ -403,7 +423,7 @@ Then remove the worktree, never by force: \`git worktree unlock "${r.path}"\` (i
 const pChoice = (t, rejection, before, previous) => `Choice of the model and the effort of fix ${rejection.attempt} of the task ${t.id} (${t.file}). Model planned by the plan: ${t.model}${t.model_reason ? ` ("${oneLine(t.model_reason)}")` : ''}; it is a floor: the fix will never run on a weaker model. Effort planned by the plan: ${t.effort ? t.effort : `none, so ${taskEffort(t)}`}; it is a floor too: the fix will never run at a lower effort. Attempt ${rejection.attempt}, on ${before.model} at effort ${before.effort}, was rejected by ${rejection.by === 'challenge' ? 'the challenge (changes of its code that no verification command detected)' : byText(rejection.by)}. Gaps: ${JSON.stringify(rejection.gaps)}.${previous.length ? ` Attempts rejected before it: ${JSON.stringify(previous)}.` : ''}
 Return model (haiku, sonnet or opus), effort (low, medium, high or xhigh, never max) and reason, on one line, by your rules on the model and effort of a fix: the effort before the model; haiku for a mechanical gap (text, format, renaming, configuration), sonnet for an implementation gap, opus for a gap of architecture, ambiguous, that touches several modules, or that comes back after a fix on the same model. You may read the task file. Rate no deviation, prepare no issue and change nothing.${pLanguage}`
 const pReplan = (t, r, status, gaps, unverifiable, sensitive = [], candidates = []) => `Replanning after ${t.id} (status: ${status}, phase ${PHASE}${LAST ? ', last phase of the plan' : ''}, mode ${MODE}). Task: ${t.file}; its code is on the branch ${r.branch}${status === 'merged' ? `, merged into ${INTEG} (main checkout)` : `, in ${r.path}`}. Deviations reported: ${JSON.stringify(r.deviations || [])}. Gaps: ${JSON.stringify(gaps)}. Criteria unverifiable in the context of the task: ${JSON.stringify(unverifiable || [])}.${sensitive.length ? ` Sensitive deviations (data, database, prod, secret), major automatically: return an issue for each, except for a deviation that only concerns a file forbidden to the agents (see below): ${JSON.stringify(sensitive)}.` : ''}
-Read ${PLAN}/PROGRESS.md, the decisions of ${PLAN}/HANDOFF.md, ${PLAN}/PREREQUISITES.md if it exists, and the remaining tasks of ${PLAN}/tasks/. Rate each deviation minor or major according to your grid and return one entry per deviation, except for those you return in "reviews".
+Find, rather than reading whole files: in ${PLAN}/PROGRESS.md, the tasks not launched (status todo, added, blocked or needs-human) and, among them, in ${PLAN}/tasks/, those that own the files at stake (search the paths the deviations and the gaps cite in their owned_files) or depend on ${t.id}; in ${PLAN}/HANDOFF.md, the decisions that touch the deviation (search ${t.id} and the files and names it cites); in ${PLAN}/PREREQUISITES.md, if it exists, the prerequisites an option may need. Read a file or a task whole only when what you found asks for it. Rate each deviation minor or major according to your grid and return one entry per deviation, except for those you return in "reviews".
 For each major deviation and each unverifiable criterion, return an issue in "issues": title, context, 2 or 3 options of which a single one is recommended. Each option carries its actions: HANDOFF entries, tasks to add (phase ${PHASE} or later, never a past phase; an added task cites in "prerequisites" the prerequisites of PREREQUISITES.md it needs), amendments of tasks not yet started, other than ${t.id} (criteria, owned files, verification commands or dependencies to add, never anything to remove). Before adding a task, prefer amending a task not yet started that owns the files concerned, then one added task for all the findings of this answer on the same files; a separate task only for a reason of the splitting rule (parallel, contract, risk, size). For a task already merged, propose a task to add rather than an amendment. An option only cites tasks and files that already exist or that it creates itself. No option has an agent read, restore or copy real production or personal data: that action belongs to the human. Recommend the safest option for security and data: one more test or guard rather than an accepted risk.${MODE === 'auto' ? ' Autonomous mode: the recommended option will be applied as is, without a human review before the PR.' : ''}${LAST ? ' Last phase: only propose a task for an issue that protects the deployment, security or data; for the others, an entry of type "ticket" (to open after the PR), without a task.' : ''}
 A file the agents may not read or write (organization or project settings), and that the human only has to review or change before the PR, is never an issue nor an entry: return it in "reviews", with in "review" the file and what the human must review or change in it, and in "deviation" the description, copied as is, of the reported deviation it replaces, if that deviation only concerns this file and is not of type needs-human. A deviation that also concerns something else stays a deviation. If a human action is needed before going on (a secret missing to run the tests, for example), it is a human need, not a review.${candidates.length ? `
 Reviews asked by the worker, to sort: ${JSON.stringify(candidates)}. A review interrupts the human before the PR: keep one, in "reviews" ("deviation": its text copied as is; "review": what the human must do, in one or two sentences), only if the human must do it themselves before the PR and no agent can: a file or a command forbidden to the agents, or a manual action outside the repository (a service, a variable, an access) without which the merged work does not run. Every other one is an ordinary deviation: rate it and return its entry, with an issue if it is major; a minor one stays in HANDOFF.md and asks nothing of the human. Two that say the same thing, or one that HANDOFF.md already carries as a review: once.` : ''} Mark "human" an issue no agent can settle (access, secret, production, real data, product choice), an issue about an open prerequisite of PREREQUISITES.md (decision deferred by the user, manual action), a deviation of type needs-human, or an environment or tooling problem whose cause is not demonstrated by a command output cited above. Change nothing.${pLanguage}`
@@ -911,11 +931,15 @@ async function closeTask(t, status, attempts, r, gaps = [], trace = {}) {
 // answer, the ladder. Task on opus or fable (0.24.0): no call, the choice, bounded by opus and raised to the floor, can only
 // return the task's model. Returns { model, effort, reason, change? }: change { from, to, reason } when the model differs from the
 // attempt's. Effort (0.25.0): the one the replanner returns with the model, raised to the task's effort (floor); without a valid
-// one (absent, unknown, max), or without a call, the task's effort. The task's effort counts as high when the task has none
+// one (absent, unknown, max), or without a call, the task's effort. The task's effort counts as high when the task has none.
+// Text-only rejection (V23, see textOnly): no call either, the fix runs on the task's model (sonnet without one) and effort; for a
+// task whose model would have had a call, the measure of the call says it was skipped
 async function chooseModel(t, rejection, models, efforts, previous) {
   const before = models[models.length - 1], floor = taskEffort(t), ladder = atLeast(ESC[Math.min(rejection.attempt - 1, ESC.length - 1)], t.model)
   let model = ladder, effort = floor, reason = `no model in the plan: escalation ladder, fix ${rejection.attempt}`, answered
+  const skipped = textOnly(rejection) && !!t.model && t.model !== 'opus' && t.model !== 'fable'
   if (t.model === 'opus' || t.model === 'fable') { model = t.model; reason = `task on ${t.model}: the fix keeps the task's model, without a model choice` }
+  else if (textOnly(rejection)) { model = t.model || 'sonnet'; reason = "text-only rejection: the fix keeps the task's model and effort, without a model choice" }
   else if (t.model) {
     const c = answered = await ask(pChoice(t, rejection, { model: before, effort: efforts[efforts.length - 1] }, previous.map((x, i) => ({ attempt: x.attempt, model: models[i], effort: efforts[i], by: x.by, gaps: shorts(x.gaps) }))), { label: `${t.id} · model choice ${rejection.attempt}`, agentType: AG('replanner'), model: 'opus', effort: 'low', schema: CHOICE_S })
     if (c && CHOICE_MODELS.includes(c.model)) {
@@ -930,12 +954,14 @@ async function chooseModel(t, rejection, models, efforts, previous) {
       if (effort !== c.effort) log(`${t.id}: effort ${c.effort} of the model choice raised to the task's effort (${floor})`)
     } else if (c) log(`${t.id}: ${c.effort == null ? 'model choice without an effort' : `invalid effort in the model choice (${short(String(c.effort), 30)})`}: the fix keeps the task's effort (${floor})`)
   }
-  // Measures (0.27.0): what the call returned (null: a call without an answer; no entry: no call) and what the ladder would have given
+  // Measures (0.27.0): what the call returned (null: a call without an answer; no entry: no call) and what the ladder would have given.
+  // A call skipped by a text-only rejection (V23): null with the note "skipped: text-only rejection", never a choice
   const step = `fix ${rejection.attempt}`, byLadder = withEffort(ladder, floor)
   const called = answered === undefined ? null : answered ? withEffort(answered.model, answered.effort ?? 'none') : null
-  if (answered !== undefined) measure('model-choice-call', { task: t.id, step, value: called, note: answered ? null : 'call without an answer' })
+  if (skipped) measure('model-choice-call', { task: t.id, step, value: null, note: 'skipped: text-only rejection' })
+  else if (answered !== undefined) measure('model-choice-call', { task: t.id, step, value: called, note: answered ? null : 'call without an answer' })
   measure('model-choice-ladder', { task: t.id, step, value: byLadder, note: `chosen ${withEffort(model, effort)}` })
-  log(`measures: ${t.id} model choice, fix ${rejection.attempt}: call ${answered === undefined ? 'none' : called ?? 'without an answer'}, ladder ${byLadder}, chosen ${withEffort(model, effort)}`)
+  log(`measures: ${t.id} model choice, fix ${rejection.attempt}: call ${skipped ? 'skipped (text-only rejection)' : answered === undefined ? 'none' : called ?? 'without an answer'}, ladder ${byLadder}, chosen ${withEffort(model, effort)}`)
   return { model, effort, reason, ...(model !== before ? { change: { from: before, to: model, reason } } : {}) }
 }
 
@@ -1102,10 +1128,12 @@ async function runTask(t, isolated) {
     const models = [workerModel], efforts = [workerEffort]
     let attempts = 1
     const trace = { flaky: [], rejections: [], unverifiable: [], unreadable: [], forbidden: [], issues: [], tried: [] }
+    // After a text-only rejection (V23): { attempt, proofs, commit } for the evaluation of the next attempt only, null otherwise
+    let held = null
     for (;;) {
       if (!r) return await closeTask(t, 'failed', attempts, null, ['worker without an answer (usage limit or API error)'], trace)
       if (r.status === 'blocked') return await closeTask(t, 'blocked', attempts, r, [r.blocker || 'blocked by the worker'], trace)
-      let gaps = [], by = 'verification'
+      let gaps = [], by = 'verification', proofsHeld = []
       const v = noted(t, 'verification', await ask(pVerif(t, r), { label: `${t.id} · verification`, agentType: AG('verifier'), model: 'sonnet', effort: EFFORT.verifier, schema: VERIF_S }))
       noteProgress(t.id, 'verification', v)
       if (v && (v.flaky || []).length) trace.flaky.push(...v.flaky)
@@ -1139,7 +1167,8 @@ async function runTask(t, isolated) {
         const challenged = trace.rejections.filter(x => x.by === 'challenge').flatMap(x => x.gaps)
         // The gaps of the earlier rejections by the evaluation (0.24.0): the evaluator checks them first
         const earlier = trace.rejections.filter(x => x.by === 'evaluation')
-        let e = noted(t, 'evaluation', await ask(pEval(t, r, facts, scope, null, challenged, earlier), { label: `${t.id} · evaluation`, agentType: AG('evaluator'), model: 'opus', effort: EFFORT.evaluator, schema: EVAL_S }))
+        if (held) log(`${t.id}: evaluation of attempt ${attempts} given the proofs held at attempt ${held.attempt} (text-only rejection) and the diff of the fix from ${held.commit}`)
+        let e = noted(t, 'evaluation', await ask(pEval(t, r, facts, scope, null, challenged, earlier, held), { label: `${t.id} · evaluation`, agentType: AG('evaluator'), model: 'opus', effort: EFFORT.evaluator, schema: EVAL_S }))
         noteProgress(t.id, 'evaluation', e)
         // Proof contract (0.19.0): a pass without valid proofs is sent back once, with the reason; invalid again, it counts as an
         // evaluation without an answer
@@ -1147,14 +1176,14 @@ async function runTask(t, isolated) {
         let invalid = null
         if (refusal) {
           log(`${t.id}: pass refused, ${refusal}; evaluation sent back`)
-          const again = noted(t, 'evaluation', await ask(pEval(t, r, facts, scope, refusal, challenged, earlier), { label: `${t.id} · evaluation · proofs`, agentType: AG('evaluator'), model: 'opus', effort: EFFORT.evaluator, schema: EVAL_S }))
+          const again = noted(t, 'evaluation', await ask(pEval(t, r, facts, scope, refusal, challenged, earlier, held), { label: `${t.id} · evaluation · proofs`, agentType: AG('evaluator'), model: 'opus', effort: EFFORT.evaluator, schema: EVAL_S }))
           invalid = again && proofsRefused(again, v, r.path)
           e = invalid ? null : again
         }
         // A file unreadable once stays so: accumulated from one evaluation to the next
         if (e) { trace.unverifiable = e.unverifiable || []; trace.unreadable = [...new Set([...trace.unreadable, ...(e.unreadable || [])])] }
         if (!e) gaps = [invalid ? `evaluator without an answer: pass refused twice, ${invalid}` : 'evaluator without an answer'].map(withNature)
-        else if (e.verdict === 'fail') gaps = (e.gaps && e.gaps.length ? e.gaps : ['verdict fail without detail']).map(withNature)
+        else if (e.verdict === 'fail') { gaps = (e.gaps && e.gaps.length ? e.gaps : ['verdict fail without detail']).map(withNature); proofsHeld = arr(e.proofs).filter(wellFormed) }
         // Challenge (0.22.0): only a task marked challenge: true, only after a pass; a mutation not detected rejects the attempt
         else if (t.challenge === true) { const survivors = await challenge(t, r, trace); if (survivors.length) { by = 'challenge'; gaps = survivors } }
       }
@@ -1166,6 +1195,12 @@ async function runTask(t, isolated) {
       const attemptRejection = { attempt: attempts, by, gaps }
       const rejectedBefore = trace.rejections.slice()
       trace.rejections.push(attemptRejection)
+      // Text-only rejection (V23): the next evaluation gets the proofs held on this fail and the diff of the fix, from the last
+      // commit this attempt's report gives (a commit a fix leaves out keeps the earlier one: a longer diff, never a shorter one).
+      // Without proofs or such a commit, it judges everything, as in 0.28.0; any other rejection drops what was held
+      const from = String(r.commit || '').trim()
+      held = textOnly(attemptRejection) && proofsHeld.length && COMMIT.test(from) ? { attempt: attempts, proofs: proofsHeld, commit: from } : null
+      if (textOnly(attemptRejection) && !held) log(`${t.id}: text-only rejection of attempt ${attempts}, ${proofsHeld.length ? 'no commit in its report to start the diff of the fix from' : 'no proofs held'}: the next evaluation judges everything again`)
       const choice = await chooseModel(t, attemptRejection, models, efforts, rejectedBefore)
       // Every choice to the log, model change or not: a choice raised to the floor, equal to the previous attempt, has no other trace.
       // The effort of the fix only goes there (0.25.0): the JSON of its step keeps the keys of 0.24.0
