@@ -19,6 +19,11 @@
 // one is refused), behind a program that runs its arguments and that the guard does not unwrap (`find -exec`, `watch`…),
 // through a git alias from a config file, from `GIT_CONFIG_*` variables or through another alias, or through a `gh`
 // alias, nor during a run of a plan other than the one the mod follows.
+//
+// Neither the guard nor the `deny` rules of the settings refuse a merge through the GitHub API (`gh api … pulls/<n>/merge`,
+// a GraphQL `mergePullRequest`), `gh repo sync <repo>`, `git send-pack`, `git subtree push`, `git http-push`, or an HTTP
+// client such as `curl`: for these writes to the remote, only Claude Code's permission mode stands, and what its auto mode
+// does with them has not been checked.
 
 /** The `deny` rules of the settings template that are commands: the guard refuses each of them (tests/mod-progress.test.mjs). */
 export const DENY_RULES = ['Bash(git push *)', 'Bash(git -C * push *)', 'Bash(git -c * push *)', 'Bash(git --git-dir* push *)', 'Bash(git --work-tree* push *)', 'Bash(gh pr merge *)']

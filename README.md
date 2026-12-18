@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/orchestre-0.29.0-E8743B" alt="orchestre 0.29.0">
+  <img src="https://img.shields.io/badge/orchestre-1.0.0-E8743B" alt="orchestre 1.0.0">
   <img src="https://img.shields.io/badge/Claude%20Code-%E2%89%A5%202.1.287-1F2340" alt="Claude Code 2.1.287 or later">
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A5%2018-1F2340" alt="Node.js 18 or later">
 </p>
@@ -29,9 +29,9 @@ A long dev plan does not fit in one Claude Code session: the context fills up, a
 **Follow a long run without watching it.** A banner above the prompt shows the phase, the progress and the task in progress. `/progress` opens a pane: what waits for you comes first, each item with its buttons (review it with Claude, mark it done, move it to tickets, fix its text), then the run, the tasks as timelines and the log. A notification comes only when a task needs you or a run stops, and when you come back after a break, one says what changed. To see it without a run: `/progress demo`.
 
 <p align="center">
-  <img src="brand/screenshots/progress-panel.png" width="793" alt="The /progress pane during a run: the plan header and what changed while you were away, then the card of what waits for you, empty for now, with the reviews for later and their phase, the run in progress with its phases, and the tasks by phase">
+  <img src="brand/screenshots/progress-panel.png" width="732" alt="The /progress pane between two phases: the card of what waits for you, with one prerequisite to settle now and the auto-decisions folded into one line with their buttons, the finished run with its phases, steps, cost and the button that launches the next phase, the tasks by phase, and the log">
   <br>
-  <em>The <code>/progress</code> pane during a run: what changed while you were away, then what waits for you (nothing now, the reviews come later), the run and the tasks.</em>
+  <em>The <code>/progress</code> pane between two phases: what waits for you (one item now, the auto-decisions folded into one line), the finished run with the launch of the next phase, the tasks and the log.</em>
 </p>
 
 ## Use
@@ -73,7 +73,7 @@ After two fixes by default, a task still rejected stops as blocked, with the exa
   <tr>
     <td width="33%" valign="top">
       <strong>Isolated work</strong><br>
-      Each task has its own branch, <code>task/&lt;id&gt;</code>, and its own worktree when tasks run side by side. It is merged with <code>--no-ff</code> into <code>plan/&lt;name&gt;</code>. No agent is allowed to push, merge into <code>main</code> or deploy: the settings deny <code>git push</code> in its usual forms, and the workers have no MCP tools.
+      Each task has its own branch, <code>task/&lt;id&gt;</code>, and its own worktree when tasks run side by side. It is merged with <code>--no-ff</code> into <code>plan/&lt;name&gt;</code>. No agent is meant to push, merge into <code>main</code> or deploy. The settings deny <code>git push</code> in its usual forms and <code>gh pr merge</code>, and during a run the <code>/progress</code> mod refuses them to the subagents. Other writes to the remote, a merge through <code>gh api</code> for example, are left to Claude Code's permission mode (see Known limits in <code>docs/reference.md</code>). The workers have no MCP tools.
     </td>
     <td width="33%" valign="top">
       <strong>Evaluation on evidence</strong><br>
@@ -115,6 +115,8 @@ This repository is the plugin marketplace `circle`; orchestre is its only plugin
 
 - Claude Code 2.1.287 or later, with dynamic workflows: paid plans; on Pro, the *Dynamic workflows* line of `/config`. The commands need 2.1.271; the progress display needs 2.1.287.
 - `git` and Node.js 18 or later.
+- The requirement stays Claude Code 2.1.287. The features of the progress display that call an API of the mod engine (the token counter and the sign of life, which read the turn and tool events; the usage-limit and cost lines, which read `$.session.usage()`; the native notification; the run receipt; the launch card, which runs `/orchestre:run` through `$.command.run`; the real-time guard, a `tool.call` hook) were tried on Claude Code 2.1.348 to 2.1.351. Where Claude Code does not carry the API, that feature falls back and the pane keeps its behavior of 0.25.1 (for the launch card, the button puts the command in the prompt instead of running it). The lowest version that carries each API has not been determined. In the VS Code extension, the pane draws from 2.1.299.
+- A run needs the auto permission mode (`claude --permission-mode auto`). In the manual mode, on Claude Code 2.1.351, each progress command of the agents asks for permission (about 30 prompts for a plan of one task), whatever the rules of the settings; a form of these commands that Claude Code can check is planned for 1.1.
 
 </details>
 
@@ -177,7 +179,7 @@ More:
 
 - [`docs/reference.md`](docs/reference.md): installation, each command in detail, the progress display, what a run does, known limits, development.
 - [`docs/configuration.md`](docs/configuration.md): the settings orchestre writes into a repository, sharing with a team, `orchestre.config.json`.
-- [`docs/upgrading.md`](docs/upgrading.md): from each version to the next, 0.11 to 0.29.0.
+- [`docs/upgrading.md`](docs/upgrading.md): from each version to the next, 0.11 to 1.0.0.
 - [Plan format, `format.md`](plugins/orchestre/skills/prepare/format.md): tasks, `PROGRESS.md`, `PREREQUISITES.md`, `HANDOFF.md`, `DISCOVERY.md`, `orchestre.config.json`.
 - [`CHANGELOG.md`](CHANGELOG.md).
 
@@ -199,7 +201,7 @@ Details: [The progress display](docs/reference.md#the-progress-display).
 Update between two runs, never during one: `/plugin marketplace update circle`, then `/reload-plugins`.
 
 - **From 0.19 to 0.20.** Settle the open issues of your plans before updating: a `progress.json` of the `/3` format is converted at the first write of 0.20, and an issue left open in it can then only be settled by a free answer.
-- **Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`. Going back from 0.23 to 0.22 is supported too, from 0.25 to 0.24, from 0.26 to 0.25.1, from 0.27 to 0.26.0, from 0.28 to 0.27.0, and from 0.29 to 0.28.0 (plans and `progress.json` keep their format).
+- **Going back.** Going back to 0.19, 0.20 or 0.21 is not supported; going back within 0.22 is, to 0.22.0 with its false stop on an empty `waits`. Going back from 0.23 to 0.22 is supported too, from 0.25 to 0.24, from 0.26 to 0.25.1, from 0.27 to 0.26.0, from 0.28 to 0.27.0, from 0.29 to 0.28.0, and from 1.0 to 0.29.0 (plans and `progress.json` keep their format).
 - **From 0.17.** The next `/orchestre:prepare`, `/orchestre:ready` or `/orchestre:run` offers to replace four settings rules and to add the new denials of `git push`, in one agreement.
 - **From 0.12.** The next `/orchestre:prepare`, `/orchestre:ready` or `/orchestre:run` offers to replace the settings rules of 0.12, in one agreement.
 - **From 0.11.** The commands move to English (`/orchestre:lancer` becomes `/orchestre:run`, `/suivi` becomes `/progress`…). `/orchestre:ready` or `/orchestre:run` migrates each plan to the new format, after your agreement.

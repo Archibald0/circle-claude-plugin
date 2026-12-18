@@ -251,24 +251,25 @@ const REVIEWS = (marks: { done?: boolean; ticket?: boolean; label?: string; clos
   reviews: [{ task: 'T01', phase: 1, text: '.env.example: add MR_MAX', run: 1, at: '2026-10-08T11:40:00+02:00', ...(marks.done ? { done: '2026-10-08T12:00:00+02:00' } : {}), ...(marks.ticket ? { ticket: '2026-10-08T12:00:00+02:00' } : {}), ...(marks.label ? { label: marks.label } : {}) }],
   auto_decisions: [{ run: 1, task: 'T01', title: 'Threshold', option: 'A', description: 'cap at 30 s' }],
 })
+// `as never` on the handler returns: the engine types a process.run answer more narrowly than the literals the fakes give
 function progressScript(on: On, w: ReturnType<typeof world>, node: 'path' | 'homebrew' | 'none' = 'path') {
   const calls: string[] = []
   on('process.run', ($, e) => {
     const [bin, first, verb, dir] = e.argv
     const found = node === 'path' ? bin === 'node' : node === 'homebrew' ? bin === '/opt/homebrew/bin/node' : false
-    if (first === '--version') return found ? { value: { exitCode: 0, stdout: 'v22.1.0\n', stderr: '' } } : { deny: `spawn ${bin} ENOENT` }
-    if (!found) return { deny: `spawn ${bin} ENOENT` }
-    calls.push(`${bin.replace(/.*\//, '')} ${String(first).replace(/^.*\/(scripts\/progress\.mjs)$/, '$1')} ${verb} ${dir} ${e.init?.stdin ?? ''} (cwd ${e.init?.cwd})`)
+    if (first === '--version') return found ? { value: { exitCode: 0, stdout: 'v22.1.0\n', stderr: '' } } as never : { deny: `spawn ${bin} ENOENT` } as never
+    if (!found) return { deny: `spawn ${bin} ENOENT` } as never
+    calls.push(`${String(bin).replace(/.*\//, '')} ${String(first).replace(/^.*\/(scripts\/progress\.mjs)$/, '$1')} ${verb} ${dir} ${e.init?.stdin ?? ''} (cwd ${e.init?.cwd})`)
     const E = JSON.parse(e.init?.stdin ?? '{}') as { kind: string; label?: string | null }
     if (verb === 'close-plan' || verb === 'reopen-plan') {
       w.file.text = REVIEWS({ closed: verb === 'close-plan' }); w.file.mtime++
-      return { value: { exitCode: 0, stdout: verb === 'close-plan' ? 'progress: plan closed, 2 items left open (in the PR draft); /progress no longer follows it\n' : 'progress: plan open again; /progress follows it\n', stderr: '' } }
+      return { value: { exitCode: 0, stdout: verb === 'close-plan' ? 'progress: plan closed, 2 items left open (in the PR draft); /progress no longer follows it\n' : 'progress: plan open again; /progress follows it\n', stderr: '' } } as never
     }
     const marks = verb === 'ack' ? { done: true } : verb === 'ticket' ? { ticket: true } : verb === 'relabel' && E.label ? { label: E.label } : {}
     if (E.kind === 'review') { w.file.text = REVIEWS(marks); w.file.mtime++ }
     const what = `${E.kind === 'review' ? 'review' : 'auto-decision'} of T01`
     const out = { ack: `${what} done; it leaves "Your turn"`, ticket: `${what} moved to tickets; it leaves "Your turn"`, reopen: `${what} open again; back in "Your turn"`, relabel: `${what}: text changed; HANDOFF.md keeps the original` }[String(verb)]
-    return { value: { exitCode: 0, stdout: `progress: ${out}\n`, stderr: '' } }
+    return { value: { exitCode: 0, stdout: `progress: ${out}\n`, stderr: '' } } as never
   })
   return calls
 }
@@ -355,12 +356,12 @@ test('buttons of "Your turn" (T07B): Done and Ticket on merged duplicate reviews
   const calls: string[] = []
   on('process.run', ($, e) => {
     const [bin, first, verb] = e.argv
-    if (first === '--version') return bin === 'node' ? { value: { exitCode: 0, stdout: 'v22.1.0\n', stderr: '' } } : { deny: `spawn ${bin} ENOENT` }
+    if (first === '--version') return bin === 'node' ? { value: { exitCode: 0, stdout: 'v22.1.0\n', stderr: '' } } as never : { deny: `spawn ${bin} ENOENT` } as never
     const E = JSON.parse(e.init?.stdin ?? '{}') as { text: string }
     calls.push(`${verb} ${E.text}`)
     if (verb === 'ack' || verb === 'ticket') open.delete(E.text); else open.add(E.text)
     write()
-    return { value: { exitCode: 0, stdout: `progress: review of T01 ${verb}\n`, stderr: '' } }
+    return { value: { exitCode: 0, stdout: `progress: review of T01 ${verb}\n`, stderr: '' } } as never
   })
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await $.command.run({ ...(CMD('') as object), presentation: { isFullscreen: true, columns: 160 } } as never)
@@ -797,7 +798,7 @@ test('/progress plans/<name> on a plan without progress.json: says which plan is
   on('fs.exists', ($, e) => ({ value: e.path === `${ROOT}/plans` || e.path in files }))
   on('fs.list', () => ({ value: ['a', 'b', 'c', 'd'].map(name => ({ name, kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false })) }))
   on('fs.stat', ($, e) => (files[e.path] ? { value: { kind: 'file' as const, size: files[e.path]!.length, mtimeMs: e.path === A ? 2 : 1, isLink: false } } : { deny: 'ENOENT' }))
-  on('fs.read', ($, e) => (files[e.path] ? { value: files[e.path] } : { deny: 'ENOENT' }))
+  on('fs.read', ($, e) => (files[e.path] ? { value: files[e.path]! } : { deny: 'ENOENT' }))
   on('ui.toast', () => ({ value: undefined }))
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   const b = (await $.command.run(CMD('plans/b text'))).text ?? ''
@@ -1480,7 +1481,7 @@ test('answer an issue (0.21.0): options, Other…, Ask Claude, Decide later, Acc
   const calls: string[] = []
   on('process.run', ($, e) => {
     const [bin, first, verb] = e.argv
-    if (first === '--version') return bin === 'node' ? { value: { exitCode: 0, stdout: 'v22.1.0\n', stderr: '' } } : { deny: `spawn ${bin} ENOENT` }
+    if (first === '--version') return bin === 'node' ? { value: { exitCode: 0, stdout: 'v22.1.0\n', stderr: '' } } as never : { deny: `spawn ${bin} ENOENT` } as never
     const stdin = e.init?.stdin ?? '{}', E = JSON.parse(stdin)
     calls.push(`${verb} ${stdin}`)
     const items: { issue?: string; option?: string; text?: string; prerequisite?: string }[] = E.items ?? [E]
@@ -1490,7 +1491,7 @@ test('answer an issue (0.21.0): options, Other…, Ask Claude, Decide later, Acc
     if (verb === 'did') S.done.push({ prerequisite: String(E.prerequisite), at })
     if (verb === 'undid') S.done = []
     write()
-    return { value: { exitCode: 0, stdout: `progress: ${verb} done\n`, stderr: '' } }
+    return { value: { exitCode: 0, stdout: `progress: ${verb} done\n`, stderr: '' } } as never
   })
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   await $.command.run({ ...(CMD('') as object), presentation: { isFullscreen: true, columns: 160 } } as never)
@@ -1766,12 +1767,12 @@ test('token counter (0.27.0): without any turn.step event, nothing is written an
 })
 
 // 0.27.0: the sign of life. The hooks give each agent's last activity, tied to its task as the counter does; the pane shows
-// "active m:ss" or "silent N min", a notification says a silence once, the silence is poured through usage.mjs
+// nothing under 2 minutes, "quiet N min" (1.0.0) or "silent N min", a notification says a silence once, the silence is poured through usage.mjs
 const STARTS = { at: '2026-10-08T11:31:00+02:00', kind: 'task', task: 'T01', text: 'T01 starts (attempt 1)' }
 const TIE_T01 = "node /plugin/scripts/progress.mjs step plans/demo <<'ORCHESTRE_JSON'\n{\"task\":\"T01\",\"step\":\"worker\"}\nORCHESTRE_JSON"
 const silencesOf = (writes: ReturnType<typeof counterWorld>) => writes.flatMap(w => w.records as unknown as { kind: string; task: string; from: string; to: string | null; cause: string }[]).filter(r => r.kind === 'silence')
 
-test('sign of life (0.27.0): active, then silent after 10 minutes with one notification and one record per change; the activity brings it back', { timeoutMs: 120000 }, async ($, on) => {
+test('sign of life (0.27.0, 1.0.0): no sign, quiet from 2 minutes, then silent after 10 minutes with one notification and one record per change; the activity brings it back', { timeoutMs: 120000 }, async ($, on) => {
   const clock = mock.clock(on, { now: T0 })
   const w = world(on)
   w.file.text = doc([task('T01', 1, { step: 'worker', isolated: true, start: '2026-10-08T11:31:00+02:00' }), task('T02', 1), task('T03', 2)], { log: [STARTS] })
@@ -1781,28 +1782,31 @@ test('sign of life (0.27.0): active, then silent after 10 minutes with one notif
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   const sign = async () => {
     const ui = await $.ui.mount({ plugin: 'orchestre', surface: 'terminal', ...PANE })
-    const found = await ui.find({ type: 'Text', text: /^(active \d+:\d\d|silent \d+ min|limit reached)$/ })
+    const found = await ui.find({ type: 'Text', text: /^(active \d+:\d\d|quiet \d+ min|silent \d+ min|limit reached)$/ })
     await ui.unmount()
-    return found ? { text: String(found.text ?? ''), color: found.props.color as string | undefined } : null
+    return found ? { text: String(found.text ?? ''), color: found.props.color as string | undefined, ...(found.props.dimColor ? { dim: true } : {}) } : null
   }
   // The worker of T01, tied by its prompt; each request and each call is a sign of life
   await $.turn.start({ turnId: 'turn-w1', agentId: 'w1', text: TIE_T01 })
   await step($, 'claude-sonnet-4-6', 'w1')
   await clock.advance(12000)
-  expect((await sign())?.text).toBe('active 0:12')
+  expect(await sign()).toBeNull()
   // A call of any tool counts, at its start and at its end
   await $.tool.call({ tool: 'Read', agentId: 'w1' } as never)
   await clock.advance(5000)
-  expect((await sign())?.text).toBe('active 0:05')
-  // 9 minutes later: still active, nothing said
-  await clock.advance(9 * 60000)
-  expect((await sign())?.text).toMatch(/^active 9:\d\d$/)
+  expect(await sign()).toBeNull()
+  // 2 minutes after the call: quiet, dim, nothing said
+  await clock.advance(115000)
+  expect(await sign()).toEqual({ text: 'quiet 2 min', color: undefined, dim: true })
+  // 9 minutes after the call: still quiet, nothing said, nothing poured
+  await clock.advance(7 * 60000)
+  expect(await sign()).toEqual({ text: 'quiet 9 min', color: undefined, dim: true })
   expect(w.toasts).toEqual([])
   expect(silencesOf(writes)).toEqual([])
   // Past 10 minutes: silent, in the alert color, one notification, however often it is redrawn
   await clock.advance(2 * 60000)
-  const quiet = await sign()
-  expect(quiet).toEqual({ text: expect.stringMatching(/^silent 1[01] min$/), color: 'warning' })
+  const silent = await sign()
+  expect(silent).toEqual({ text: expect.stringMatching(/^silent 1[01] min$/), color: 'warning' })
   await sign(); await sign()
   await clock.advance(3 * 60000)
   expect(w.toasts.filter(t => /^◌ T01 is silent: no activity for 1\d min \(worker\)/.test(t))).toHaveLength(1)
@@ -1810,14 +1814,14 @@ test('sign of life (0.27.0): active, then silent after 10 minutes with one notif
   expect(w.toasts[0]).toContain(`${15000} ms`)
   // The silence is poured once, still open, with its cause
   expect(silencesOf(writes)).toEqual([{ kind: 'silence', run: 1, task: 'T01', step: 'worker', agent: 'w1', from: new Date(T0 + 12000).toISOString(), to: null, cause: 'no-activity' }])
-  // The agent does something: the silence ends (its record is replaced by the file: same start, an end), the sign is active again
+  // The agent does something: the silence ends (its record is replaced by the file: same start, an end), the sign is gone again
   await step($, 'claude-sonnet-4-6', 'w1')
   await clock.advance(31000)
   const ended = silencesOf(writes)
   expect(ended).toHaveLength(2)
   expect(ended[1]).toEqual({ ...ended[0], to: expect.any(String) })
   expect(ended[1]!.to).not.toBeNull()
-  expect((await sign())?.text).toMatch(/^active 0:\d\d$/)
+  expect(await sign()).toBeNull()
   expect(w.toasts.filter(t => /silent/.test(t))).toHaveLength(1)
 })
 

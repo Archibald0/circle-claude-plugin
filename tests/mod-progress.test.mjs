@@ -2273,17 +2273,30 @@ try {
   const taskRow = (lines, id) => M.plainText(lines.find(l => new RegExp(`^ {2}[◐◓◑◒] ${id} `).test(M.plainText(l))) ?? [])
   const signOf = (lines, id) => lines.find(l => new RegExp(`^ {2}[◐◓◑◒] ${id} `).test(M.plainText(l))).at(-1)
 
-  testCase('sign of life (0.27.0, Q3): a task in progress ends with "active m:ss", and "silent N min" in the alert color from 10 minutes without activity', () => {
+  testCase('sign of life (1.0.0, EV4): no sign under 2 minutes without activity, "quiet N min" (dim) from 2 minutes, and "silent N min" in the alert color from 10 minutes', () => {
     assert.equal(M.QUIET_MS, 10 * 60000)
+    assert.equal(M.CALM_MS, 2 * 60000)
     const lines = (activity, width = 100) => M.taskLines(A, lifeNow, width, false, { activity, limit: null })
-    const l = lines({ T01: lifeNow - 12000, T02: lifeNow - 40000 })
-    assert.match(taskRow(l, 'T01'), /work \(worktree\) +active 0:12$/)
-    assert.match(taskRow(l, 'T02'), /verification \(worktree\) +active 0:40$/)
-    assert.deepEqual(signOf(l, 'T01'), { t: 'active 0:12', d: true })
+    const l = lines({ T01: lifeNow - 3 * 60000 - 12000, T02: lifeNow - 4 * 60000 - 40000 })
+    assert.match(taskRow(l, 'T01'), /work \(worktree\) +quiet 3 min$/)
+    assert.match(taskRow(l, 'T02'), /verification \(worktree\) +quiet 4 min$/)
+    assert.deepEqual(signOf(l, 'T01'), { t: 'quiet 3 min', d: true }, 'dim, never the alert color')
     // The sign sits in a column of its own: the two signs start at the same place
-    assert.equal(taskRow(l, 'T01').indexOf('active'), taskRow(l, 'T02').indexOf('active'))
-    // The edge: 9:59 is active, 10:00 is silent, in minutes after that, in the alert color
-    assert.match(taskRow(lines({ T01: lifeNow - M.QUIET_MS + 1000 }), 'T01'), /active 9:59$/)
+    assert.equal(taskRow(l, 'T01').indexOf('quiet'), taskRow(l, 'T02').indexOf('quiet'))
+    // The edges: 1:59 shows nothing, 2:00 is quiet, 9:59 still quiet, 10:00 is silent, in minutes after that, in the alert color
+    const calm = lines({ T01: lifeNow - M.CALM_MS + 1000, T02: lifeNow })
+    assert.match(taskRow(calm, 'T01'), /work \(worktree\)$/, '1:59: no sign')
+    assert.match(taskRow(calm, 'T02'), /verification \(worktree\)$/, '0:00: no sign')
+    assert.equal(M.signOf(A, A.tasks[0], lifeNow, { activity: { T01: lifeNow - M.CALM_MS + 1000 }, limit: null }), null)
+    assert.deepEqual(M.taskLines(A, lifeNow, 100, false, { activity: { T01: lifeNow - 119000, T02: lifeNow - 1000 }, limit: null }), M.taskLines(A, lifeNow, 100), 'every task under 2 minutes: the lines without any sign, to the cell')
+    assert.deepEqual(signOf(lines({ T01: lifeNow - M.CALM_MS }), 'T01'), { t: 'quiet 2 min', d: true }, '2:00')
+    assert.deepEqual(signOf(lines({ T01: lifeNow - M.QUIET_MS + 1000 }), 'T01'), { t: 'quiet 9 min', d: true }, '9:59')
+    assert.match(taskRow(lines({ T01: lifeNow - M.QUIET_MS + 1000 }), 'T01'), /quiet 9 min$/)
+    // A quiet task is neither a silence of the measures file nor notified: those start at QUIET_MS, as in 0.27.0
+    for (const age of [M.CALM_MS, M.QUIET_MS - 1000]) {
+      assert.deepEqual(S.reconcile({}, { run: 1, tasks: [{ id: 'T01', step: 'worker' }], activity: { T01: { at: lifeNow - age, agent: 'w1' } }, now: lifeNow, limited: false }), { records: [], alerts: [] }, `${age / 1000} s`)
+    }
+    assert.equal(S.reconcile({}, { run: 1, tasks: [{ id: 'T01', step: 'worker' }], activity: { T01: { at: lifeNow - M.QUIET_MS, agent: 'w1' } }, now: lifeNow, limited: false }).alerts.length, 1, '10:00: one notification')
     const quiet = lines({ T01: lifeNow - M.QUIET_MS, T02: lifeNow - 41 * 60000 })
     assert.match(taskRow(quiet, 'T01'), /silent 10 min$/)
     assert.deepEqual(signOf(quiet, 'T01'), { t: 'silent 10 min', c: 'warning', b: true })
@@ -2296,9 +2309,9 @@ try {
 
   testCase('sign of life (0.27.0): in a side pane of 58 columns the line still fits, with the sign; too narrow for the sign, none', () => {
     for (const w of [58, 80, 100, 140]) {
-      const l = M.taskLines(A, lifeNow, w, false, { activity: { T01: lifeNow - 12000, T02: lifeNow - 700000 }, limit: null })
+      const l = M.taskLines(A, lifeNow, w, false, { activity: { T01: lifeNow - 3 * 60000 - 12000, T02: lifeNow - 700000 }, limit: null })
       for (const x of l) assert.ok(M.width(x) <= w, `${w} columns: ${M.plainText(x)}`)
-      assert.match(taskRow(l, 'T01'), /active 0:12$/, `${w} columns`)
+      assert.match(taskRow(l, 'T01'), /quiet 3 min$/, `${w} columns`)
       assert.match(taskRow(l, 'T02'), /silent 11 min$/, `${w} columns`)
     }
     assert.deepEqual(M.taskGrid(A, lifeNow, 100).sign, 0)
@@ -2315,30 +2328,30 @@ try {
     }
     assert.deepEqual(M.taskLines(A, lifeNow, 100, false, none), M.taskLines(A, lifeNow, 100), 'the lines of 0.26.0, to the cell')
     assert.equal(M.taskGrid(A, lifeNow, 100, none).sign, 0, 'no room kept for a sign')
-    assert.doesNotMatch(M.stateText(A, lifeNow, null, none), /silent|active \d/, '/progress text: no sign either')
+    assert.doesNotMatch(M.stateText(A, lifeNow, null, none), /silent|quiet \d/, '/progress text: no sign either')
     for (const w of [58, 100]) assert.deepEqual(M.taskLines(A, lifeNow, w, false, none), M.taskLines(A, lifeNow, w), `${w} columns`)
     // Nor under a limit reached, nor for a step just started
     assert.equal(M.signOf(A, A.tasks[0], lifeNow, { activity: {}, limit: { kind: 'five_hour', percentUsed: 100, resetsAt: null } }), null)
     const t1 = Date.parse(rawFile().updated)
     assert.equal(M.signOf(A, A.tasks.find(t => t.id === 'T02'), t1 + 5000, none), null)
     // A task that the hooks know has its sign; the other, not tied yet, has none
-    const mixed = M.taskLines(A, lifeNow, 100, false, { activity: { T01: lifeNow - 5000 }, limit: null })
-    assert.equal(M.plainText([signOf(mixed, 'T01')]), 'active 0:05')
-    assert.doesNotMatch(taskRow(mixed, 'T02'), /silent|active/)
-    assert.equal(M.signOf(A, A.tasks.find(t => t.id === 'T02'), lifeNow, { activity: { T01: lifeNow - 5000 }, limit: null }), null)
+    const mixed = M.taskLines(A, lifeNow, 100, false, { activity: { T01: lifeNow - 5 * 60000 }, limit: null })
+    assert.equal(M.plainText([signOf(mixed, 'T01')]), 'quiet 5 min')
+    assert.doesNotMatch(taskRow(mixed, 'T02'), /silent|quiet/)
+    assert.equal(M.signOf(A, A.tasks.find(t => t.id === 'T02'), lifeNow, { activity: { T01: lifeNow - 5 * 60000 }, limit: null }), null)
     // The demo says nothing of life
     assert.equal(M.signOf({ ...A, demo: true }, A.tasks[0], lifeNow, { activity: { T01: lifeNow }, limit: null }), null)
     // /progress text carries the signs too
-    assert.match(M.stateText(A, lifeNow, null, { activity: { T01: lifeNow - 12000 }, limit: null }), /work \(worktree\) +active 0:12/)
-    assert.doesNotMatch(M.stateText(A, lifeNow), /active 0|silent/)
+    assert.match(M.stateText(A, lifeNow, null, { activity: { T01: lifeNow - 3 * 60000 - 12000 }, limit: null }), /work \(worktree\) +quiet 3 min/)
+    assert.doesNotMatch(M.stateText(A, lifeNow), /quiet|silent/)
   })
 
   testCase('sign of life (0.27.0, R3): a limit of the plan reached is said by the run card, with the time of reset when given, and no task is in the alert color', () => {
     const limit = { kind: 'five_hour', percentUsed: 100, resetsAt: lifeNow + 2 * 3600000 + 5 * 60000 }
-    const life = { activity: { T01: lifeNow - 25 * 60000, T02: lifeNow - 3000 }, limit }
+    const life = { activity: { T01: lifeNow - 25 * 60000, T02: lifeNow - 3 * 60000 }, limit }
     const lines = M.taskLines(A, lifeNow, 100, false, life)
     assert.equal(M.plainText([signOf(lines, 'T01')]), 'limit reached')
-    assert.equal(M.plainText([signOf(lines, 'T02')]), 'active 0:03', 'a task that works is still active')
+    assert.equal(M.plainText([signOf(lines, 'T02')]), 'quiet 3 min', 'under 10 minutes, a task is quiet, limit or not')
     assert.ok(!['T01', 'T02'].some(id => signOf(lines, id).c === 'warning'), 'no task in alert')
     const card = text(M.runCard(A, lifeNow, 100, false, life).lines)
     assert.match(card, /^limit {3}5 h limit reached · resets in 2 h 05 · the run waits, no task is silent$/m)
