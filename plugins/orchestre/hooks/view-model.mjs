@@ -35,6 +35,9 @@ export const SILENCE_MS = 45 * 60000
 // The sign of life of a task in progress (0.27.0): without activity of its agents for this long (decision Q3), its line says
 // "silent N min" in the alert color, and a notification asks to look. The one place that names the 10 minutes.
 export const QUIET_MS = 10 * 60000
+// The sign of life of a task (1.0.0, EV4 of plan v1): under this long without activity of its agents, its line shows no sign,
+// since any request or tool call resets the age; from it to QUIET_MS, "quiet N min" (dim, no alert, no notification).
+export const CALM_MS = 2 * 60000
 // Duration of a notification that asks for someone (4 s by default for the others)
 export const IMPORTANT_TOAST_MS = 15000
 // The surfaces (0.28.0). The VS Code extension draws the pane without keyboard shortcuts: the keys 1 to 9, l and x do
@@ -1788,10 +1791,11 @@ function retriesText(retries, n, max = 3) {
 /** A task merged a moment ago: a badge in place of what it does. @param {TaskView} t @param {number} now */
 const justMerged = (t, now) => isMerged(t) && t.end != null && now - t.end < NEWS_MS / 2
 /**
- * The sign of life of a task in progress (0.27.0), at the end of its line: "active 0:12" (the age of the last activity of
- * its agents, from the hooks of the mod), "silent 12 min" in the alert color beyond QUIET_MS, or "limit reached" (dim, no
- * alert) when `$.session.usage()` says a limit of the plan is reached: the run waits, nobody is silent. null (no sign, as
- * in 0.26.0: DO7) without activity known for the task (no hooks, or no event that tied an agent to it yet): the age of its
+ * The sign of life of a task in progress (0.27.0), at the end of its line, from the age of the last activity of its agents
+ * (the hooks of the mod): none under CALM_MS (1.0.0: any request or tool call resets that age, so a running clock said
+ * little), "quiet 4 min" (dim, no alert, no notification) from CALM_MS, then "silent 12 min" in the alert color from
+ * QUIET_MS, or "limit reached" (dim, no alert) when `$.session.usage()` says a limit of the plan is reached: the run
+ * waits, nobody is silent. null (no sign, as in 0.26.0: DO7) without activity known for the task (no hooks, or no event that tied an agent to it yet): the age of its
  * last step is no sign of silence, a worker may work 15 minutes without writing a step (V15 of plan v1). null too when
  * `life` is not given, for the demo, or outside an active run.
  * @param {Snapshot} inst @param {TaskView} t @param {number} now @param {import('../types/index.d.ts').Life | null | undefined} life @returns {Piece | null}
@@ -1801,7 +1805,8 @@ export function signOf(inst, t, now, life) {
   const from = life.activity[t.id] ?? null
   if (from == null) return null
   const age = Math.max(0, now - from)
-  if (age < QUIET_MS) return { t: `active ${chrono(age)}`, d: true }
+  if (age < CALM_MS) return null
+  if (age < QUIET_MS) return { t: `quiet ${Math.floor(age / 60000)} min`, d: true }
   if (life.limit) return { t: 'limit reached', d: true }
   return { t: `silent ${Math.floor(age / 60000)} min`, c: 'warning', b: true }
 }

@@ -1377,8 +1377,9 @@ await test('W2: mode "devia" of 0.11 → error, no agent launched; mode "deviati
   drained('W2b', b.q)
 })
 await test('W3: language of the free text — "en" by default, given by args, in the prompts of the agents that write it, never in the others', async () => {
-  const WRITERS = ['T05 · worker', 'T05 · fix 1', 'T05 · evaluation', 'T05 · replanning', 'T05 · model choice 1', 'T05 · progress']
-  const OTHERS = ['plan-reader', 'T05 · verification', 'T05 · merge', 'run end · progress']
+  // The verifier and the integrator write harness notes in the language of their instructions (V30): their prompts carry it
+  const WRITERS = ['T05 · worker', 'T05 · fix 1', 'T05 · verification', 'T05 · evaluation', 'T05 · replanning', 'T05 · model choice 1', 'T05 · merge', 'T05 · progress']
+  const OTHERS = ['plan-reader', 'run end · progress']
   const queue = () => ({ 'plan-reader': [planOpened(TM('sonnet'))], 'T05 · worker': [report5(0, { deviations: DEVIATION })], 'T05 · verification': [ok5(1), ok5(2)],
     'T05 · evaluation': [fail5('M1'), withProgress({ verdict: 'pass' })], 'T05 · model choice 1': [{ model: 'sonnet', reason: 'r' }], 'T05 · fix 1': [report5(1)], 'T05 · replanning': [NOTHING], ...end5() })
   for (const [language, expected] of [[undefined, 'en'], ['fr', 'fr'], [42, 'en'], ['   ', 'en']]) {
@@ -1446,6 +1447,8 @@ await test('W5R: the prompt of each fix says which fix it is out of max_fixes, a
   const f1 = byLabel(a.calls, 'T00 · fix 1')[0].prompt, f2 = byLabel(a.calls, 'T00 · fix 2')[0].prompt
   assert.ok(f1.includes('This is fix 1 out of 2 allowed. If this one is rejected too, 1 more fix remains; after the last one, a task still rejected is blocked and waits for a human.'), f1)
   assert.ok(f2.includes('This is fix 2 out of 2 allowed. It is the last one: if it is rejected too, the task is blocked and waits for a human.'), f2)
+  // The task file again, and the targeted search of the worker's rules in DISCOVERY.md and HANDOFF.md (V30, F3 of V29R)
+  for (const p of [f1, f2]) assert.ok(p.includes('Read plans/p/tasks/T00.md again. In plans/p/DISCOVERY.md and plans/p/HANDOFF.md, search as your rules say (the task id, the paths of its owned_files, what the gaps name) rather than reading them whole.'), p)
   drained('W5R 2', a.q)
   const b = await run(3, 'W5R 3')
   const g = i => byLabel(b.calls, `T00 · fix ${i}`)[0].prompt
@@ -3088,6 +3091,8 @@ const MUT = (file, line, detected, change = 'if (ok) → if (!ok)') => ({ file, 
 const SURVIVOR = 'mutation not detected by any verification command: src/a.ts:12, if (ok) → if (!ok)'
 const challenged = (passes, extra = {}) => ({ 'plan-reader': [planOpened(C0)], 'T00 · worker': [withProgress(report(0))], 'T00 · challenge · start': passes.map(() => COK), 'T00 · challenge': passes, 'T00 · merge': [withProgress(MOK)], 'T00 · progress': [withProgress(SOK)], 'run end · progress': [COK], ...extra })
 const closeE = (calls, id = 'T00') => progressOf(calls, `${id} · progress`).find(c => c.cmd === 'close').E
+// The record of the challenge passes (V30): one decision · minor entry under the task's section, the counted mutations of every pass
+const RECORD = (list, id = 'T00') => ({ type: 'decision', severity: 'minor', description: `challenge of ${id}, mutations tried: ${list}` })
 await test('CH1: challenger — a task without the key challenge, or with challenge: false, gets no challenger call; its run is that of 0.21', async () => {
   for (const [name, t] of [['CH1 absent', T00], ['CH1 false', { ...T00, challenge: false }], ['CH1 text', { ...T00, challenge: 'true' }]]) {
     const { res, calls, q } = await scenario(name, { 'plan-reader': [plan({ ...t, resources: [] })], ...t00(), 'T00 · progress': [SOK] })
@@ -3165,7 +3170,7 @@ await test('CH3: challenger — without an answer, or unable to run its pass (ok
   // At least one counted mutation, detected: no such entry
   const cn = await scenario('CH3 counted', challenged([{ ok: true, mutations: [MUT('src/a.ts', 12, true), MUT('tests/a.test.ts', 3, false)] }], { 'T00 · verification': [withProgress(ok(1))], 'T00 · evaluation': [withProgress({ verdict: 'pass' })] }), { ...AP, parallelism: 1 })
   assert.equal(cn.res.tasks[0].status, 'merged')
-  assert.deepEqual(closeE(cn.calls).entries || [], [], 'a pass with a counted mutation writes no blind spot')
+  assert.deepEqual(closeE(cn.calls).entries || [], [RECORD('src/a.ts:12, if (ok) → if (!ok), detected by sh scripts/typecheck.sh')], 'a pass with a counted mutation writes no blind spot, only the record of the mutations tried, without the test file (V30)')
   drained('CH3 counted', cn.q)
   // A verification command refused to the agents is not given to the challenger; the others are
   const FORBIDDEN = 'sh scripts/e2e-local.sh'
@@ -3206,7 +3211,7 @@ await test('CH5: challenger — an equivalent mutation (equivalent: true and a r
   const a = await scenario('CH5 equivalent', challenged([{ ok: true, mutations: [EQ('src/a.ts', 12, EQ_REASON), MUT('src/a.ts', 20, true), { ...MUT('src/b.ts', 7, true), equivalent: true, reason: 'a detected mutation is not equivalent' }] }], merged()), { ...AP, parallelism: 1 })
   assert.equal(a.res.status, 'finished'); assert.deepEqual([a.res.tasks[0].status, a.res.tasks[0].attempts, a.res.tasks[0].rejections], ['merged', 1, undefined])
   assert.equal(idx(a.calls, 'T00 · fix 1'), -1)
-  assert.deepEqual(closeE(a.calls).entries || [], [], 'an equivalent mutation writes no blind spot')
+  assert.deepEqual(closeE(a.calls).entries || [], [RECORD(`src/a.ts:12, if (ok) → if (!ok), equivalent: ${EQ_REASON}; src/a.ts:20, if (ok) → if (!ok), detected by sh scripts/typecheck.sh; src/b.ts:7, if (ok) → if (!ok), detected by sh scripts/typecheck.sh`)], 'an equivalent mutation writes no blind spot; the record gives its reason (V30)')
   assert.ok(a.logs.includes(`T00: challenge, equivalent mutation not counted: src/a.ts:12, ${EQ_REASON}`) && a.logs.includes('T00: challenge, 3 mutation(s) tried, 0 not detected'), JSON.stringify(a.logs))
   assert.equal(a.logs.filter(l => l.includes('equivalent mutation not counted')).length, 1, 'only the undetected equivalent mutation is logged')
   drained('CH5 equivalent', a.q)
@@ -3275,6 +3280,31 @@ await test('CH5 real: progress.mjs — an equivalent mutation writes no rejectio
     assert.ok(!fs.readFileSync(join(D.root, 'plans', 'p', 'HANDOFF.md'), 'utf8').includes('rejection'))
     assert.equal(spawnSync(process.execPath, [PROGRESS_SCRIPT, 'validate', 'plans/p'], { cwd: D.root }).status, 0)
   } finally { fs.rmSync(D.root, { recursive: true, force: true }) }
+})
+// The record of a challenge pass (V30, EV4 of plan v1): a pass whose mutations were all detected left no trace in the plan.
+// The close writes one decision · minor entry under the task's section of HANDOFF.md, with the mutations tried and the command
+// that detected each; a task without challenge gets none
+await test('CH6 real: progress.mjs — after a challenge pass with two detected mutations, HANDOFF.md lists them under the task; a task without challenge gets no such entry', async () => {
+  const LINE = '- decision · minor · challenge of T00, mutations tried: src/a.ts:12, if (ok) → if (!ok), detected by npm test; src/b.ts:7, return x → return null, detected by npm test\n'
+  for (const challenge of [true, false]) {
+    const D = toyRepo()
+    try {
+      const { res, calls } = await play(`CH6 ${challenge}`, D, {
+        'plan-reader': [plan({ ...T0, ...(challenge ? { challenge } : {}) })], 'T00 · worker': [report(0)], 'T00 · verification': [ok(1)], 'T00 · evaluation': [{ verdict: 'pass' }],
+        ...(challenge ? { 'T00 · challenge · start': [{}], 'T00 · challenge': [{ ok: true, mutations: [{ ...MUT('src/a.ts', 12, true), by: 'npm test' }, { ...MUT('src/b.ts', 7, true, 'return x → return null'), by: 'npm test' }] }] } : {}),
+        'T00 · merge': [MOK], 'T00 · progress': [SOK], 'run end · progress': [{ commit: '', detail: '' }] }, { setup: ['npm ci'] })
+      assert.equal(res.status, 'finished')
+      assert.equal(calls.some(c => c.label === 'T00 · challenge'), challenge)
+      const t = D.doc().tasks.find(x => x.id === 'T00')
+      assert.deepEqual([t.status, t.attempts, t.rejections || []], ['merged', 1, []])
+      const handoff = fs.readFileSync(join(D.root, 'plans', 'p', 'HANDOFF.md'), 'utf8')
+      const section = handoff.slice(handoff.indexOf('## T00\n'))
+      assert.ok(!challenge || handoff.includes('## T00\n'), `${challenge}: the section of the task: ${handoff}`)
+      if (challenge) assert.ok(section.includes(LINE), 'the record under ## T00: ' + section)
+      else assert.ok(!handoff.includes('challenge of T00') && !handoff.includes('mutations tried'), 'no record without challenge: ' + handoff)
+      assert.equal(spawnSync(process.execPath, [PROGRESS_SCRIPT, 'validate', 'plans/p'], { cwd: D.root }).status, 0)
+    } finally { fs.rmSync(D.root, { recursive: true, force: true }) }
+  }
 })
 // The digest false stop of run 14 (T37): the close of a task that opens no issue prints waits: [], and the clerk's copy keeps it
 await test('CL12: close — the schema requires every field the script prints, waits included; a copy with waits: [] closes the task without a stop issue; a copy that dropped it is not read (its digest differs)', async () => {
@@ -3734,7 +3764,7 @@ await test('TX1: a text-only rejection (V23) — no model choice, the fix on the
   assert.ok(e1.includes(ASK_HELD) && e2.includes(ASK_HELD), 'every evaluation asks for the proofs held on a text-only fail')
   assert.ok(!HELD_PART.test(e1) && !e1.includes(RULE), 'evaluation 1: nothing held')
   for (const x of [`you held the other criteria with these proofs: ${JSON.stringify(HELD)}.`, `Gaps of your earlier rejections of this task, per attempt (see your rules): ${JSON.stringify([{ attempt: 1, gaps: [TXT] }])}.`,
-    'The diff of the fix is `git diff a1b2c3d..task/T05`, from the last commit of attempt 1 as its report gives it: read it yourself', '`git merge-base --is-ancestor a1b2c3d task/T05` exits with a code other than 0, judge everything again', RULE,
+    'The diff of the fix is `git diff a1b2c3d..task/T05`, from the last commit an attempt up to 1 reported: read it yourself', '`git merge-base --is-ancestor a1b2c3d task/T05` exits with a code other than 0, judge everything again', RULE,
     'To confirm a proof, check that it still holds on the branch and give its current file:line. Either way, a pass returns one proof per criterion.']) assert.ok(e2.includes(x), 'evaluation 2: ' + x)
   assert.ok(logs.includes('T05: evaluation of attempt 2 given the proofs held at attempt 1 (text-only rejection) and the diff of the fix from a1b2c3d'), logs.join('\n'))
   drained('TX1', q)
@@ -3751,7 +3781,7 @@ await test('TX1: a text-only rejection (V23) — no model choice, the fix on the
   assert.deepEqual(PASS.proofs.map(p => p.criterion), CRIT, 'one proof per criterion')
   drained('TX1 proofs', b.q)
   // At fix 2, after a fix on opus: the text-only rejection brings the fix back to the task's model and effort, the change says so;
-  // the diff of the fix starts from the last commit of attempt 2, the one rejected
+  // the diff of the fix starts from the last commit an attempt up to 2 reported, here that of attempt 2, the one rejected
   const c = await scenario('TX1 fix 2', {
     'plan-reader': [planOpened(TM('sonnet', { effort: 'medium' }))], 'T05 · worker': [report5(0, { commit: 'a1b2c3d' })], 'T05 · verification': [ok5(1), ok5(2), ok5(3)],
     'T05 · evaluation': [fail5(CODE), withProgress({ verdict: 'fail', gaps: [TXT], proofs: HELD }), PASS], 'T05 · model choice 1': [{ model: 'opus', effort: 'xhigh', reason: 'the guard is missing' }],
@@ -3762,7 +3792,7 @@ await test('TX1: a text-only rejection (V23) — no model choice, the fix on the
   assert.deepEqual(steps(c.calls, 'T05 · fix 2')[0].change, { from: 'opus', to: 'sonnet', reason: "text-only rejection: the fix keeps the task's model and effort, without a model choice" })
   const ce = evals(c.calls)
   assert.ok(!HELD_PART.test(ce[1]), 'evaluation 2: the rejection before it was [code], nothing held')
-  assert.ok(ce[2].includes('The diff of the fix is `git diff b2c3d4e..task/T05`, from the last commit of attempt 2') && ce[2].includes(RULE), 'evaluation 3: from the commit of fix 1')
+  assert.ok(ce[2].includes('The diff of the fix is `git diff b2c3d4e..task/T05`, from the last commit an attempt up to 2 reported') && ce[2].includes(RULE), 'evaluation 3: from the commit of fix 1')
   assert.deepEqual(mine(c.res, 'model-choice-call'), [['T05', 'fix 1', 'opus/xhigh', null], ['T05', 'fix 2', null, 'skipped: text-only rejection']])
   drained('TX1 fix 2', c.q)
   // A task without a model: the fix of a text-only rejection stays on sonnet where the ladder would give opus; no call was due,
@@ -3887,5 +3917,18 @@ await test('RD1: targeted reads (V24) — the worker of the main checkout and th
   assert.ok(cp.includes('run the commands of point 3 in order, one by one, as they are, and stop at the first one that exits with a code other than 0: the mutation is detected, "by" is that command, and the commands after it are not run (point 3 alone stays whole)'), 'the challenger stops at the first detection')
   assert.ok(cp.includes('3. Without any mutation, run once each command below, one by one, as it is. If one fails, stop there'), 'the run before any mutation stays whole')
   drained('RD1 challenge', ch.q)
+})
+await test('RD2: targeted reads in a fix (V30, F3 of V29R) — the fix prompt, in the main checkout and in a worktree, never asks to read DISCOVERY.md again: it points to the search of the worker\'s rules', async () => {
+  const { calls, q } = await scenario('RD2', { 'plan-reader': [plan(T00)], 'T00 · worker': [report(0)], 'T00 · verification': [ok(1), ok(2)], 'T00 · evaluation': [{ verdict: 'fail', gaps: ['[code] G1'] }, { verdict: 'pass' }], 'T00 · fix 1': [report(1)], 'T00 · merge': [MOK], 'T00 · progress': [SOK] })
+  const fx = byLabel(calls, 'T00 · fix 1')[0].prompt
+  assert.ok(!fx.includes('DISCOVERY.md again') && !/Read [^.\n]*DISCOVERY\.md/.test(fx), 'no whole reading of DISCOVERY.md: ' + fx)
+  assert.ok(fx.includes('search as your rules say') && fx.includes('rather than reading them whole'), 'the targeted search')
+  drained('RD2', q)
+  const T02 = { ...T00, id: 'T02', title: 'Other', file: 'plans/p/tasks/T02.md', resources: [] }, T03 = { ...T02, id: 'T03', file: 'plans/p/tasks/T03.md' }
+  const tt = (id, extra = {}) => ({ [`${id} · worker`]: [report(id, { branch: `task/${id}`, path: `/wt/${id}` })], [`${id} · verification`]: [ok(id)], [`${id} · evaluation`]: [{ verdict: 'pass' }], [`${id} · merge`]: [MOK], [`${id} · progress`]: [SOK], ...extra })
+  const iso = await scenario('RD2 isolated', { 'plan-reader': [plan(T02, T03)], ...tt('T02', { 'T02 · verification': [ok('T02'), ok('T02')], 'T02 · evaluation': [{ verdict: 'fail', gaps: ['[code] G1'] }, { verdict: 'pass' }], 'T02 · fix 1': [report(1, { branch: 'task/T02', path: '/wt/T02' })] }), ...tt('T03') })
+  const fi = byLabel(iso.calls, 'T02 · fix 1')[0].prompt
+  assert.ok(fi.includes('Work in /wt/T02') && !fi.includes('DISCOVERY.md again') && fi.includes('In plans/p/DISCOVERY.md and plans/p/HANDOFF.md, search as your rules say'), 'the fix in a worktree: ' + fi)
+  drained('RD2 isolated', iso.q)
 })
 console.log(`scenarios: ALL GREEN (${n} cases)`)

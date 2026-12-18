@@ -15,8 +15,8 @@
 //   - the token counter (0.27.0): what each request of the session costs (turn.step), the pilot's and each agent's, summed in
 //     memory and poured at most every 30 s, and at the end of a turn of the pilot, into plans/<name>/usage.json through
 //     scripts/usage.mjs, its sole writer (hooks/usage-model.mjs). Without turn.step, nothing is counted nor written;
-//   - the sign of life (0.27.0): at the end of the line of a task in progress, "active 0:12" or, after 10 minutes without
-//     activity of its agents, "silent 12 min" and one notification; the silence is poured into the same file (hooks/silence-model.mjs);
+//   - the sign of life (0.27.0): at the end of the line of a task in progress, nothing under 2 minutes without activity of
+//     its agents, then "quiet 4 min" (1.0.0), and after 10 minutes "silent 12 min" and one notification; the silence is poured into the same file (hooks/silence-model.mjs);
 //     when $.session.usage() says a limit of the plan is reached, the run card says so and nobody is silent;
 //   - the notifications outside Claude Code (0.28.0): what asks for someone goes through $.ui.notify first, the toast and the
 //     sound only when it sent nothing or is missing; the sound, the notification and the opening of the pane are settings of
@@ -718,7 +718,7 @@ async function duringRun($: EngineInterface): Promise<boolean> {
 
 // ─── Sign of life (0.27.0) ──────────────────────────────────────────────────────────────────────────────────────────
 // When each agent last did something (turn.start, turn.step, tool.call, hooks above), and which task it works for (the tie of
-// the token counter): the pane shows "active 0:12" or "silent 12 min" at the end of a task line (view-model.mjs signOf). Every
+// the token counter): the pane shows "quiet 4 min" or "silent 12 min" at the end of a task line (view-model.mjs signOf). Every
 // WATCH_MS, a look (hooks/silence-model.mjs reconcile): a task whose agents did nothing for QUIET_MS is a silence, notified
 // once (cause no-activity or command-running), and poured into the measures file when it starts and when it ends. A limit
 // of the plan reached ($.session.usage(), asked in a try: absent on an older Claude Code) is the cause when the run waits
