@@ -68,8 +68,6 @@ const OLD = [/executer-phase/, /\bsuivi\.mjs\b/, /\betat\.mjs\b/, /\bSUIVI\.md\b
 const CITABLE = [/executer-phase/, /\bsuivi\.mjs\b/, /\bsuivi\.json\b/, /\bSUIVI\.md\b/, /\bPREREQUIS\.md\b/, /\btaches\//, /\btache\//, /tâche <id> : /, /branche_(?:integration|base)/, /\.claude\/skills\/lancer/]
 const scrub = l => (legacyLine(l) ? l.replace(/`[^`\n]*`|"[^"\n]*"/g, x => (CITABLE.some(re => re.test(x)) ? '``' : x)) : l)
 const codeSpans = t => [...t.matchAll(/`([^`\n]+)`/g)].map(m => m[1])
-// An agent file without its bullet of the harness notes, which names `progress_ok` only to say that the progress command is no note
-const withoutHarnessRule = t => t.split('\n').filter(l => !l.startsWith('- Harness notes: ')).join('\n')
 // Options a script knows: the quoted '--x' of its source
 const optionsOf = src => new Set([...src.matchAll(/'(--[a-z-]+)'/g)].map(m => m[1]))
 
@@ -420,7 +418,7 @@ try {
     assert.deepEqual([...discovery.matchAll(/^## (.+)$/gm)].map(m => m[1]), Object.values(LEGACY.discoverySections).filter(s => s !== 'Context recommendations'))
     // orchestre.config.json: the keys of 0.12, and the values plan-lint accepts
     const config = JSON.parse(blocks.find(b => b.lang === 'json').body)
-    assert.deepEqual(sorted(Object.keys(config)), sorted([...Object.values(LEGACY.configKeys), 'fable', 'language', 'ruling_wait_minutes']))
+    assert.deepEqual(sorted(Object.keys(config)), sorted([...Object.values(LEGACY.configKeys), 'fable', 'language', 'real_data', 'ruling_wait_minutes']))
     assert.equal(config.evaluator, 'always'); assert.equal(config.language, 'en'); assert.equal(config.integration_branch, 'plan/<name>')
     // /orchestre:run reads every key of the config it uses (evaluator is indicative, fable is for plan-lint)
     const p5 = point(text.run, 5, 'Read `orchestre.config.json`')
@@ -652,8 +650,7 @@ try {
     const def = name => { const i = WF.indexOf(`const ${name} = `); assert.ok(i >= 0, `run-phase.js: ${name}`); return WF.slice(i, WF.indexOf('\nconst ', i + 1)) }
     // Claude Code's isolation guard refuses the command to an agent isolated in a worktree: its rules no longer describe one
     assert.ok(agent('isolated-worker').includes('you run no progress command (`progress.mjs`)'), 'isolated-worker.md: no progress command')
-    // The rule of the harness notes (1.1.0, S1 of the harness audit) names progress_ok to say that its result is no note: set aside
-    assert.ok(!/ORCHESTRE_DATA|ORCHESTRE_JSON|progress_ok|heredoc/.test(withoutHarnessRule(agent('isolated-worker'))), 'isolated-worker.md still describes a progress command to run')
+    assert.ok(!/ORCHESTRE_DATA|ORCHESTRE_JSON|progress_ok|heredoc/.test(agent('isolated-worker')), 'isolated-worker.md still describes a progress command to run')
     // The agents whose work is a progress command keep its rule, in the brace-free form of 1.1.0. Those that only get a step
     // command at the top of their instructions get its rule there, from pStep, and their files no longer repeat it (1.1.0, M13)
     for (const a of ['scribe', 'plan-reader', 'clerk']) assert.ok(agent(a).includes('its data lines and the `ORCHESTRE_DATA` line that closes them included') && !agent(a).includes('ORCHESTRE_JSON'), `${a}.md: rule of the progress command`)
@@ -823,7 +820,7 @@ try {
     assert.ok(inWF('First, from the folder you start in (the main checkout), without a `cd`') && pv.includes('Return its line of JSON in "scope" as your rules say.'), 'pVerif: the scope command, then the rule of the agent')
     for (const x of ['character for character', 'cite it neither among the failures', 'run it again once only', 'echo "code=', '"results"', '"flaky"']) assert.ok(!pv.includes(x), `pVerif repeats a rule of verifier.md: ${x}`)
     // The rules of the verifier moved from pVerif, word for word where they were the clearer copy
-    for (const x of ['- If a test command fails, run it again once only. If it passes, the verification passes, but cite in `flaky` each test that failed then passed.\n', '- To read an exit code, never pipe the command: the exit code is read in the tool\'s result.', 'in `results`, for each command, even a successful one, the command, its exit code (that of the second run if there was one) and the excerpt that proves it (summary line, 10 lines at most)', 'In `failures`, for each failure that counts, the command and a useful excerpt of its output, 30 lines at most.']) assert.ok(verifier.includes(x), `verifier.md: ${x}`)
+    for (const x of ['- If a test command fails, run it again once only. If it passes, the verification passes, but cite in `flaky` each test that failed then passed.\n', '- To read an exit code, never pipe the command, since a pipe gives the code of its last part: the exit code is read in the tool\'s result.', 'in `results`, for each command, even a successful one, the command, its exit code (that of the second run if there was one) and the excerpt that proves it (summary line, 10 lines at most)', 'In `failures`, for each failure that counts, the command and a useful excerpt of its output, 30 lines at most.']) assert.ok(verifier.includes(x), `verifier.md: ${x}`)
     assert.ok(!verifier.includes('Never run it again more than once.') && !verifier.includes('echo "code='), 'verifier.md: M19 and L5')
     // Evaluator: the proofs, with the four kinds of the schema, in its rules only
     const by = JSON.parse(WF.match(/const PROOF_BY = (\[[^\]\n]*\])/)[1].replace(/'/g, '"'))
@@ -863,7 +860,8 @@ try {
     assert.ok(reader.includes('The script writes and commits, not you: running it is allowed') && reader.includes('You change nothing yourself: you edit no file and make no commit'), 'plan-reader.md: the commit of apply is the script\'s')
     // Each field it names is in the schema of the plan reader and in its instructions
     const schema = WF.match(/const PLAN_S = S\(\{([\s\S]*?)\n/)[1], prompts = ['pRunStart', 'pApply', 'pReader'].map(def).join('\n')
-    const fields = codeSpans(withoutHarnessRule(reader)).map(x => x.replace(/=(true|false)$/, '')).filter(x => /^[a-z]+(?:_[a-z]+)*$/.test(x))
+    // `harness`, the one field of the rule shared by the ten agents, is checked with that rule
+    const fields = codeSpans(reader).map(x => x.replace(/=(true|false)$/, '')).filter(x => /^[a-z]+(?:_[a-z]+)*$/.test(x) && x !== 'harness')
     for (const f of ['all', 'max_phase', 'digest']) assert.ok(fields.includes(f), `plan-reader.md: ${f}`)
     for (const f of fields) {
       assert.ok(schema.includes(`${f}: `), `plan-reader.md names ${f}, absent from PLAN_S`)
@@ -1161,7 +1159,7 @@ try {
     // The gap of a survivor keeps its text: the pane strips the prefix (T38)
     assert.ok(WF.includes('`mutation not detected by any verification command: ${where(m)}, ${oneLine(m.change)}`'), 'run-phase.js: the gap text of a survivor')
     // Isolated: no progress command (the clerk notes its step), and the guard rules of the isolated worker, word for word
-    assert.ok(ch.includes('you run no progress command (`progress.mjs`)') && !/ORCHESTRE_JSON|progress_ok|heredoc/.test(withoutHarnessRule(ch)), 'challenger.md: no progress command')
+    assert.ok(ch.includes('you run no progress command (`progress.mjs`)') && !/ORCHESTRE_JSON|progress_ok|heredoc/.test(ch), 'challenger.md: no progress command')
     assert.ok(!/progressCmd\(|pStep\(/.test(def('pChallenge')) && /progressCmd\('step', \{ task: t\.id, step: 'challenge' \}\)/.test(def('pChallengeStep')), 'run-phase.js: the step of the challenge by the clerk only')
     const guard = t => t.slice(t.indexOf('- Commands, in your worktree:'), t.indexOf('\n', t.indexOf('  - the exit code is read')))
     assert.ok(guard(ch).length > 300 && guard(ch) === guard(agent('isolated-worker')), 'challenger.md: the guard rules of isolated-worker.md')
@@ -1564,7 +1562,7 @@ try {
   const GUARD_ENV = 'reading `.env` files stays refused by the `Read(...)` rules of the settings alone'
   const GUARD_LIMITS = 'does not see a push or a merge in a script file or a program (node, python…), in a script a shell reads from its input (a heredoc, a here-string, a pipe), behind a program built by an expansion (`$x push`; a git or gh verb built by one is refused), behind a program that runs its arguments and that the guard does not unwrap (`find -exec`, `watch`…), through a git alias from a config file, from `GIT_CONFIG_*` variables or through another alias, or through a `gh` alias, nor during a run of a plan other than the one the mod follows.'
   // The same limits in the current texts (1.1.0): the guard refuses more than a push or a merge. The released texts of 0.29.0 keep GUARD_LIMITS
-  const GUARD_LIMITS_NOW = 'does not see a command it refuses in a script file or a program (node, python…), in a script a shell reads from its input (a heredoc, a here-string, a pipe), behind a program built by an expansion (`$x push`; a git or gh verb built by one is refused), behind a program that runs its arguments and that the guard does not unwrap (`find -exec`, `watch`…), through a git alias from a config file, from `GIT_CONFIG_*` variables or through another alias, or through a `gh` alias, nor one that an unquoted expansion that holds spaces, or nothing, gives in an option before the verb of a git command or of a gh command other than `gh api`, or in its value (`git -C $d status`, `git subtree -P $d split`), except a value, quoted or not, given in the next word to `--attr-source` or `--shallow-file` of git, or to an option of gh other than `-R`, `--repo` and `--hostname`, before the first word of the command or between `pr` or `repo` and its subcommand: that one is refused (`git --attr-source $x`, `gh pr --admin $x`), nor one after such an option whose name an expansion builds (`git -$o x push`), nor in another form only zsh reads (`repeat 1 git push`), nor one that is the first command of a named coprocess whose body is a compound command without braces (`coproc f if git push; then :; fi`), or of a function or a named coprocess declared after `time --` or `time -p --` (`time -- function f { git push; }`), nor during a run of a plan other than the one the mod follows.'
+  const GUARD_LIMITS_NOW = 'does not see a command it refuses in a script file or a program (node, python…), in a script a shell reads from its input (a heredoc, a here-string, a pipe), behind a program built by an expansion (`$x push`; a git or gh verb built by one is refused), behind a program that runs its arguments and that the guard does not unwrap (`find -exec`, `watch`…), through a git alias from a config file, from `GIT_CONFIG_*` variables or through another alias, or through a `gh` alias, nor one that an unquoted expansion that holds spaces, or nothing, gives in an option before the verb of a git command or of a gh command other than `gh api`, or in its value (`git -C $d status`, `git subtree -P $d split`), except a value, quoted or not, given in the next word to `--attr-source` or `--shallow-file` of git, or to an option of gh other than `-R`, `--repo` and `--hostname`, before the first word of the command or between `pr` or `repo` and its subcommand: that one is refused (`git --attr-source $x`, `gh pr --admin $x`), nor one after such an option whose name an expansion builds (`git -$o x push`), nor in another form only zsh reads (`repeat 1 git push`), nor during a run of a plan other than the one the mod follows.'
 
   test('docs of 0.29.0: the CHANGELOG section, the upgrade section, the reference and the configuration say the same about the text-only rejection, the targeted reads, the challenger, the guard and the launch card', () => {
     const REF = read(join(ROOT, 'docs', 'reference.md')), UPG = read(join(ROOT, 'docs', 'upgrading.md')), CL = read(join(ROOT, 'CHANGELOG.md')), RD = read(join(ROOT, 'README.md')), CONF = read(join(ROOT, 'docs', 'configuration.md')), flat = x => x.replace(/\s+/g, ' ')
@@ -1667,7 +1665,7 @@ try {
   const GUARD_API_BUILT_NOW = 'every `gh api` call in which a word between `gh` and `api`, or after `api` (the endpoint, an option or its value), holds `$` or a backquote, quoted or not, even when it would be a GET (`gh api repos/$o`, `gh api "repos/$owner/pulls"`, `gh api repos/o/r/pulls -H "$t"`, `gh -R "$r" api repos/o/r`): unquoted, the expansion may add `-X PUT`, and the guard cannot tell a quoted one from it.'
   const GUARD_BRACES_NOW = 'The guard reads an unquoted brace expansion both as bash and zsh expand it and as a shell that does not expand it, such as dash, and refuses the command when either reading gives one it refuses (`git {push,origin}` and `git -C {a,status} push` are refused, `git add src/{a,b}.ts` passes). It also reads the braces of a zsh group stuck to its command (`{git push}`) and the prefixes only zsh reads (`noglob`, `nocorrect`, `-`, `=git`). A brace expansion it does not expand (a sequence such as `{1..3}`, an expansion inside another, one over a size limit, an empty alternative, braces that do not pair) is refused, fail closed, where it may change the verb of a git or gh command, and in any word of `gh api`.'
   // The bodies the guard reads (W04J), in the guard bullet and the header
-  const GUARD_BODIES_NOW = 'It reads the body of a function in both spellings (`f() { git push; }` and `function f { git push; }`) and that of a named coprocess in braces (`coproc f { git push; }`).'
+  const GUARD_BODIES_NOW = 'It reads the body of a function in both spellings (`f() { git push; }` and `function f { git push; }`) and that of a named coprocess (`coproc f { git push; }`, `coproc f if git push; then :; fi`).'
   const GUARD_SUBTREE_BUILT_NOW = 'a `git subtree` command, or an option before it, that an expansion builds (`git subtree -$o lib push`: it may be `-P`)'
 
   test('docs of 1.0.0 (V32F): the writes to the remote that nothing refuses, in each text of the guard and the README; the docs slips of the review', () => {
@@ -1699,7 +1697,7 @@ try {
     // gh reads the options of a command before its name too
     assert.ok(between(REF, '- **The real-time guard** (0.29.0)', '\n- ').includes('`gh -X PUT api …` (gh reads the options of a command before its name too)') && HEAD.includes('for gh, any option it reads there, `gh -X PUT api …`') && refusal('gh -X PUT api repos/o/r/pulls/1/merge'), 'the guard texts: an option before `api`')
     // The forms the texts say pass, the known limits included
-    for (const c of ['git add src/{a,b}.ts', 'git -C $d status', 'gh -R $r pr view 1', 'gh --repo $r pr view 1', 'gh --hostname $h pr view 1', 'git subtree -P $d split', 'git -$o x push', 'repeat 1 git push', 'coproc f if git push; then :; fi', 'time -- function f { git push; }', '$x push']) assert.equal(refusal(c), null, `the guard lets through: ${c}`)
+    for (const c of ['git add src/{a,b}.ts', 'git -C $d status', 'gh -R $r pr view 1', 'gh --repo $r pr view 1', 'gh --hostname $h pr view 1', 'git subtree -P $d split', 'git -$o x push', 'repeat 1 git push', '$x push']) assert.equal(refusal(c), null, `the guard lets through: ${c}`)
     assert.ok(flat(between(REF, '- No agent is allowed to push', '\n- ')).includes('Other writes to the remote are left to Claude Code\'s permission mode'), 'reference.md: the security bullet')
     // The writes to the remote the clause of 1.0.0 names are refused since 1.1.0 (D4 of plan v1-1), and an HTTP client still passes
     for (const c of ['gh api -X PUT repos/o/r/pulls/1/merge', "gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}'", 'gh repo sync o/fork --branch main', 'git send-pack origin HEAD:refs/heads/main', 'git subtree push --prefix=lib origin main', 'git http-push', 'git push origin main', 'gh pr merge 1']) assert.ok(refusal(c), `the guard refuses: ${c}`)
@@ -1718,6 +1716,19 @@ try {
   const DENY_SEEN = 'A headless trial of these rules (Claude Code 2.1.354, a toy repository whose `.claude/settings.local.json` was the 1.1.0 template) saw Claude Code refuse by a rule `gh api -X PUT repos/o/r/pulls/1/merge`, `gh api --method=PATCH repos/o/r`, `gh api --method DELETE repos/o/r/git/refs/heads/x`, `git send-pack origin HEAD:refs/heads/main` and `git subtree push --prefix=lib origin main`, and leave `gh api repos/o/r/pulls` and `gh api -X GET search/issues -f q=x` to its usual permission check, which asks when no rule allows the command; in a repository without the template the same five writes got only that check.'
   const DENY_NOT_SEEN = 'Not seen: `git http-push` and `gh repo sync` against their rules, the lowercase and stuck forms that the globs leave to the guard, and what a session in the auto permission mode does with the two reads'
 
+  test('real data and the steps of the clerk (1.1.0): what the guard refuses and does not see, in one wording; the config key in the three places that write it; each step the workflow notes is documented', () => {
+    const REF = read(join(ROOT, 'docs', 'reference.md')), CONF = read(join(ROOT, 'docs', 'configuration.md')), CL = read(join(ROOT, 'CHANGELOG.md')), UPG = read(join(ROOT, 'docs', 'upgrading.md'))
+    const RULE = 'The real-time guard also refuses, during a run, a Bash command of an agent that names real data the plan declares: `real_data` of `orchestre.config.json`, a list of names (a production host, a database, a dump file). The name is looked for anywhere in the command, whatever the case, quotes and backslashes dropped, so a text that only names it (a commit message, a search) is refused too; a command made only of calls to the plugin\'s scripts passes, so that a report can name it. Without the list, nothing changes. It does not see a script or a program that reaches the data without its name in the command, a name an expansion builds, or a file read with the Read tool, which a `Read(…)` deny rule of the settings refuses.'
+    for (const [name, x] of [['reference.md', REF], ['configuration.md', CONF], ['CHANGELOG.md', CL]]) assert.ok(x.includes(RULE), `${name}: real_data`)
+    assert.ok(UPG.includes('add `real_data` to the plan\'s `orchestre.config.json`') && read(join(PLUGIN, 'skills', 'prepare', 'format.md')).includes('- `real_data`: the names of the real data'), 'upgrading.md and format.md: real_data')
+    assert.ok(text.prepare.includes('their names go in `real_data` of `orchestre.config.json`'), 'prepare: real_data')
+    const steps = [...new Set([...WF.matchAll(/noted\([^,]+, '(clerk[^']*)'/g)].map(m => m[1]))].sort()
+    assert.deepEqual(steps, ['clerk:apply', 'clerk:challenge', 'clerk:run-end', 'clerk:start', 'clerk:wait'])
+    for (const s of steps) for (const [name, x] of [['reference.md', REF], ['CHANGELOG.md', CL], ['upgrading.md', UPG]]) assert.ok(x.includes(`\`${s}\``), `${name}: ${s}`)
+    // The workflow measures of 1.1.0 the CHANGELOG names are those the workflow writes
+    for (const m of ['pass-refused', 'challenge-survivors', 'wait', 'scope-copy-altered', 'post-merge-check']) assert.ok(WF.includes(`measure('${m}', `) && CL.includes(`(\`${m}\`)`), m)
+  })
+
   test('docs of 1.1.0: the version, the CHANGELOG section the Release action reads, the Node.js 24 actions, the upgrade section, and what the live check saw, in one wording', () => {
     const REF = read(join(ROOT, 'docs', 'reference.md')), UPG = read(join(ROOT, 'docs', 'upgrading.md')), CL = read(join(ROOT, 'CHANGELOG.md')), RD = read(join(ROOT, 'README.md')), CONF = read(join(ROOT, 'docs', 'configuration.md')), flat = x => x.replace(/\s+/g, ' ')
     const between = (s, a, b) => { const i = s.indexOf(a), j = s.indexOf(b, i + a.length); assert.ok(i >= 0 && j > i, `section: ${a}`); return s.slice(i, j) }
@@ -1735,7 +1746,7 @@ try {
       '- Commands without a curly brace.', 'the JSON heredoc of 1.0.0 made every progress command of a run ask in the manual permission mode', 'The scripts still read a JSON object on standard input and in `--json`',
       '- A short fix step, and a close in parts.', 'parts of 3,000 characters at most', 'outside git', '`Progress of <id> not committed`',
       '- Close of a plan, amended tasks.', '`reopen-plan` work on a folder that holds `progress.json` and no `tasks/`', 'the files of a task an automatic decision amends count as owned',
-      '- Harness notes.', '`clerk`, `reader`, `progress` and `replanning`', 'English when the instructions give no language', 'the progress command is not a note',
+      '- Harness notes.', '`clerk:start`, `clerk:challenge`, `clerk:wait`, `clerk:apply` and `clerk:run-end`', 'English when the instructions give no language', 'the progress command is not a note',
       '- Real-time guard and settings.', '`git send-pack`, `git subtree push`, `git http-push`, `gh repo sync` and every `gh api` request that is not a GET', '`*--method=D*`', 'with the text of a push', 'Still passing: `curl` and the other HTTP clients, a `gh` alias, and the other `gh` commands that write to the remote.',
       '- Prompt trims. No rule changes.', '`skills/run/recovery.md`', '`skills/run/legacy-0.11.md`', 'each rule stated both in a prompt and in an agent file is stated once', 'none of the 33 runs measured from 2026-12-16 to 2026-12-18', 'was 5.2 times the estimate',
       '- Release action.', '`actions/checkout@v7` and `actions/setup-node@v7`', 'Node.js 24', '- Tests.', 'declares every runtime export', '- Measures.', '- Docs.', '`docs/upgrading.md` has a section from 1.0.0 to 1.1.0']) assert.ok(flat(sec).includes(w), `CHANGELOG.md 1.1.0: ${w}`)
@@ -1771,7 +1782,7 @@ try {
     // Which code ran live, and the rules of the guard that came after it, in both texts
     assert.ok(flat(sec).includes('macOS, a toy repository, the plugin of the development branch of 1.1.0 loaded, before its last changes to the guard)') && flat(sec).includes('One replay of the benchmark plan, on the same code, merged 6 tasks of 6'), 'CHANGELOG.md 1.1.0: the code the live check and the benchmark ran')
     assert.ok(LIMITS.includes('One replay of the benchmark plan on the development branch of 1.1.0, before its last changes to the guard (Claude Code 2.1.355'), 'reference.md, Known limits: the code the benchmark ran')
-    const GUARD_NOT_RUN = 'The rules of the guard on an expansion in a word of `gh api`, on brace expansions, on zsh groups and prefixes, on the bodies of functions and coprocesses, and on the value of an option before the verb (`git --attr-source $x`, `gh pr --admin $x`) were written or widened after the live check: as they stand, they have not run in a real session.'
+    const GUARD_NOT_RUN = 'The rules of the guard on an expansion in a word of `gh api`, on brace expansions, on zsh groups and prefixes, on the bodies of functions and coprocesses, on the value of an option before the verb (`git --attr-source $x`, `gh pr --admin $x`), and on the names of `real_data` were written or widened after the live check: as they stand, they have not run in a real session.'
     for (const [name, x] of [['reference.md, Known limits, the guard', GB], ['CHANGELOG.md 1.1.0, not checked', flat(between(sec, '- Not checked in a real session.', '\n'))]]) assert.ok(x.includes(GUARD_NOT_RUN), `${name}: the rules of the guard no real session ran`)
     for (const [name, x] of [['CHANGELOG.md 1.1.0', sec], ['reference.md, Known limits, the guard', GB], ['reference.md, Known limits, the prompt trims', between(REF, '- The prompt trims of 1.1.0', '\n')]]) assert.ok(!flat(x).includes('release branch'), `${name}: nothing of 1.1.0 is said to have run on the release branch`)
     // The benchmark: no saving is claimed anywhere
@@ -1793,7 +1804,7 @@ try {
     const def = name => { const i = WF.indexOf(`const ${name} = `); assert.ok(i >= 0, `run-phase.js: ${name}`); return WF.slice(i, WF.indexOf('\nconst ', i + 1)) }
     // One rule, word for word, in the ten agents that write notes. Since 1.1.0 (S1 of the harness audit), it gives the default language
     // and says that the progress command is no note
-    const RULE = '- Harness notes: when the tooling around you fails you (a command it refused or lost, an expected file that is missing, a tool that does not answer), add one short text per fact to `harness`, in the language your instructions give (English when they give none), naming the command or the path. The progress command is not one of them: its result goes in `progress_ok` and `progress_error` only. It is optional: leave it out when nothing failed. Never a deviation from the plan, a doubt about the work or a finding: those have their own fields, and `harness` changes no verdict.'
+    const RULE = '- Harness notes: when the tooling around you fails you (a command it refused or lost, an expected file that is missing, a tool that does not answer), add one short text per fact to `harness`, in the language your instructions give (English when they give none), naming the command or the path. The progress command is not one of them: its result goes in the fields your instructions name for it. It is optional: leave it out when nothing failed. Never a deviation from the plan, a doubt about the work or a finding: those have their own fields, and `harness` changes no verdict.'
     const WRITERS = ['worker', 'isolated-worker', 'verifier', 'evaluator', 'challenger', 'integrator', 'clerk', 'plan-reader', 'scribe', 'replanner']
     for (const a of WRITERS) assert.ok(agent(a).split('\n').includes(RULE), `${a}.md: the rule of the harness notes, a bullet of its own`)
     for (const a of AGENTS.filter(x => !WRITERS.includes(x))) assert.ok(!/harness/i.test(agent(a)), `${a}.md writes no harness note`)
@@ -1836,7 +1847,8 @@ try {
     assert.ok(WF.includes('...v, ...(runNumber != null ? { run: runNumber } : {}), measures, ...harnessOf(), ...pour, progress_failures') && WF.includes(': { ...v, measures, ...harnessOf() }'), 'workflow: measures on every return, and the run opened when it is known')
     // Every measure the workflow records is one the skill's script validates: a name, a value that is a text, a number or null
     const names = [...WF.matchAll(/measure\('([a-z-]+)'/g)].map(m => m[1])
-    assert.deepEqual(sorted([...new Set(names)]), ['model-choice-call', 'model-choice-ladder', 'not-ready', 'ready-not-launched', 'tasks-in-progress', 'worktree'])
+    assert.deepEqual(sorted([...new Set(names)]), ['challenge-survivors', 'model-choice-call', 'model-choice-ladder', 'not-ready', 'pass-refused', 'post-merge-check', 'ready-not-launched', 'scope-copy-altered', 'tasks-in-progress', 'wait', 'worktree'])
+    { const REF = read(join(ROOT, 'docs', 'reference.md')), par = REF.slice(REF.indexOf('**The measures of the workflow.**')).split('\n')[0]; for (const m of names) assert.ok(par.includes(`\`${m}\``), `reference.md, the measures of the workflow: ${m}`) }
     // The pilot runs the script itself: its rule is among those settings.mjs writes, never in a skill
     assert.ok(RULED.includes('usage.mjs') && !text.run.includes('`' + RULE('usage.mjs') + '`'), 'settings: the rule of usage.mjs')
   })
@@ -1992,7 +2004,7 @@ try {
     // L5: one rule for reading an exit code, the tool's result; no echo of it in any prompt or agent
     for (const a of AGENTS) assert.ok(!/echo "code=|echo \$\?"/.test(agent(a)), `${a}.md: an echo of the exit code`)
     assert.ok(!/add \\`; echo/.test(WF), 'run-phase.js: an echo of the exit code in a prompt')
-    assert.ok(agent('integrator').includes('- The exit code of a command is read in the tool\'s result: never pipe a command whose exit code you report.') && def('pMerge').includes('this check command, without a pipe: ${check}.'), 'integrator and pMerge: the exit code')
+    assert.ok(agent('integrator').includes('- The exit code of a command is read in the tool\'s result: never pipe a command whose exit code you report, since a pipe gives the code of its last part.') && def('pMerge').includes('this check command, without a pipe: ${check}.'), 'integrator and pMerge: the exit code')
     // L9: the order the close and the run end need, not more
     assert.ok(def('pClose').includes('in the main checkout, the switch first and the close command last:\n') && def('pClerk').includes('In the main checkout, steps 1 to 3 in this order:\n') && !def('pClose').includes('in this order'), 'pClose and pClerk: the order needed')
   })

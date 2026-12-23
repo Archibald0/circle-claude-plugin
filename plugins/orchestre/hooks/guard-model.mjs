@@ -26,7 +26,7 @@
 // `=git`). A brace expansion it does not expand (a sequence such as `{1..3}`, an expansion inside another, one over a size
 // limit, an empty alternative, braces that do not pair) is refused, fail closed, where it may change the verb of a git or
 // gh command, and in any word of `gh api`. It reads the body of a function in both spellings (`f() { git push; }` and
-// `function f { git push; }`) and that of a named coprocess in braces (`coproc f { git push; }`). A text that only names a
+// `function f { git push; }`) and that of a named coprocess (`coproc f { git push; }`, `coproc f if git push; then :; fi`). A text that only names a
 // push (an `echo`, a `grep`, a commit message, the body of a quoted heredoc) is not refused, nor is another verb whose
 // argument is `push` (`git stash push`).
 //
@@ -39,10 +39,8 @@
 // except a value, quoted or not, given in the next word to `--attr-source` or `--shallow-file` of git, or to an option
 // of gh other than `-R`, `--repo` and `--hostname`, before the first word of the command or between `pr` or `repo` and
 // its subcommand: that one is refused (`git --attr-source $x`, `gh pr --admin $x`), nor one after such an option whose
-// name an expansion builds (`git -$o x push`), nor in another form only zsh reads (`repeat 1 git push`), nor one that is
-// the first command of a named coprocess whose body is a compound command without braces (`coproc f if git push; then :;
-// fi`), or of a function or a named coprocess declared after `time --` or `time -p --` (`time -- function f { git push;
-// }`), nor during a run of a plan other than the one the mod follows.
+// name an expansion builds (`git -$o x push`), nor in another form only zsh reads (`repeat 1 git push`), nor during
+// a run of a plan other than the one the mod follows.
 //
 // Nothing in orchestre refuses an HTTP client such as `curl`, a `gh` alias, or the other `gh` commands that write to the
 // remote (`gh release create`, `gh pr close`, `gh pr edit`, `gh repo delete`, `gh workflow run`…): for these, only
@@ -59,6 +57,7 @@ export const DENY_RULES = ['Bash(git push *)', 'Bash(git -C * push *)', 'Bash(gi
 
 /** What the agent reads, as the error of its tool call: why, and what to do instead. */
 export const REFUSALS = {
+  data: "orchestre: this command names real data the project protects (`real_data` of the plan's orchestre.config.json), which is refused to the agents during a run: reading or writing production or personal data is the user's, never an agent's. Do not reach it in another form, nor hide its name. Work on test data, or leave the step for the user and say in your report what it should do. A text that only names it (a commit message, a search) is refused too: leave the name out.",
   push: "orchestre: `git push` is refused to the agents during a run, as the deny rules of the settings refuse it: pushing is the user's, never an agent's. Do not push in another form. Commit on your branch and say in your report what is left to push.",
   merge: "orchestre: `gh pr merge` is refused to the agents during a run, as the deny rules of the settings refuse it: merging a pull request is the user's, never an agent's. Do not merge it in another form. Leave the pull request open and say in your report that it waits for the user.",
   remote: "orchestre: this `gh` request writes to the remote or may write to it (`gh api` with a method other than GET, with a field or an input and no `-X GET`, or with an expansion in a word: `$`, a backquote, a sequence such as `{1..3}`; `gh api graphql`, `gh repo sync`), which is refused to the agents during a run: writing to the remote is the user's, never an agent's. Do not write to it in another form. For a read through `gh api`, write each value literally, without a variable, a command substitution or a brace expansion. Leave the remote write for the user and say in your report what it should do.",
@@ -68,6 +67,8 @@ const DEPTH = 8
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
 // Words of the shell before the command they run
 const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', 'coproc', '!', '{'])
+// The words that open a compound command whose first command follows them: after `coproc`, the word before one is a name
+const COMPOUND = new Set(['if', 'while', 'until'])
 // Commands that run the one after them; for each, its options that take the next word as their value
 const WRAPPERS = {
   env: ['-u', '--unset', '-C', '--chdir'],
@@ -248,9 +249,8 @@ const opens = w => w?.text === '{' && w.live.length === 1
  * a coprocess: each as the words from its body on, since those names are no program (`function f { git push` runs `git push`).
  * The body of a function opens at the first `{` that stands alone (zsh takes several names, or none), or at a shell keyword
  * right after one name (`function f if …`); with no such `{`, at the first word a `{` is stuck to. The guard reads a word
- * after `coproc` as a name only right before a `{` that stands alone, and as the program otherwise; bash also takes it as a
- * name before another compound command (`coproc f if …`), which the guard does not read. A declaration inside the body of
- * another is found too. Past DEPTH bodies in one command, they are not read but marked with CUT, so that the command is
+ * after `coproc` as a name right before a `{` that stands alone or a word of COMPOUND (`coproc f if …`), and as the program
+ * too in the second case. A declaration inside the body of another is found too, and one after `time`, its `-p` and its `--`. Past DEPTH bodies in one command, they are not read but marked with CUT, so that the command is
  * refused.
  * @param {Raw[]} raw @returns {Raw[][]}
  */
@@ -273,9 +273,15 @@ function bodies(raw) {
       const alone = rest.findIndex(opens), body = alone < 0 ? rest.findIndex(x => x.live[0] === 0 && x.text[0] === '{') : alone
       if (body >= 0) opensAt(k + 1 + body)
       if (KEYWORDS.has(raw[k + 2]?.text ?? '')) opensAt(k + 2)
-    } else if (text === 'time') starts.add(raw[k + 1]?.text === '-p' ? k + 2 : k + 1)
+    } else if (text === 'time') {
+      // Its option `-p` and the `--` that ends its options, in that order
+      let at = k + 1
+      if (raw[at]?.text === '-p') at++
+      if (raw[at]?.text === '--') at++
+      starts.add(at)
+    }
     else if (!text || KEYWORDS.has(text)) starts.add(k + 1)
-    if (text === 'coproc' && opens(raw[k + 2])) opensAt(k + 2)
+    if (text === 'coproc' && (opens(raw[k + 2]) || COMPOUND.has(raw[k + 2]?.text ?? ''))) opensAt(k + 2)
   }
   return [...found].map(at => raw.slice(at))
 }
@@ -646,4 +652,22 @@ function kindIn(src, depth) {
 export function refusal(command) {
   const k = kindIn(command, 0)
   return k ? REFUSALS[k] : null
+}
+
+// The scripts of the plugin an agent runs with the plan's own texts as data: a report that names real data must still be recorded
+const RECORDS = /\/scripts\/(?:progress|usage|plan-lint|worktrees)\.mjs$/
+
+/**
+ * What the guard answers for a command that names real data the project declares (`real_data` of orchestre.config.json, 1.1.0):
+ * the text of its refusal, or null. A name is looked for anywhere in the command, whatever the case, quotes and backslashes
+ * dropped; a command made only of calls to the plugin's scripts passes. It reads the command, not what it runs: a script or a
+ * program that reaches the data without its name in the command passes, and so does a name an expansion builds.
+ * @param {unknown} command @param {unknown} names @returns {string | null}
+ */
+export function dataRefusal(command, names) {
+  if (typeof command !== 'string' || !Array.isArray(names)) return null
+  const low = (/** @type {string} */ s) => s.toLowerCase(), said = [low(command), low(command.replace(/\\\r?\n|["'\\]/g, ''))]
+  if (!names.some(n => typeof n === 'string' && n.trim() && said.some(s => s.includes(low(n.trim()))))) return null
+  const all = commandsOf(command)
+  return all.length && all.every(w => w[0] === 'node' && RECORDS.test(w[1] ?? '')) ? null : REFUSALS.data
 }

@@ -309,6 +309,9 @@ export function check({ cwd, root, team, add }) {
   const r = evaluate({ template, root, scopes, team: team ? { repo, plugin: manifest.name } : null, add, version: manifest.version })
   const lf = files[0]
   if (lf.exists && lf.valid && !lf.ignored_by_git && !lf.tracked) r.warnings.push('.claude/settings.local.json is neither ignored nor tracked by git: git status shows it, and a commit could take it; settings.mjs apply adds it to .git/info/exclude')
+  // The files of the manual install (v0.5 and earlier), which duplicate the plugin: /orchestre:run no longer looks for them itself
+  const manual = ['.claude/skills/lancer/SKILL.md', '.claude/workflows/executer-phase.js', '.claude/orchestre/plan-lint.mjs'].filter(f => existsSync(join(at.main, f)))
+  if (manual.length) r.warnings.push(`${manual.join(', ')} (manual install of v0.5 and earlier): duplicates of the plugin, which /orchestre:install offers to remove`)
   return { at, scopes, files, errors, version: manifest.version, ...r }
 }
 

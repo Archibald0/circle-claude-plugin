@@ -11,13 +11,14 @@
 // usage.json unchanged; 2 invalid call.
 //
 // The records, each with its kind:
-//   tokens    { kind: "tokens", run, pilot_model?, sums: [ { agent, task?, step?, model, requests, input_tokens,
+//   tokens    { kind: "tokens", run, pilot_model?, sums: [ { agent, task?, step?, role?, parent?, effort?, model, requests, input_tokens,
 //               output_tokens, cache_read_input_tokens, cache_creation_input_tokens } ] }
 //             written by the mod (hooks/register.tsx, from the turn.step events), in batches: each line is what one agent
 //             (agent: its agentId) or the pilot (agent: null) spent on one model since the previous batch, added to the run's
 //             sums. task and step: the task and the step of the agent, when the mod could tie it (hooks/usage-model.mjs
 //             noteTie: tieOf, from a progress.mjs step command, else tieOfPrompt, from the opening words of a prompt);
-//             a later batch can give them for an agent already counted. pilot_model: the model of the pilot session.
+//             a later batch can give them for an agent already counted. role (the type it was launched as), parent (the agent
+//             that launched it, null for the pilot session) and effort (its last request's): 1.1.0, from the engine. pilot_model: the model of the pilot session.
 //   silence   { kind: "silence", run, task, step, agent?, from, to?, cause }   (V10)
 //             a task or an agent without activity, from <date> to <date> (null or absent: still silent), and its cause; a
 //             record with the same task, step, agent and from replaces the earlier one (the silence goes on, then ends).
@@ -47,7 +48,7 @@
 //   runs by number. harness: [ { task, step, note } ]; receipt: { at, placed, reason } or null. A run written before V19 has
 //   neither key: read as [] and null.
 //   plugin: the version of the plugin that wrote last (its .claude-plugin/plugin.json); pilot_model: the last given.
-//   tokens: { total, pilot, models: { <model>: Sums }, agents: { <agentId>: Sums & { task, step, model } },
+//   tokens: { total, pilot, models: { <model>: Sums }, agents: { <agentId>: Sums & { task, step, role, parent, effort, model } },
 //             tasks: { <task>: { <step>: Sums } } }, Sums = { requests, input_tokens, output_tokens,
 //             cache_read_input_tokens, cache_creation_input_tokens }. pilot: the requests without an agent; tasks: the agents
 //             tied to a task and a step, summed again at each write from agents.
@@ -160,7 +161,7 @@ export function check(r, at = 'record') {
       const w = `${at}.sums[${i}]`
       if (!s || typeof s !== 'object') { err.push(`${w}: an object is expected`); return }
       if (!isTextOrNull(s.agent)) err.push(`${w}.agent: a text or null is expected`)
-      for (const k of ['task', 'step']) if (!isTextOrNull(s[k])) err.push(`${w}.${k}: a text or null is expected`)
+      for (const k of ['task', 'step', 'role', 'parent', 'effort']) if (!isTextOrNull(s[k])) err.push(`${w}.${k}: a text or null is expected`)
       if (!isText(s.model)) err.push(`${w}.model: a text is expected`)
       for (const k of COUNTS) if (!isCount(s[k])) err.push(`${w}.${k}: an integer from 0 is expected`)
     })
@@ -198,11 +199,12 @@ export function apply(doc, r, { plugin = null, at = now() } = {}) {
       add(t.total, s)
       add((t.models[s.model] ??= zero()), s)
       if (s.agent == null) { add(t.pilot, s); continue }
-      const a = (t.agents[s.agent] ??= { task: null, step: null, model: null, ...zero() })
+      const a = (t.agents[s.agent] ??= { task: null, step: null, role: null, parent: null, effort: null, model: null, ...zero() })
       add(a, s)
       a.model = s.model
       if (s.task) a.task = s.task
       if (s.step) a.step = s.step
+      for (const k of ['role', 'parent', 'effort']) if (s[k]) a[k] = s[k]
     }
     // By task and step: summed again from the agents, so that a tie given after the first batch counts its earlier requests
     t.tasks = {}

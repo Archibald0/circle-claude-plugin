@@ -2154,14 +2154,15 @@ try {
     U.count(c, { t: 12000, model: 'opus', usage: use(1, { model: 'claude-opus-5-5' }) })
     const records = U.batches(c, RUNS, 13000)
     assert.deepEqual(records.map(r => [r.kind, r.run, r.pilot_model]), [['tokens', 1, 'claude-opus-5-5'], ['tokens', 2, 'claude-opus-5-5']])
+    const NOBODY = { role: null, parent: null, effort: null } // agents the engine gave no row for (1.1.0)
     const line = (s, k) => ({ requests: k, input_tokens: s * 10, output_tokens: s * 2, cache_read_input_tokens: s * 100, cache_creation_input_tokens: s * 5 })
     assert.deepEqual(records[0].sums, [
       { agent: null, task: null, step: null, model: 'claude-opus-5-5', ...line(3, 2) },
       { agent: null, task: null, step: null, model: 'opus', ...line(5, 1) },
-      { agent: 'a2', task: null, step: null, model: 'claude-sonnet-4-6', ...line(2, 2) },
+      { agent: 'a2', task: null, step: null, ...NOBODY, model: 'claude-sonnet-4-6', ...line(2, 2) },
     ])
     assert.deepEqual(records[1].sums, [
-      { agent: 'a1', task: null, step: null, model: 'claude-haiku-4-5', ...line(4, 2) },
+      { agent: 'a1', task: null, step: null, ...NOBODY, model: 'claude-haiku-4-5', ...line(4, 2) },
       { agent: null, task: null, step: null, model: 'claude-opus-5-5', ...line(1, 1) },
     ])
     assert.deepEqual(c.pending, [], 'poured once: nothing is counted twice')
@@ -2205,6 +2206,19 @@ try {
     assert.equal(U.noteTie(c, 'v1', `node /p/progress.mjs step plans/v1 <<'ORCHESTRE_JSON'\n{"task":"V09","step":"verification"}\nORCHESTRE_JSON`), true, 'the JSON form of 1.0.0')
     assert.equal(U.noteTie(c, 'k1', cmd({ task: 'V09', step: 'worker', isolated: true })), false)
     assert.deepEqual([c.ties.w1, c.ties.v1, c.ties.k1], [{ task: 'V09', step: 'fix' }, { task: 'V09', step: 'verification' }, undefined])
+  })
+
+  testCase('token counter (1.1.0): each agent carries its role, its parent and its effort, from its row of $.agent.list(); null while the engine does not list it; none for the pilot', () => {
+    const c = U.newCounter()
+    U.count(c, { t: 2000, agentId: 'w1', model: 'opus', usage: use(1) })
+    U.noteWho(c, 'w1', undefined, 'high')
+    assert.equal(U.knows(c, 'w1'), false, 'not listed yet: asked for again')
+    U.noteWho(c, 'w1', { type: 'orchestre:worker', effort: 'low' }, 'high')
+    assert.equal(U.knows(c, 'w1'), true)
+    U.count(c, { t: 2100, agentId: 'x1', model: 'haiku', usage: use(1) }); U.noteWho(c, 'x1', { type: 'Explore', parentId: 'w1', effort: 'medium' }, undefined)
+    U.count(c, { t: 2200, agentId: 'n1', model: 'haiku', usage: use(1) })
+    U.count(c, { t: 2300, model: 'opus', usage: use(1) }); U.noteWho(c, null, { type: 'x' }, 'high')
+    assert.deepEqual(U.batches(c, RUNS, 4000)[0].sums.map(s => [s.agent, s.role, s.parent, s.effort]), [['w1', 'orchestre:worker', null, 'high'], ['x1', 'Explore', 'w1', 'medium'], ['n1', null, null, null], [null, undefined, undefined, undefined]])
   })
 
   testCase('token counter (0.27.0): an agent whose run has not started yet stays pending, then is dropped after the grace; without any turn.step, nothing to pour (DO7)', () => {
@@ -2889,7 +2903,8 @@ try {
       // The first command refused gives the text
       '{gh pr merge 1} always {function f { git push; }; f}'],
     'gh repo sync and gh api: in the body of a function or of a named coprocess': ['function f { gh repo sync; }', 'function f { gh api -X PUT repos/o/r/pulls/1/merge; }', "bash -c 'function f { gh api -X PUT repos/o/r/pulls/1/merge; }'", 'function f { gh api graphql; }', 'function f g { gh repo sync; }', 'coproc f { gh repo sync; }', '{coproc f { gh repo sync; }; }', 'coproc f { gh api -X PUT repos/o/r/pulls/1/merge; }'],
-    // The guard reads a word after `coproc` as a name only right before a `{` that stands alone, and as the program otherwise; bash also takes it as a name before another compound command (`coproc f if …`), which the guard does not read (a named limit). The braces of a group may be stuck to `coproc`: no shell reads both, refused all the same
+    // The guard reads a word after `coproc` as a name right before a `{` that stands alone or before `if`, `while` or `until`, and as the program otherwise. The braces of a group may be stuck to `coproc`: no shell reads both, refused all the same
+    'git: a push in a coprocess or a function without braces, or after `time --` (1.1.0, tickets of W04J)': ['coproc f if git push; then :; fi', 'coproc f while git push; do :; done', 'coproc f until git push; do :; done', 'time -- function f { git push; }', 'time -p -- function f { git push; }', 'time -- coproc f { git push; }', 'time -- coproc f if git push; then :; fi'],
     'git: a push in a coprocess': ['coproc f { git push; }', 'cd x && coproc f { git push; }', "bash -c 'coproc f { git push; }'", 'coproc git { git push; }', 'coproc f { if git push; then :; fi; }', 'coproc f { function g { git push; }; g; }', 'function f { coproc g { git push; }; }', 'coproc { git push; }', 'coproc git push', 'coproc if git push; then :; fi',
       '{coproc f { git push; }; }', '{{coproc f { git push; }; }; }', '{coproc git push}', '! coproc f { git push; }'],
     // W04I: a shell that does not expand braces (dash) takes the word as written; W04H read the expanded words alone
@@ -2912,6 +2927,7 @@ try {
     }
     // The text tells the agent why and what to do instead: pinned whole, since it is all the agent reads and each sentence counts
     assert.deepEqual(K.REFUSALS, {
+      data: "orchestre: this command names real data the project protects (`real_data` of the plan's orchestre.config.json), which is refused to the agents during a run: reading or writing production or personal data is the user's, never an agent's. Do not reach it in another form, nor hide its name. Work on test data, or leave the step for the user and say in your report what it should do. A text that only names it (a commit message, a search) is refused too: leave the name out.",
       push: "orchestre: `git push` is refused to the agents during a run, as the deny rules of the settings refuse it: pushing is the user's, never an agent's. Do not push in another form. Commit on your branch and say in your report what is left to push.",
       merge: "orchestre: `gh pr merge` is refused to the agents during a run, as the deny rules of the settings refuse it: merging a pull request is the user's, never an agent's. Do not merge it in another form. Leave the pull request open and say in your report that it waits for the user.",
       remote: "orchestre: this `gh` request writes to the remote or may write to it (`gh api` with a method other than GET, with a field or an input and no `-X GET`, or with an expansion in a word: `$`, a backquote, a sequence such as `{1..3}`; `gh api graphql`, `gh repo sync`), which is refused to the agents during a run: writing to the remote is the user's, never an agent's. Do not write to it in another form. For a read through `gh api`, write each value literally, without a variable, a command substitution or a brace expansion. Leave the remote write for the user and say in your report what it should do.",
@@ -2946,8 +2962,8 @@ try {
       'git -C $d status', 'git subtree -P $d split', 'gh -R $r pr view 1', 'gh -R "$r" pr view 1', 'gh pr -R "$r" view 1', 'gh -R "$r" search code api', 'git -$o x push', 'gh -$o x pr merge 1', 'git -C $d x push', 'repeat 1 git push',
       // W08: the values that pass, a literal one, the value of an option after the subcommand or stuck to its option by `=`, one after a verb with no refused subcommand
       'gh --repo $r pr view 1', 'gh --hostname $h pr view 1', 'gh repo --hostname $h view o/r', 'gh pr create --title $t', 'gh repo view --branch $b', 'gh issue --title $t list', 'gh pr --title=$t view 1', 'git --attr-source HEAD status', 'git --attr-source=$x status', 'git --shallow-file f status', 'git --namespace $n status', 'git --git-dir $d status', 'git status --attr-source $x',
-      // W04J, the named limits: the first command of a named coprocess without braces, or of a function or a named coprocess declared after `time --`
-      'coproc f if git push; then :; fi', 'coproc f while git push; do :; done', 'time -- function f { git push; }', 'time -p -- function f { git push; }', 'time -- coproc f { git push; }',
+      // The same declarations around another command
+      'coproc f if git status; then :; fi', 'time -- function f { git status; }', 'time -- coproc f { git status; }', 'time -p -- git status',
       // W04I: a zsh group, a word only zsh reads and braces in both readings, with no refused command; a brace inside a command opens no group
       '{git status}', '{ git status; }', '{git status; git log}', '{gh pr view 1}', '{gh api repos/{owner}/{repo}/pulls}', '{gh api repos/o/r/pulls/{1,2}}', '{git stash push}', '{git {push}}', 'echo {git push}', 'echo { git push }', 'echo } git push', 'echo always git push', '{ echo always git push; }', 'git "push}"', '{git "push}"}', "'{git' push}", '\\{git push}', "zsh -c 'echo {git push}'",
       'noglob git status', 'nocorrect git status', '=git status', '- git status', 'echo noglob git push', 'echo =git push', 'git -C {a,b} status', "sh -c 'git -C {a,b} status'", 'gh -R {a,b} pr view 1', 'gh api -X GET repos/o/{a,b}',
@@ -2968,6 +2984,15 @@ try {
     // Unclosed quotes and substitutions end the text without a throw
     for (const command of ['git push "origin', "git 'push", 'echo $(git push', 'echo `git push', 'cat <<EOF\ngit push']) assert.doesNotThrow(() => K.refusal(command))
     assert.equal(K.refusal('echo $(git push'), K.REFUSALS.push)
+  })
+
+  testCase('real data (1.1.0): a command that holds a name the plan declares is refused, whatever the case and the quotes; without the list, or in a call to the plugin\'s scripts alone, it passes', () => {
+    const names = ['db.prod.example.com', 'Customers.csv']
+    for (const c of ['psql -h db.prod.example.com', 'PSQL -h DB.PROD.example.com', "cat 'custom'ers.csv", 'cat custo\\mers.csv', 'cat custom\\\ners.csv', 'psql <<EOF\n\\connect db.prod.example.com\nEOF', 'git commit -m "read customers.csv"', "cd /repo && node /p/scripts/progress.mjs view plans/v1 && cat customers.csv", 'node /p/scripts/other.mjs customers.csv', 'node evil.mjs customers.csv /scripts/progress.mjs'])
+      assert.equal(K.dataRefusal(c, names), K.REFUSALS.data, c)
+    for (const c of ['psql -h localhost', 'cat customers_test.csv', `node "/p q/scripts/progress.mjs" close plans/v1 <<'ORCHESTRE_DATA'\ntext the worker left customers.csv alone\nORCHESTRE_DATA`, 'node /p/scripts/plan-lint.mjs plans/customers.csv', '', undefined, 3])
+      assert.equal(K.dataRefusal(c, names), null, String(c))
+    for (const none of [undefined, null, [], 'customers.csv', [3, '', '  ']]) assert.equal(K.dataRefusal('cat customers.csv', none), null, JSON.stringify(none))
   })
 
   testCase('real-time guard (W04H): a brace expansion gives the words the shell makes of it, in its order; what the guard does not make is marked, never dropped', () => {
@@ -3002,18 +3027,18 @@ try {
     const at = REG.indexOf('// The real-time guard (V28, Q5)')
     assert.ok(at > 0, 'the guard is in register.tsx')
     const block = REG.slice(at, REG.indexOf('\n  try {\n    on(\'tool.call\', { tool: \'Bash\' }, async ($, e, next) => {\n      if (e.agentId) noteTie', at))
-    assert.ok(block.length < 1500, 'the guard block ends before the tie hook')
+    assert.ok(block.length < 2000, 'the guard block ends before the tie hook')
     // First of the tool.call hooks: the others run beneath it, and a hook beneath that fails would not let its .catch answer
     assert.ok(at < REG.indexOf("on('tool.call'"), 'registered before the other tool.call hooks')
     assert.ok(block.includes("try {\n    on('tool.call', { tool: 'Bash' }, async ($, e, next) => {"), 'registered in a try, on Bash')
-    assert.ok(block.includes('const said = e.agentId ? refusal((e as { command?: unknown }).command) : null'), 'only the calls of an agent')
+    assert.ok(block.includes('said = e.agentId ? refusal(command) : null') && block.includes('const inst = e.agentId ? await runningPlan($) : null'), 'only the calls of an agent')
     assert.ok(block.includes('if (said && (await duringRun($))) return { deny: said }'), 'only during a run')
     assert.ok(block.includes('}).catch(($, e, next) => next(e))'), 'a guard in error lets the call through')
     assert.ok(!/next\(\{/.test(block), 'it never rewrites a call')
     assert.equal(REG.split('refusal(').length, 2, 'one call of refusal')
-    const during = REG.slice(REG.indexOf('async function duringRun('), REG.indexOf('\n}\n', REG.indexOf('async function duringRun(')))
-    assert.ok(during.includes('if (shown && !shown.demo && runInProgress(shown)) return true'), 'the plan shown, never the demo')
-    assert.ok(during.includes('const inst = await planOnDisk($)') && during.includes('return !!inst && !!runInProgress(inst)'), 'else the plan read now')
+    const during = REG.slice(REG.indexOf('async function runningPlan('), REG.indexOf('\n}\n', REG.indexOf('async function runningPlan(')))
+    assert.ok(during.includes('if (shown && !shown.demo && runInProgress(shown)) return shown'), 'the plan shown, never the demo')
+    assert.ok(during.includes('const inst = await planOnDisk($)') && during.includes('return inst && runInProgress(inst) ? inst : null'), 'else the plan read now')
   })
 
   // 1.1.0 (ticket of V31): a declaration file declares every runtime export of its module and no value the module lacks.

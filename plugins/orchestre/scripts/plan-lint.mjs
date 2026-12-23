@@ -442,6 +442,19 @@ if (config && config.shared_setup !== undefined) {
 if (config && config.default_mode !== undefined && !['auto', 'deviation', 'phase'].includes(config.default_mode)) errors.push(`orchestre.config.json: "default_mode" must be auto, deviation or phase, not ${JSON.stringify(config.default_mode)}`)
 // Wait for a ruling (0.21.0, DO2): how many minutes a task held by an open issue waits for its ruling; 0, never
 if (config && config.ruling_wait_minutes !== undefined && !(Number.isInteger(config.ruling_wait_minutes) && config.ruling_wait_minutes >= 0 && config.ruling_wait_minutes <= 60)) errors.push(`orchestre.config.json: "ruling_wait_minutes" must be an integer from 0 to 60 (15 when absent, 0 to never wait), not ${JSON.stringify(config.ruling_wait_minutes)}`)
+// Real data (1.1.0): the names the real-time guard refuses in a command of an agent during a run (hooks/guard-model.mjs). One
+// of the plan's own commands that holds one would be refused in the run: an error, on the tasks still to do
+if (config && config.real_data !== undefined) {
+  const names = config.real_data
+  if (!Array.isArray(names) || !names.every(n => typeof n === 'string' && n.trim().length >= 3)) errors.push(`orchestre.config.json: "real_data" must be a list of names of at least 3 characters (a host, a database, a dump file), not ${JSON.stringify(names)}`)
+  else {
+    const named = c => names.find(n => String(c).toLowerCase().includes(n.trim().toLowerCase()))
+    const check = (where, cs) => { for (const c of arr(cs)) { const n = named(c); if (n) errors.push(`${where}: \`${short(String(c))}\` names "${n}" of "real_data": the guard would refuse it during the run`) } }
+    for (const t of T.values()) if (!done(st[t.id] || 'todo')) check(t.id, t.verification)
+    check('orchestre.config.json: setup', config.setup)
+    if (config.shared_setup && typeof config.shared_setup === 'object') for (const [res, cs] of Object.entries(config.shared_setup)) check(`orchestre.config.json: shared_setup (${res})`, cs)
+  }
+}
 if (config && config.evaluator !== undefined && config.evaluator !== 'always') warnings.push(`orchestre.config.json: "evaluator" is indicative and only takes "always" (the evaluation is always systematic), not ${JSON.stringify(config.evaluator)}`)
 // Fable: allowed only if the user said so (fable: true). With fable: false, a remaining task on fable or an escalation
 // that contains it blocks, across the whole plan; without the setting (older plan), a warning makes the user decide

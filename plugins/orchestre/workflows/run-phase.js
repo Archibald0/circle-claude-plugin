@@ -36,7 +36,8 @@ export const meta = {
 //   task: tasks-in-progress, ready-not-launched, not-ready (the other tasks and why: dependency, shared resource, open prerequisite,
 //   wait for a ruling) and, for a task launched in a worktree, worktree (running or canOverlap). At each model choice of a fix:
 //   model-choice-call (model/effort the call returned; null with the note "skipped: text-only rejection" when V23 skips the call)
-//   and model-choice-ladder (model/effort the ladder gives, with the one chosen in the note). No decision, prompt or data of a step depends on them. With progress, the return also carries "run" (V15),
+//   and model-choice-ladder (model/effort the ladder gives, with the one chosen in the note). Since 1.1.0, not logged as "measures: …": pass-refused,
+//   challenge-survivors, wait, scope-copy-altered and post-merge-check. No decision, prompt or data of a step depends on them. With progress, the return also carries "run" (V15),
 //   the number of the run it opened, read from the line run-start printed that the plan reader copies: /orchestre:run pours
 //   the measures under that number, and pours nothing when the return carries no "run". With "run", the return also carries
 //   "pour" (1.1.0): the lines of the batch { run, records, harness } in the brace-free form of progress commands, which the
@@ -171,6 +172,8 @@ const closeCommands = E => {
   for (let at = 0; at < text.length;) {
     let lo = 1, hi = text.length - at
     while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (part(slices.length + 1, 999, text.slice(at, at + mid)).length <= CLOSE_PART_MAX - 2) lo = mid; else hi = mid - 1 }
+    // Never between the two halves of a character outside the BMP (an emoji): each half alone is altered on its way through the shell
+    if (at + lo < text.length && /[\uD800-\uDBFF]/.test(text[at + lo - 1]) && /[\uDC00-\uDFFF]/.test(text[at + lo])) lo--
     slices.push(text.slice(at, at + lo)); at += lo
   }
   return slices.map((s, i) => part(i + 1, slices.length, s))
@@ -722,7 +725,7 @@ async function finish(v) {
     // A clerk that throws must not lose the summary: issues and actions live only in the return value
     // Called outside ask: after the circuit breaker too, since run-end clears the steps of the interrupted tasks
     let g = null
-    const end = again => agent(pClerk(v, again), { label: 'run end · progress', agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: CLERK_S }).then(x => noted(RUN, 'clerk', x))
+    const end = again => agent(pClerk(v, again), { label: 'run end · progress', agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: CLERK_S }).then(x => noted(RUN, 'clerk:run-end', x))
     try {
       g = await end(false)
       if (altered(g)) { log('run end: run-end refused, payload altered in transit; run again'); g = await end(true) }
@@ -1065,7 +1068,7 @@ async function byClerk(t, step, what, call) {
   } catch (err) { if (err === INTERRUPT) throw err; g = { progress_ok: false, progress_error: `clerk failed: ${String(err)}` } }
   noteProgress(t.id, step, g || { progress_ok: false, progress_error: 'clerk without an answer' })
 }
-const noteStart = (t, model) => byClerk(t, 'worker', 'start', again => ask(pStart(t, model, again, startsWithout.get(t.id)), { label: `${t.id} · start`, agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: CLERK_S }).then(x => noted(t, 'clerk', x)))
+const noteStart = (t, model) => byClerk(t, 'worker', 'start', again => ask(pStart(t, model, again, startsWithout.get(t.id)), { label: `${t.id} · start`, agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: CLERK_S }).then(x => noted(t, 'clerk:start', x)))
 
 // Challenge of a task marked challenge: true (0.22.0, D9), after a successful evaluation. Returns the gaps: one per mutation
 // that no verification command detected, among the first MUTATIONS_MAX; a mutation of a test file is not counted, the
@@ -1088,7 +1091,7 @@ const challengeRecord = (t, trace) => {
   return counted.length ? [{ type: 'decision', severity: 'minor', description: `challenge of ${t.id}, mutations tried: ${counted.map(m => `${where(m)}, ${m.change}, ${m.result}`).join('; ')}` }] : []
 }
 async function challenge(t, r, trace) {
-  await byClerk(t, 'challenge', 'challenge step', again => ask(pChallengeStep(t, again), { label: `${t.id} · challenge · start`, agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: CLERK_S }).then(x => noted(t, 'clerk', x)))
+  await byClerk(t, 'challenge', 'challenge step', again => ask(pChallengeStep(t, again), { label: `${t.id} · challenge · start`, agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: CLERK_S }).then(x => noted(t, 'clerk:challenge', x)))
   const cmds = (t.verification || []).filter(c => !trace.forbidden.includes(c))
   const c = noted(t, 'challenge', await ask(pChallenge(t, r, cmds, trace.tried), { label: `${t.id} · challenge`, agentType: AG('challenger'), model: 'sonnet', effort: EFFORT.challenger, schema: CHALLENGE_S, isolation: 'worktree' }))
   if (!c || c.ok !== true || !Array.isArray(c.mutations)) {
@@ -1106,6 +1109,9 @@ async function challenge(t, r, trace) {
   // A pass that counted no mutation (an empty list, or only mutations of test files) challenged nothing: a blind spot, no rejection
   if (tried.length === onTests.length) trace.challengeBlind = `challenge of ${t.id}: no mutation tried`
   log(`${t.id}: challenge, ${tried.length} mutation(s) tried, ${survivors.length} not detected`)
+  // The survivors by the rank of their mutation in the pass, from 1
+  trace.passes = (trace.passes || 0) + 1
+  measure('challenge-survivors', { task: t.id, step: `pass ${trace.passes}`, value: survivors.length, unit: 'mutations', note: `${tried.length} tried${survivors.length ? `, not detected: ${survivors.map(m => tried.indexOf(m) + 1).join(', ')}` : ''}` })
   trace.mutation = survivors.length ? mutationOf(survivors[0]) : null
   return survivors.map(m => `mutation not detected by any verification command: ${where(m)}, ${oneLine(m.change)}`)
 }
@@ -1116,9 +1122,10 @@ async function challenge(t, r, trace) {
 // start. A wait that fails, or whose copy does not match its digest, leaves the task to start without its rulings, as in 0.20
 const waitOut = (x, t) => (x && typeof x === 'object' && x.task === t.id && ['settled', 'released', 'timeout'].every(k => Array.isArray(x[k])) && typeof x.again === 'boolean' && typeof x.digest === 'string' && x.digest === payloadDigest(x, 'digest') ? x : null)
 // The calls of a wait: { out } once it is over, { why } when it failed, null on the circuit breaker
+let waits = 0
 async function waitRuns(t, ids) {
-  const call = again => ask(pWait(t, ids, again), { label: `${t.id} · wait`, agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: WAIT_S }).then(x => noted(t, 'clerk', x))
-  let out = null, why = null
+  const call = again => ask(pWait(t, ids, again), { label: `${t.id} · wait`, agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: WAIT_S }).then(x => { calls++; return noted(t, 'clerk:wait', x) })
+  let out = null, why = null, calls = 0
   try {
     for (;;) {
       let w = await call(false)
@@ -1131,6 +1138,7 @@ async function waitRuns(t, ids) {
       if (!out.again) break
     }
   } catch (err) { if (err === INTERRUPT) return null; out = null; why = `clerk failed: ${String(err)}` }
+  measure('wait', { task: t.id, step: `wait ${++waits}`, value: calls, unit: 'calls', note: out ? ['settled', 'released', 'timeout'].filter(k => out[k].length).map(k => `${k}: ${out[k].join(', ')}`).join('; ') || null : short(why, 200) })
   return { out, why }
 }
 async function waitFor(t) {
@@ -1173,7 +1181,7 @@ async function runApply() {
   const ruledBefore = new Map(ruledFor)
   ruledFor.clear()
   let a
-  try { a = await exclusive(() => ask(pApplyRun(), { label: 'rulings · apply', agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: APPLY_RUN_S })).then(x => noted(RUN, 'clerk', x)) } catch (err) { a = err === INTERRUPT ? INTERRUPT : { progress_ok: false, progress_error: `clerk failed: ${String(err)}` } }
+  try { a = await exclusive(() => ask(pApplyRun(), { label: 'rulings · apply', agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: APPLY_RUN_S })).then(x => noted(RUN, 'clerk:apply', x)) } catch (err) { a = err === INTERRUPT ? INTERRUPT : { progress_ok: false, progress_error: `clerk failed: ${String(err)}` } }
   if (a === INTERRUPT) return
   noteProgress(null, 'apply', a || { progress_ok: false, progress_error: 'clerk without an answer' })
   if (!a || a.progress_ok !== true) return stopOn(humanIssue(by, 'Rulings not applied during the run', `progress.mjs apply ${a ? `failed: ${a.progress_error || 'result not reported'}` : 'without an answer (clerk)'}. Nothing of it is written; the rulings stay recorded: the next run applies them.`))
@@ -1246,6 +1254,7 @@ async function runTask(t, isolated) {
       trace.scopeUnread = null
       if (v && !scope && v.ok && !unknown.length) {
         log(`${t.id}: copy of plan-lint --scope that does not match its digest; second reading`)
+        measure('scope-copy-altered', { task: t.id, step: `attempt ${attempts}`, value: 1, unit: 'copies' })
         scope = scopeOf(await ask(pScope(t, r), { label: `${t.id} · scope · second reading`, agentType: AG('plan-reader'), model: 'haiku', effort: EFFORT['plan-reader'], schema: SCOPE_S }), t, r)
         if (!scope) {
           trace.scopeUnread = `scope of ${t.id} not checked: two copies of plan-lint --scope that do not match its digest (verifier, plan-reader); the files outside owned_files and the tests removed or skipped were left to the evaluator, from the diff`
@@ -1273,6 +1282,7 @@ async function runTask(t, isolated) {
         let invalid = null
         if (refusal) {
           log(`${t.id}: pass refused, ${refusal}; evaluation sent back`)
+          measure('pass-refused', { task: t.id, step: `attempt ${attempts}`, value: short(refusal, 300) })
           const again = noted(t, 'evaluation', await ask(pEval(t, r, facts, scope, refusal, challenged, earlier, held), { label: `${t.id} · evaluation · proofs`, agentType: AG('evaluator'), model: 'opus', effort: EFFORT.evaluator, schema: EVAL_S }))
           invalid = again && proofsRefused(again, v, r.path)
           e = invalid ? null : again
@@ -1330,6 +1340,7 @@ async function runTask(t, isolated) {
     // Check skipped (0.19.0): only for a task of the main checkout, whose merged tree is the one its verifier checked in the
     // same folder. In a worktree, the folder is not the verifier's: a skipped check there is a check not done
     const skipped = i.check_skipped === true, notRun = skipped && isolated
+    measure('post-merge-check', { task: t.id, value: skipped ? 'skipped' : (i.check_ok ?? i.ok) ? 'passed' : 'failed' })
     if (notRun || !(i.check_ok ?? i.ok)) {
       // Merge done but check failed or not run: the task stays merged and the run stops for a human
       const detail = notRun ? `post-merge check not run on ${INTEG} (${check}): skipped by the integrator for a task in a worktree, whose folder is not the verifier's` : `${setupOf(t).length ? 'setup or ' : ''}post-merge check failed on ${INTEG} (${check}): ${i.detail || 'failure'}`

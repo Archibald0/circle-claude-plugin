@@ -63,7 +63,7 @@ Each task also carries an `effort`, chosen along this grid, which holds for `/or
 - `medium` for a well-specified task on sonnet;
 - `high` for a hard or long task, or one on opus;
 - `xhigh` only with its reason written in `model_reason`;
-- never `max`: plan-lint accepts it, with a warning, and the template does not offer it.
+- never `max`: no measured run shows what it would gain. plan-lint accepts it, with a warning, for a plan whose author wants it, and the template does not offer it.
 
 A task without `effort` stays valid: its worker runs at `high`.
 
@@ -190,6 +190,7 @@ The test failures already present before the plan go in "Verified commands": the
   "ruling_wait_minutes": 15,
   "pilot_context_cap": 0.65,
   "language": "en",
+  "real_data": ["<production host, database or dump file no agent may name>"],
   "setup": ["<install the dependencies from the lockfile>", "<code generation>"],
   "shared_setup": { "<resource>": ["<setup of the shared service, for example the test database>"] }
 }
@@ -202,6 +203,7 @@ The test failures already present before the plan go in "Verified commands": the
 - `ruling_wait_minutes`: how long, in minutes, a task waits for the ruling of an open issue that its options would amend, and how long a run in `deviation` mode waits for the ruling of a major issue before stopping; an integer from 0 to 60, 15 when absent, 0 to never wait (plan-lint refuses anything else). A human issue is never waited for.
 - `pilot_context_cap`: share of the pilot session's context beyond which `/orchestre:run` offers to go on in a new session.
 - `language`: language of the free text (see "Language"), a short code such as `en` or `fr`; `"en"` when absent.
+- `real_data`: the names of the real data (production host, database, dump file), at least 3 characters each; during a run, the real-time guard refuses a Bash command of an agent that holds one, whatever the case. Leave it out when there is none. plan-lint refuses a `verification` or a setup command that names one. It does not see a program that reaches the data without its name in the command.
 - `setup`: commands of the project that bring a working folder up to date, without touching a shared service (dependencies, generated code). Each worker runs them once on its branch, the integrator after each merge, before the post-merge check. Without them, a worktree or a merge can keep stale dependencies or generated code.
 - `shared_setup`: for each resource declared by the tasks (`resources`), the commands that prepare that shared service (migration of the test database…). They only run for a task that declares the resource, hence under its lock.
 - Simple commands, like the verifications. The plugin knows no stack: it runs what the project declares.

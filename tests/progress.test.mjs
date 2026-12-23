@@ -2391,6 +2391,21 @@ process.exitCode = r.status
     assert.equal(R.clean(), '')
   })
 
+  await test('close (1.1.0): the files an amendment adds count as owned for its own option only: a path the option taken cites and only another option gives an owner to is refused', () => {
+    const R = repo('option-scope', { tasks: [{ id: 'T01' }, { id: 'T02' }], progress: PROGRESS_TEMPLATE(['T01', 'T02']), handoff: '# HANDOFF — option-scope\n' })
+    mkdirSync(join(R.root, 'src'), { recursive: true }); writeFileSync(join(R.root, 'src', 'keep.ts'), 'x\n'); R.git('add', '.'); R.git('commit', '-qm', 'src')
+    assert.equal(R.progress('run-start', { ...RUN, mode: 'auto' }).code, 0)
+    const before = R.read('tasks/T02-x.md')
+    const r = R.progress('close', { task: 'T01', status: 'merged', attempts: 1, branch: 'task/T01', issues: [{ title: 'Scope', auto: 'A', options: [
+      { id: 'A', description: 'Check it', amendments: [{ id: 'T02', reason: 'check', verification: ['`src/other/z.ts` exists'] }] },
+      { id: 'B', description: 'Own it', amendments: [{ id: 'T02', reason: 'own', owned_files: ['src/other/z.ts'] }] },
+    ] }] })
+    assert.equal(r.code, 0, r.err)
+    assert.deepEqual(JSON.parse(r.out).rejected.map(x => [x.id, x.issue]), [['src/other/z.ts', 'T01-1']])
+    assert.equal(R.read('tasks/T02-x.md'), before)
+    assert.equal(R.doc().issues[0].status, 'open')
+  })
+
   await test('run-end (0.20.0): keeps the rulings applied and the amendments discarded already noted in the run, adds those of the summary not there yet; triage still finds the ruling for superseded', () => {
     const R = repo('run-end', { tasks: [{ id: 'T01' }, { id: 'T02' }, { id: 'T05' }], progress: PROGRESS_TEMPLATE(['T01', 'T02', 'T05']).replace('| T05 | Task T05 | 1 | 1A | — | sonnet | todo |', '| T05 | Task T05 | 1 | 1A | — | sonnet | cancelled |'), handoff: '# HANDOFF — run-end\n' })
     // Run 1: an automatic decision on T01, "Choice"

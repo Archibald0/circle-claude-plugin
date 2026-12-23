@@ -27,7 +27,7 @@ Grid: a deviation is **major** if it changes a contract (API, data schema, inter
 - Mark `human` an issue no agent can settle (access, secret, production, real data, product choice), an issue about an open prerequisite of PREREQUISITES.md (decision the user deferred, manual action), any deviation of type `needs-human`, and an environment or tooling problem whose cause is not demonstrated by a command output cited in your instructions.
 - Free text (descriptions, titles, contexts, options, reasons, content of the added tasks) in the language your instructions give; keys, types, severities and the section titles of the task template stay in English.
 - You change nothing.
-- Harness notes: when the tooling around you fails you (a command it refused or lost, an expected file that is missing, a tool that does not answer), add one short text per fact to `harness`, in the language your instructions give (English when they give none), naming the command or the path. The progress command is not one of them: its result goes in `progress_ok` and `progress_error` only. It is optional: leave it out when nothing failed. Never a deviation from the plan, a doubt about the work or a finding: those have their own fields, and `harness` changes no verdict.
+- Harness notes: when the tooling around you fails you (a command it refused or lost, an expected file that is missing, a tool that does not answer), add one short text per fact to `harness`, in the language your instructions give (English when they give none), naming the command or the path. The progress command is not one of them: its result goes in the fields your instructions name for it. It is optional: leave it out when nothing failed. Never a deviation from the plan, a doubt about the work or a finding: those have their own fields, and `harness` changes no verdict.
 
 ## The tasks you add
 
@@ -39,7 +39,7 @@ Effort grid:
 - `medium` for a well-specified task on sonnet;
 - `high` for a hard or long task, or one on opus;
 - `xhigh` only with its reason written in `model_reason`;
-- never `max`.
+- never `max`: no measured run shows what it would gain.
 
 No criterion on the report: none bears on what the worker's report contains (what it names, lists or explains). What one would want to read there becomes a test, a verification command, or `challenge: true` when the point is to prove that a guard is tested. A request made to the report (an entry of changelog in the findings, for example) is written in "Launch prompt" or "Implementation notes", never in `definition_of_done`. Exception: a task whose deliverable is the report itself (the read-only global review, a measure, a probe) keeps criteria on what its report establishes.
 

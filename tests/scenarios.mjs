@@ -2009,6 +2009,7 @@ await test('SC4: proofs — a pass without proofs is sent back once with the rea
   assert.deepEqual(progressCommands(back.prompt), [], 'no second step command')
   assert.deepEqual([back.opts.agentType, back.opts.model, back.opts.schema.properties.proofs.items.properties.by.enum], ['orchestre:evaluator', 'opus', ['diff', 'test', 'command', 'report']])
   assert.ok(a.logs.includes('T00: pass refused, pass without proofs; evaluation sent back'), a.logs.join('\n'))
+  assert.deepEqual(a.res.measures.filter(x => ['pass-refused', 'post-merge-check'].includes(x.measure)).map(x => [x.measure, x.task, x.step ?? null, x.value]), [['pass-refused', 'T00', 'attempt 1', 'pass without proofs'], ['post-merge-check', 'T00', null, 'passed']])
   const first = byLabel(a.calls, 'T00 · evaluation')[0].prompt
   // The contract of the proofs is the evaluator's rule, which its prompt cites (M6 of the prompts audit, 1.1.0)
   assert.ok(first.includes('Return the verdict, the gaps and the proofs by your rules.') && !first.includes('On a pass, return'))
@@ -2373,6 +2374,15 @@ await test('CP3: close in parts — a part whose _digest reads as a number, writ
   assert.equal(Math.max(...sizes.filter(c => c.length === 1).map(c => c[0].length)), PART_MAX, 'the longest close in one command')
   assert.ok(sizes.at(-1).length > 1, 'a close over the limit goes in parts')
 })
+await test('CP4: close in parts — a text made of emoji is never cut between the two halves of one, whatever the offset; the parts give the close back', () => {
+  for (let k = 0; k < 4; k++) {
+    const E = { task: 'T00', status: 'merged', entries: [{ type: 'debt', severity: 'minor', description: `${'x'.repeat(k)}${'\u{1F600}'.repeat(9000)}` }] }
+    const cmds = closeCommandsOf(E)
+    assert.ok(cmds.length > 5 && cmds.every(c => c.length <= PART_MAX), `${cmds.length} commands`)
+    for (const c of cmds) assert.equal(Buffer.from(c, 'utf8').toString('utf8'), c, `offset ${k}: half a character in a part`)
+    assert.deepEqual(joinedClose(cmds.map(parse)), E, `offset ${k}`)
+  }
+})
 await test('CL4: close — its output is read back through its digest: an altered copy, or the copy of another close, stops for a human; a faithful one gives rejected and discarded', async () => {
   const out = (x = {}) => { const o = { task: 'T00', status: 'merged', commit: 'p1', rejected: [], discarded: [], issues: [], pending: [], message: 'T00 merged', ...x }; return { ...o, digest: payloadDigest(o, 'digest') } }
   for (const [name, close] of [['CL4 altered', { ...out({ rejected: [{ id: 'T00C', reason: 'r' }] }), rejected: [] }], ['CL4 other task', out({ task: 'T01' })], ['CL4 other status', out({ status: 'blocked' })], ['CL4 none', undefined]]) {
@@ -2690,6 +2700,21 @@ await test('CL9B: real progress.mjs, autonomous — the decided option amends T0
     assert.deepEqual(launched.filter(l => l.code !== 0), [])
     assert.deepEqual(closeOf(launched).rejected, [])
     assert.ok(fs.readFileSync(join(P, 'tasks', 'T01-x.md'), 'utf8').includes(FILE), 'the amendment is written in the task')
+  } finally { fs.rmSync(D.root, { recursive: true, force: true }) }
+})
+await test('CL9C: real progress.mjs, autonomous — the other option amends T01 to own the file the decided one cites: it does not count, the decision is refused and T01 is unchanged', async () => {
+  const D = toyRepo()
+  try {
+    const FILE = 'src/schema/user.ts', P = join(D.root, 'plans', 'p'), t01 = fs.readFileSync(join(P, 'tasks', 'T01-x.md'), 'utf8')
+    fs.mkdirSync(join(D.root, 'src'), { recursive: true })
+    const AUTO = { title: 'Schema owner', context: 'c', options: [
+      { id: 'A', description: 'T01 checks the schema', recommended: true, amendments: [{ id: 'T01', verification: ['`' + FILE + '` is read by the schema test'], reason: 'checks the schema' }] },
+      { id: 'B', description: 'T01 owns the schema', recommended: false, amendments: [{ id: 'T01', owned_files: [FILE], reason: 'owns the schema' }] }] }
+    const { launched } = await play('CL9C', D, {
+      'plan-reader': [onlyT0()], 'T00 · worker': [report(0, { findings: [], deviations: DEVIATION })], 'T00 · verification': [ok(1)], 'T00 · evaluation': [{ verdict: 'pass' }], 'T00 · merge': [MOK],
+      'T00 · replanning': [{ major: true, entries: [], issues: [AUTO] }], 'T00 · progress': [SOK], 'run end · progress': [{ commit: '', detail: '' }] }, { mode: 'auto' })
+    assert.deepEqual(closeOf(launched).rejected.map(x => x.id), [FILE])
+    assert.equal(fs.readFileSync(join(P, 'tasks', 'T01-x.md'), 'utf8'), t01)
   } finally { fs.rmSync(D.root, { recursive: true, force: true }) }
 })
 await test('CL11: real progress.mjs, autonomous — the close of CL8 refused twice: its context lists every HANDOFF line the accepted close writes; the automatic decision is not taken, its issue open in open_issues and progress.json', async () => {
@@ -3934,9 +3959,9 @@ await test('HN1: harness notes of a worker, a verifier, an evaluator, a challeng
   assert.deepEqual(a.res.harness, { T05: [
     { step: 'worker', note: '`git fetch` refused by the tooling' }, { step: 'verification', note: 'the file `.env.test` the command reads is missing' },
     { step: 'evaluation', note: 'Read of `src/secret.ts` refused' }, { step: 'fix 1', note: '`pnpm test` lost its output' },
-    { step: 'evaluation', note: 'the tool Grep does not answer' }, { step: 'clerk', note: '`progress.mjs step` waited for the lock' }, { step: 'challenge', note: 'the worktree has no `node_modules`' }, { step: 'merge', note: '`git switch` took 3 tries' },
+    { step: 'evaluation', note: 'the tool Grep does not answer' }, { step: 'clerk:challenge', note: '`progress.mjs step` waited for the lock' }, { step: 'challenge', note: 'the worktree has no `node_modules`' }, { step: 'merge', note: '`git switch` took 3 tries' },
     { step: 'progress', note: '`DISCOVERY.md` was refused by the tooling' }],
-    run: [{ step: 'reader', note: '`plan-lint` printed a warning on its error output' }, { step: 'clerk', note: 'the commit of `PROGRESS.md` took 20 s' }] })
+    run: [{ step: 'reader', note: '`plan-lint` printed a warning on its error output' }, { step: 'clerk:run-end', note: 'the commit of `PROGRESS.md` took 20 s' }] })
   assert.ok(!('harness' in b.res), 'without a note, no key')
   assert.deepEqual(noNotes(a.res), noNotes(b.res), 'the rest of the return is the same')
   // The pour (1.1.0) carries the notes with the measures; without a note, the same batch without them

@@ -4,7 +4,7 @@
 // Usage: node tests/settings.test.mjs
 import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, statSync, symlinkSync, cpSync, utimesSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -294,6 +294,18 @@ try {
     const s = readJson(local(r))
     for (const k of kept) assert.ok(s.permissions.allow.includes(k), k)
     assert.equal(json(r, ['check']).j.complete, true)
+  })
+
+  test('files of the manual install of v0.5 (1.1.0): named as a warning, the check still complete; other files of the same folders are not', () => {
+    const r = newRepo()
+    write(local(r), { ...TEMPLATE, permissions: { allow: [...TEMPLATE.permissions.allow, ...OWN], deny: TEMPLATE.permissions.deny } })
+    const put = f => { mkdirSync(dirname(join(r.d, f)), { recursive: true }); writeFileSync(join(r.d, f), 'x') }
+    const named = () => json(r, ['check']).j.warnings.filter(w => w.includes('manual install'))
+    put('.claude/skills/other/SKILL.md'); put('.claude/workflows/mine.js')
+    assert.deepEqual(named(), [])
+    put('.claude/skills/lancer/SKILL.md'); put('.claude/workflows/executer-phase.js'); put('.claude/orchestre/plan-lint.mjs')
+    assert.deepEqual(named(), ['.claude/skills/lancer/SKILL.md, .claude/workflows/executer-phase.js, .claude/orchestre/plan-lint.mjs (manual install of v0.5 and earlier): duplicates of the plugin, which /orchestre:install offers to remove'])
+    assert.equal(json(r, ['check']).code, 0, 'a warning blocks nothing')
   })
 
   test('not valid JSON, or not settings: exit 2, the file and the error named, nothing written', () => {

@@ -2485,6 +2485,24 @@ test('real-time guard (V28): a pilot in the background (a session that draws not
   expect(ran).toEqual(['w1: git -C /repo push'])
 })
 
+test('real data (1.1.0): during a run, an agent\'s command that holds a name of real_data is refused; not the pilot\'s, nor without the list, nor once the list no longer names it', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  const w = world(on)
+  const ran = beneath(on)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  const command = 'psql -h DB.prod.example.com'
+  const call = async (agentId?: string) => (await $.tool.call({ tool: 'Bash', command, ...(agentId ? { agentId } : {}) })).deny
+  expect(await call('w1')).toBe('ran beneath')
+  w.config.text = JSON.stringify({ real_data: ['db.prod.example.com'] })
+  w.config.mtime = 2
+  expect(await call('w1')).toMatch(/^orchestre: this command names real data the project protects /)
+  expect(await call()).toBe('ran beneath')
+  w.config.text = JSON.stringify({ real_data: ['another.host'] })
+  w.config.mtime = 3
+  expect(await call('w1')).toBe('ran beneath')
+  expect(ran).toEqual([`w1: ${command}`, `main: ${command}`, `w1: ${command}`])
+})
+
 test('real-time guard (V28, DO7): a guard in error lets the call through, the deny rules of the settings staying the guard', async ($, on) => {
   mock.clock(on, { now: T0 })
   // Run 1 in progress on disk, as in the background pilot above, where the same call is refused; here $.state cannot be read,

@@ -47,7 +47,7 @@ try {
   await test('the three kinds of records: tokens summed by run, pilot, model, agent, task and step; silences; workflow measures; plugin version and pilot model on the run', () => {
     const R = repo()
     const r = R.add({ records: [
-      { kind: 'tokens', run: 1, pilot_model: 'claude-opus-5-5', sums: [sums(null, 'claude-opus-5-5', 2), sums('a1', 'claude-sonnet-4-6', 3, { task: 'T01', step: 'worker' }), sums('a2', 'claude-haiku-4-5', 1)] },
+      { kind: 'tokens', run: 1, pilot_model: 'claude-opus-5-5', sums: [sums(null, 'claude-opus-5-5', 2), sums('a1', 'claude-sonnet-4-6', 3, { task: 'T01', step: 'worker', role: 'orchestre:worker', effort: 'high' }), sums('a2', 'claude-haiku-4-5', 1)] },
       { kind: 'silence', run: 1, task: 'T01', step: 'worker', from: '2026-12-15T10:00:00+01:00', cause: 'no activity' },
       { kind: 'workflow', run: 1, measure: 'agents', value: 9 },
     ] })
@@ -63,7 +63,7 @@ try {
     assert.deepEqual(run.tokens.pilot, { requests: 2, input_tokens: 20, output_tokens: 4, cache_read_input_tokens: 200, cache_creation_input_tokens: 10 })
     assert.deepEqual(Object.keys(run.tokens.models).sort(), ['claude-haiku-4-5', 'claude-opus-5-5', 'claude-sonnet-4-6'])
     assert.equal(run.tokens.models['claude-sonnet-4-6'].requests, 3)
-    assert.deepEqual(run.tokens.agents.a1, { task: 'T01', step: 'worker', model: 'claude-sonnet-4-6', requests: 3, input_tokens: 30, output_tokens: 6, cache_read_input_tokens: 300, cache_creation_input_tokens: 15 })
+    assert.deepEqual(run.tokens.agents.a1, { task: 'T01', step: 'worker', role: 'orchestre:worker', parent: null, effort: 'high', model: 'claude-sonnet-4-6', requests: 3, input_tokens: 30, output_tokens: 6, cache_read_input_tokens: 300, cache_creation_input_tokens: 15 })
     assert.deepEqual([run.tokens.agents.a2.task, run.tokens.agents.a2.step], [null, null])
     assert.deepEqual(run.tokens.tasks, { T01: { worker: { requests: 3, input_tokens: 30, output_tokens: 6, cache_read_input_tokens: 300, cache_creation_input_tokens: 15 } } })
     assert.deepEqual(run.silences, [{ task: 'T01', step: 'worker', agent: null, from: '2026-12-15T10:00:00+01:00', to: null, cause: 'no activity' }])
@@ -73,7 +73,7 @@ try {
     // the same task, step, agent and start is replaced (it ended); another run comes in order; an agent tied to a task
     // without a step, or to a step without a task, counts per agent but not per task
     assert.equal(R.add({ records: [
-      { kind: 'tokens', run: 1, sums: [sums('a2', 'claude-haiku-4-5', 1, { task: 'T01', step: 'verification' }), sums(null, 'claude-opus-5-5', 1)] },
+      { kind: 'tokens', run: 1, sums: [sums('a2', 'claude-haiku-4-5', 1, { task: 'T01', step: 'verification', role: 'orchestre:verifier', parent: 'a1' }), sums(null, 'claude-opus-5-5', 1)] },
       { kind: 'silence', run: 1, task: 'T01', step: 'worker', from: '2026-12-15T10:00:00+01:00', to: '2026-12-15T10:12:00+01:00', cause: 'no activity' },
       { kind: 'tokens', run: 3, sums: [] },
       { kind: 'tokens', run: 2, sums: [sums(null, 'claude-opus-5-5', 1), sums('a3', 'claude-sonnet-4-6', 1, { task: 'T02' }), sums('a4', 'claude-sonnet-4-6', 1, { step: 'worker' })] },
@@ -189,6 +189,7 @@ try {
       [{ kind: 'cost', run: 1 }, /record\.kind: "cost" is not one of tokens, silence, workflow/],
       [{ kind: 'tokens', run: 0, sums: [] }, /record\.run: an integer from 1 is expected/],
       [{ kind: 'tokens', run: 1, sums: [{ ...sums(null, 'm', 1), output_tokens: -1 }] }, /record\.sums\[0\]\.output_tokens: an integer from 0 is expected/],
+      [{ kind: 'tokens', run: 1, sums: [sums('a1', 'm', 1, { role: 3 })] }, /record\.sums\[0\]\.role: a text or null is expected/],
       [{ kind: 'tokens', run: 1, sums: [{ ...sums(null, '', 1) }] }, /record\.sums\[0\]\.model: a text is expected/],
       [{ kind: 'silence', run: 1, task: 'T01', step: 'worker', from: 'yesterday', cause: 'x' }, /record\.from: a date is expected/],
       [{ kind: 'silence', run: 1, task: 'T01', step: 'worker', from: '2026-12-15T10:00:00+01:00', cause: '' }, /record\.cause: a text is expected/],

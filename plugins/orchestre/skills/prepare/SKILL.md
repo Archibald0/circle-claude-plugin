@@ -46,7 +46,7 @@ Delegate the exploration to subagents and keep only their conclusions:
 
 - existing context: `CLAUDE.md`, `AGENTS.md`, `.claude/rules/`, skills of the project or of the organization, README, manifests and CI;
 - areas of the code the goal touches, data model and migrations;
-- what the tests share (local database, port, service) and the real data present on the machine (dumps, production copies), spotted by the configuration and the file names: no task will touch them;
+- what the tests share (local database, port, service) and the real data present on the machine (dumps, production copies), spotted by the configuration and the file names: no task will touch them, and their names go in `real_data` of `orchestre.config.json`, shown to the user;
 - installation, lint, build and test commands.
 
 Then the baseline of the tests: run them once and note the failures already present, only if they write into no shared database (such as the development database) and read no real data. Otherwise, do not run them: ask the user to run them themselves with `!` and to paste the outcome.

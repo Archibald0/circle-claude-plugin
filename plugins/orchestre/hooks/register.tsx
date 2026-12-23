@@ -51,10 +51,10 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Action, Card, ItemRef, LastAction, LaunchInput, Life, Snapshot, Line, Section } from '../types'
 import { FRAME_COUNT, DEMO_FRAME_MS, DEMO_PLAN, demoEnd, demoSnapshot, frameAt } from './demo.mjs'
-import { WRITE_MS, newCounter, noteTie, count, batches, usageCommand } from './usage-model.mjs'
+import { batches, count, knows, newCounter, noteTie, noteWho, usageCommand, WRITE_MS } from './usage-model.mjs'
 import { newActivity, touch, begin, finish, taskActivity, limitOf, reconcile } from './silence-model.mjs'
 import { settingsOf } from './settings-model.mjs'
-import { refusal } from './guard-model.mjs'
+import { dataRefusal, refusal } from './guard-model.mjs'
 import type { Limit, OpenSilence } from './silence-model.mjs'
 import { IMPORTANT_TOAST_MS, DETAILS_GAP, DETAILS_LABEL, DETAILS_RESERVE, HIDE_GAP, HIDE_LABEL, HIDE_RESERVE, CLOSE_LABEL, FORMAT, FORMATS, LEGACY_FORMATS, IMAGE_MS, banner, plainText, changes, cut, since, formatOf, isImportant, statusLine, normalize, news, pane, activeRun, runInProgress, runStartedSince, suffix, stateText, yourTurnItems, mergedTexts, launchConfig, receiptId, receiptRun, receiptEnds, receiptLines, hasKeys, fitted } from './view-model.mjs'
 
@@ -599,7 +599,7 @@ export const register: Register = (on, options) => {
     on('turn.step', async function* ($, e, next) {
       const r = yield* next(e)
       await noteActivity($, e.agentId)
-      if (r?.usage) void tally($, e.agentId ?? null, e.model, r.usage).catch(() => undefined)
+      if (r?.usage) void tally($, e.agentId ?? null, e.model, r.usage, e.effort).catch(() => undefined)
       return r
     })
   } catch { /* no turn.step on this engine: nothing is counted */ }
@@ -620,8 +620,12 @@ export const register: Register = (on, options) => {
   // Registered before the other tool.call hooks of the mod, which run beneath it: its .catch answers for its own failure
   try {
     on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-      const said = e.agentId ? refusal((e as { command?: unknown }).command) : null
+      const command = (e as { command?: unknown }).command, said = e.agentId ? refusal(command) : null
       if (said && (await duringRun($))) return { deny: said }
+      // The real data the plan declares (1.1.0): its configuration is only read during a run
+      const inst = e.agentId ? await runningPlan($) : null
+      const data = inst ? dataRefusal(command, await realDataOf($, inst)) : null
+      if (data) return { deny: data }
       return next(e)
     }).catch(($, e, next) => next(e))
   } catch { /* no tool.call on this engine: the deny rules of the settings alone */ }
@@ -667,7 +671,12 @@ const counter = newCounter()
 let pourTimer: ReturnType<EngineInterface['clock']['after']> | null = null
 let pouring: Promise<void> = Promise.resolve()
 
-async function tally($: EngineInterface, agentId: string | null, model: string, usage: object): Promise<void> {
+async function tally($: EngineInterface, agentId: string | null, model: string, usage: object, effort?: string | number): Promise<void> {
+  if (agentId) {
+    // Its type and its parent (1.1.0): asked for until the engine lists it; an engine without the list leaves them null
+    const info = knows(counter, agentId) ? null : (await $.agent.list().catch(() => [])).find(a => a.id === agentId)
+    noteWho(counter, agentId, info, effort)
+  }
   if (!count(counter, { t: await $.clock.now(), agentId, model, usage })) return
   // One write at most every 30 s: the first request after a write arms the next one
   pourTimer ??= $.clock.after(WRITE_MS, () => { pourTimer = null; void pour($) })
@@ -712,11 +721,26 @@ async function planOnDisk($: EngineInterface): Promise<Snapshot | null> {
 // A run of the plan is in progress, for the real-time guard (V28): the plan shown when its run is in progress, else the
 // progress.json of the plan read now (a session that draws nothing, a pilot in the background, the demo shown, a plan just
 // started); the demo is never a run
-async function duringRun($: EngineInterface): Promise<boolean> {
+async function runningPlan($: EngineInterface): Promise<Snapshot | null> {
   const shown = await read($, snapshot)
-  if (shown && !shown.demo && runInProgress(shown)) return true
+  if (shown && !shown.demo && runInProgress(shown)) return shown
   const inst = await planOnDisk($)
-  return !!inst && !!runInProgress(inst)
+  return inst && runInProgress(inst) ? inst : null
+}
+async function duringRun($: EngineInterface): Promise<boolean> {
+  return !!(await runningPlan($))
+}
+
+// `real_data` of the plan's orchestre.config.json (1.1.0): the names the guard refuses in a command, read again only when the
+// file changes; absent or unreadable: none
+let dataSeen: { file: string; mtime: number; names: unknown } | null = null
+async function realDataOf($: EngineInterface, inst: Snapshot): Promise<unknown> {
+  const base = await repoRoot($)
+  const file = base ? `${base}/${inst.dir || `plans/${inst.plan}`}/orchestre.config.json` : null
+  const st = file ? await $.fs.stat(file).catch(() => null) : null
+  if (!file || !st) return null
+  if (!dataSeen || dataSeen.file !== file || dataSeen.mtime !== st.mtimeMs) dataSeen = { file, mtime: st.mtimeMs, names: ((await readJson($, file)) as { real_data?: unknown } | null)?.real_data }
+  return dataSeen.names
 }
 
 // ─── Sign of life (0.27.0) ──────────────────────────────────────────────────────────────────────────────────────────
