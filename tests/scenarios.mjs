@@ -383,7 +383,7 @@ await test('S2b: cited task of another phase, known to plan-lint → applied, fi
   const { res, calls, q } = await scenario('S2b', { 'plan-reader': [pl], ...t00(DEVIATION), 'T00 · replanning': [rp], 'T00 · progress': [SOK], ...t01() }, { mode: 'auto' })
   assert.equal(res.auto_decisions.length, 1); assert.equal(res.status, 'finished')
   const sc = byLabel(calls, 'T00 · progress')[0].prompt
-  assert.ok(sc.includes('test -e') && sc.includes('T07 will reread docs/DEPLOY.md'), 'scribe: check of the files cited by the auto-decision')
+  assert.ok(sc.includes('ls -d') && sc.includes('T07 will reread docs/DEPLOY.md'), 'scribe: check of the files cited by the auto-decision')
   assert.ok(!byLabel(calls, 'T00 · replanning')[0].prompt.includes('last phase of the plan'), 'not the last phase')
   drained('S2b', q)
 })
@@ -778,7 +778,7 @@ await test('V1: progress — the plan reader opens the run, each agent first run
   const [re] = progressOf(calls, 'run end · progress')
   assert.deepEqual([re.cmd, re.E.status, re.E.not_started, re.E.open_issues], ['run-end', 'finished', [], []])
   assert.deepEqual(re.E.tasks, [{ id: 'T00', status: 'merged', attempts: 1, branch: 'task/T00' }], 'summary without the workers\' summaries')
-  for (const x of ['1. `git switch plan/p`', '`git diff --quiet HEAD -- plans/p/PROGRESS.md`', '`git commit -m "progress: end of the run of phase 1" -- plans/p/PROGRESS.md`']) assert.ok(clerk[0].prompt.includes(x), 'clerk: ' + x)
+  for (const x of ['1. `git switch plan/p`', '`git diff --name-only HEAD -- plans/p/PROGRESS.md`', '`git commit -m "progress: end of the run of phase 1" -- plans/p/PROGRESS.md`']) assert.ok(clerk[0].prompt.includes(x), 'clerk: ' + x)
   assert.ok(!clerk[0].prompt.includes('git add'), 'the clerk only commits PROGRESS.md')
   assert.deepEqual([byLabel(calls, 'plan-reader')[0].opts.schema.required, byLabel(calls, 'T00 · progress')[0].opts.schema.required, byLabel(calls, 'T00 · worker')[0].opts.schema.required], [['ok', 'tasks', 'all', 'max_phase', 'digest', 'run_start_ok', 'run_start_output', 'apply_ok'], ['progress_ok'], ['status', 'summary', 'branch', 'path']], 'result required only where it decides what follows')
   drained('V1', q)
@@ -809,7 +809,7 @@ await test('V2: progress — fix and its rejection, escaped text; full close in 
       { ...A, added_tasks: [{ id: 'T00C', title: 'Rule d test', phase: 1, content: '---\nid: T00C\nphase: 1\nmodel: sonnet\n---\n' }] }, B] }],
     replanning: true })
   const sc = byLabel(calls, 'T00 · progress')[0].prompt
-  assert.ok(sc.includes('Decisions taken automatically in this close: ["UpdateUserSchema contract: Keep optional and test rule (d)"]') && sc.includes('(`test -e <path>`)') && sc.includes('Return in "missing" each path'))
+  assert.ok(sc.includes('Decisions taken automatically in this close: ["UpdateUserSchema contract: Keep optional and test rule (d)"]') && sc.includes('(`ls -d <path>`)') && sc.includes('Return in "missing" each path'))
   assert.ok(!sc.includes('plan-lint.mjs') && !sc.includes('- HANDOFF.md') && !sc.includes('New tasks: create them'), 'neither plan-lint, nor HANDOFF.md, nor a task for the scribe')
   assert.deepEqual(progressOf(calls, 'T01 · progress')[1].E, { task: 'T01', status: 'merged', attempts: 1, branch: 'task/T01' }, 'nothing of T00 in the close of T01')
   const re = progressOf(calls, 'run end · progress')[0].E
@@ -1539,7 +1539,7 @@ await test('W9: shell — plan path with a space quoted in the plan-lint and cle
   assert.equal(res.status, 'finished')
   assert.ok(byLabel(calls, 'plan-reader')[0].prompt.includes('`node /plug/scripts/plan-lint.mjs "plans/my plan" --reader --phase 1 --integration plan/p`'))
   const g = byLabel(calls, 'run end · progress')[0].prompt
-  assert.ok(g.includes('`git diff --quiet HEAD -- "plans/my plan/PROGRESS.md"`') && g.includes('-- "plans/my plan/PROGRESS.md"`, which only commits'))
+  assert.ok(g.includes('`git diff --name-only HEAD -- "plans/my plan/PROGRESS.md"`') && g.includes('-- "plans/my plan/PROGRESS.md"`, which only commits'))
   assert.ok(g.includes('worktrees.mjs clean "plans/my plan"`'))
   const m = byLabel(calls, 'T00 · merge')[0].prompt
   assert.ok(m.includes(`-m "task T00: Add '--json' 'flag' for HOME  paths"\``), m.split('\n')[0])
@@ -1890,7 +1890,7 @@ await test('Z1: post-merge check skipped (0.19.0) — a task of the main checkou
   assert.equal(res.stop_issue, undefined); assert.deepEqual(res.open_issues, [])
   const m = byLabel(calls, 'T00 · merge')[0]
   assert.ok(m.opts.schema.properties.check_skipped, 'integrator: check_skipped in the schema')
-  const at = m.prompt.indexOf('`git diff --quiet task/T00 HEAD`')
+  const at = m.prompt.indexOf('`git diff --name-only task/T00 HEAD`')
   assert.ok(at > m.prompt.indexOf('return merged=true') && at < m.prompt.indexOf('this check command'), 'comparison after the merge, before the check')
   assert.ok(m.prompt.includes('run neither the setup nor the check below, and return check_skipped=true, check_ok=true and ok=true'))
   assert.ok(logs.includes(`T00: ${SKIP}`), logs.join('\n'))
@@ -1913,7 +1913,7 @@ await test('Z2: post-merge check of a task in a worktree — never offered to sk
   for (const id of ['T02', 'T03']) {
     const mg = byLabel(calls, `${id} · merge`)[0].prompt
     assert.ok(mg.includes(`git worktree remove "/wt/${id}"`), `${id}: in a worktree`)
-    assert.ok(!mg.includes('git diff --quiet') && !mg.includes('check_skipped'), `${id}: no offer to skip the check`)
+    assert.ok(!mg.includes('git diff --name-only') && !mg.includes('check_skipped'), `${id}: no offer to skip the check`)
   }
   assert.equal(res.status, 'awaiting-ruling'); assert.equal(res.tasks.find(t => t.id === 'T02').status, 'merged')
   assert.equal(res.stop_issue.title, 'Post-merge check failed after T02'); assert.equal(res.stop_issue.human, true)
@@ -2193,7 +2193,7 @@ await test('CL1: close — without a finding nor a flaky test, one single haiku 
   const p = cs[0].prompt
   assert.ok(p.startsWith('Close of the task T00 of the plan plans/p, in the main checkout, the switch first and the close command last:\n1. `git switch plan/p`. If it fails, run nothing else'), p.slice(0, 200))
   assert.ok(p.indexOf('`git switch plan/p`') < p.indexOf('progress.mjs close'), 'the switch before close')
-  assert.ok(!p.includes('DISCOVERY.md:') && !p.includes('Language:') && !p.includes('test -e'), 'nothing to write, no free text, no auto-decision')
+  assert.ok(!p.includes('DISCOVERY.md:') && !p.includes('Language:') && !p.includes('ls -d'), 'nothing to write, no free text, no auto-decision')
   assert.ok(p.includes('Never write HANDOFF.md, PROGRESS.md, a task or an amendment yourself, and make no commit: the close command does.'))
   assert.ok(p.includes('return it in "close" exactly as printed, every field and every value, `digest` included'))
   drained('CL1', q)

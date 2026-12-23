@@ -317,18 +317,18 @@ try {
     const pm = WF.slice(WF.indexOf('const pMerge = '), WF.indexOf('\n// Choice of the model'))
     assert.ok(pm.length > 0, 'workflow: pMerge')
     // The comparison: given only for a task of the main checkout
-    const cmp = pm.match(/\$\{isolated \? '' : `\nThen compare the tree of \$\{INTEG\} with the verified branch: \\`(git diff --quiet \$\{r\.branch\} HEAD)\\`/)
+    const cmp = pm.match(/\$\{isolated \? '' : `\nThen compare the tree of \$\{INTEG\} with the verified branch: \\`(git diff --name-only \$\{r\.branch\} HEAD)\\`/)
     assert.ok(cmp, 'pMerge: the comparison only for a task of the main checkout')
-    // Code 0: the values returned
+    // No output: the values returned
     const values = s => [...s.matchAll(/([a-z_]+)=(true|false)/g)].map(m => m[0]).sort()
-    const wf0 = pm.match(/Code 0: [^`]*?return ([^.]*)\./)
-    assert.ok(wf0, 'code 0 of the comparison')
+    const wf0 = pm.match(/No output: [^`]*?return ([^.]*)\./)
+    assert.ok(wf0, 'no output of the comparison')
     assert.deepEqual(values(wf0[1]), ['check_ok=true', 'check_skipped=true', 'ok=true'])
-    // Any other code: no check_skipped; and the workflow takes a skipped check in a worktree as a check not done
-    assert.ok(pm.includes('Any other code: go on below, without check_skipped.'), 'any other code')
+    // Any output or a failure: no check_skipped; and the workflow takes a skipped check in a worktree as a check not done
+    assert.ok(pm.includes('If it prints a file or fails: go on below, without check_skipped.'), 'any output')
     assert.ok(WF.includes('const skipped = i.check_skipped === true, notRun = skipped && isolated'), 'workflow: check_skipped read for the main checkout only')
     // The procedure of the merge is the prompt's; the agent keeps what holds at every merge
-    for (const x of ['check_skipped', 'Merge `--no-ff`', 'git diff --quiet']) assert.ok(!INTEG.includes(x), `integrator.md repeats the procedure of pMerge: ${x}`)
+    for (const x of ['check_skipped', 'Merge `--no-ff`', 'git diff --name-only']) assert.ok(!INTEG.includes(x), `integrator.md repeats the procedure of pMerge: ${x}`)
     for (const x of ['- A failed setup or check never undoes the merge; neither commit nor undo what a setup changed.', 'Never resolve a conflict yourself.', 'never with `--force` nor by deleting its folder']) assert.ok(INTEG.includes(x), `integrator.md: ${x}`)
   })
 
@@ -800,7 +800,7 @@ try {
     // The clerk (L1 of the prompts audit, 1.1.0): its rule of the progress command names close; pClose gives the steps, test -e and the copy
     assert.ok(clerk.includes('`node …/progress.mjs close …`') && !clerk.includes('Close of a task: '), 'clerk.md: close, without the steps of pClose')
     const pc = WF.slice(WF.indexOf('const pClose = '), WF.indexOf('\n}\n', WF.indexOf('const pClose = ')))
-    for (const x of ['the switch first and the close command last:', '(\\`test -e <path>\\`)', '`digest` included, character for character', 'Return in "missing" each path that does neither']) assert.ok(pc.includes(x), `pClose: ${x}`)
+    for (const x of ['the switch first and the close command last:', '(\\`ls -d <path>\\`)', '`digest` included, character for character', 'Return in "missing" each path that does neither']) assert.ok(pc.includes(x), `pClose: ${x}`)
     // The commands of the close are allowed to the agents by the template of /orchestre:install
     const allow = JSON.parse(read(join(PLUGIN, 'skills', 'install', 'settings.local.template.json'))).permissions.allow
     for (const r of ['Bash(git switch *)', 'Bash(test -e *)']) assert.ok(allow.includes(r), `template: ${r}`)
@@ -820,8 +820,8 @@ try {
     assert.ok(inWF('First, from the folder you start in (the main checkout), without a `cd`') && pv.includes('Return its line of JSON in "scope" as your rules say.'), 'pVerif: the scope command, then the rule of the agent')
     for (const x of ['character for character', 'cite it neither among the failures', 'run it again once only', 'echo "code=', '"results"', '"flaky"']) assert.ok(!pv.includes(x), `pVerif repeats a rule of verifier.md: ${x}`)
     // The rules of the verifier moved from pVerif, word for word where they were the clearer copy
-    for (const x of ['- If a test command fails, run it again once only. If it passes, the verification passes, but cite in `flaky` each test that failed then passed.\n', '- To read an exit code, never pipe the command, since a pipe gives the code of its last part: the exit code is read in the tool\'s result.', 'in `results`, for each command, even a successful one, the command, its exit code (that of the second run if there was one) and the excerpt that proves it (summary line, 10 lines at most)', 'In `failures`, for each failure that counts, the command and a useful excerpt of its output, 30 lines at most.']) assert.ok(verifier.includes(x), `verifier.md: ${x}`)
-    assert.ok(!verifier.includes('Never run it again more than once.') && !verifier.includes('echo "code='), 'verifier.md: M19 and L5')
+    for (const x of ['- If a test command fails, run it again once only. If it passes, the verification passes, but cite in `flaky` each test that failed then passed.\n', '- To read an exit code, never pipe the command, since a pipe gives the code of its last part: add `; echo "code=$?"` to each verification command.', 'in `results`, for each command, even a successful one, the command, its exit code (that of the second run if there was one) and the excerpt that proves it (summary line, 10 lines at most)', 'In `failures`, for each failure that counts, the command and a useful excerpt of its output, 30 lines at most.']) assert.ok(verifier.includes(x), `verifier.md: ${x}`)
+    assert.ok(!verifier.includes('Never run it again more than once.'), 'verifier.md: M19')
     // Evaluator: the proofs, with the four kinds of the schema, in its rules only
     const by = JSON.parse(WF.match(/const PROOF_BY = (\[[^\]\n]*\])/)[1].replace(/'/g, '"'))
     assert.deepEqual(by, ['diff', 'test', 'command', 'report'])
@@ -1031,7 +1031,7 @@ try {
     assert.ok(text.run.includes('Never interrupt a run already launched for this.') && !text.run.includes('the user interrupts, edits') && !REF.includes('(interrupt, edit the two keys'), 'run: no interruption to change the mode')
     assert.ok(read(join(ROOT, 'docs', 'upgrading.md')).includes('is announced from the first `/orchestre:run` after the update') && read(join(ROOT, 'docs', 'upgrading.md')).includes('To be asked again, leave out one of the two keys'), 'upgrading: the announce holds for a plan that gives both keys')
     assert.ok(REF.includes('for a review or an auto-decision, at 58 columns it holds in 7 lines at most') && REF.includes('The compact Detail card and the grouped log of 0.26.0, the lines of the end-of-plan summary other than its tokens line') && REF.includes('The migration of a real plan of 0.11 has not been seen either.'), 'reference: compact card, not checked on screen')
-    assert.ok(text.run.includes('`git diff --ignore-all-space --quiet -- <plan>/PROGRESS.md`, exit code 0). If so, ask nothing: commit it alone on the integration branch') && text.run.includes('If a cell changes, show the rows that change other than by spaces, then commit it alone after agreement.'), 'run: PROGRESS.md regenerated, both cases')
+    assert.ok(text.run.includes('`git diff --ignore-all-space -- <plan>/PROGRESS.md` prints nothing). If so, ask nothing: commit it alone on the integration branch') && text.run.includes('If a cell changes, show the rows that change other than by spaces, then commit it alone after agreement.'), 'run: PROGRESS.md regenerated, both cases')
     assert.ok(FORMAT.includes('You carry out T01 on the branch your instructions give (task/T01, or\na resumed branch).') && !FORMAT.includes('on the branch task/T01'), 'format: launch prompt names no fixed branch')
     assert.ok(!text.run.includes('(D3)') && !REF.includes('(D3)'), 'no plan reference (D3) in run or reference')
     assert.ok(text.run.includes('On a stop, `open_issues` can hold an issue already ruled during the run and not applied yet. Before asking the user, read `pending_rulings` in `progress.json`, do not ask again about an issue ruled there, and tell the user that the next run start applies it.'), 'run: a ruled issue on a stop')
@@ -2001,10 +2001,15 @@ try {
     for (const x of ['word for word under the same heading', 'Co-Authored-By', 'change only the cells']) assert.ok(!scribe.includes(x), `scribe.md still carries a rule of pScribe: ${x}`)
     for (const x of ['any added mention (Co-Authored-By…) goes after a blank line of the commit message, never in its title.', 'Change no other cell.', 'Each entry is a line "<type> · <severity> · <description>"; a review, ticket or blind-spot entry already there word for word under the same heading is not added again.']) assert.ok(ps.includes(x), `pScribe: ${x}`)
     assert.ok(pu.includes('create each as ${PLAN}/tasks/<id>-<short title>.md with the content given, as is'), 'pUpdates: the file of a created task')
-    // L5: one rule for reading an exit code, the tool's result; no echo of it in any prompt or agent
-    for (const a of AGENTS) assert.ok(!/echo "code=|echo \$\?"/.test(agent(a)), `${a}.md: an echo of the exit code`)
+    // The Bash tool hides code 1 of some commands (seen in 2.1.357): each agent that reads an exit code knows it, and no step of the
+    // workflow, of an agent or of a skill reads the code of a quiet diff or of test -e. The echo is in the agents only
+    const HIDDEN = 'The Bash tool says nothing when `test`, `[`, `grep`, `diff`, `find` or `git diff` ends a command with code 1: that failure looks like a success.'
+    for (const a of ['worker', 'isolated-worker', 'verifier', 'integrator', 'challenger']) assert.ok(agent(a).includes(HIDDEN), `${a}.md: the exit codes the tool hides`)
+    for (const a of ['verifier', 'integrator']) assert.ok(agent(a).includes('add `; echo "code=$?"`'), `${a}.md: prints the code`)
+    for (const a of ['worker', 'isolated-worker', 'challenger']) assert.ok(agent(a).includes('Add ` || false` to such a command'), `${a}.md: turns it into an error`)
+    for (const [name, x] of [['run-phase.js', WF], ...AGENTS.map(a => [a, agent(a)]), ...SKILLS.map(s => [s, text[s]])]) assert.ok(!/diff [^`\n]*--(quiet|exit-code)|`test -e /.test(x), `${name}: a step reads a code the tool hides`)
     assert.ok(!/add \\`; echo/.test(WF), 'run-phase.js: an echo of the exit code in a prompt')
-    assert.ok(agent('integrator').includes('- The exit code of a command is read in the tool\'s result: never pipe a command whose exit code you report, since a pipe gives the code of its last part.') && def('pMerge').includes('this check command, without a pipe: ${check}.'), 'integrator and pMerge: the exit code')
+    assert.ok(agent('integrator').includes('- To read the exit code of a check command, never pipe it, since a pipe gives the code of its last part: add `; echo "code=$?"`.') && def('pMerge').includes('this check command, without a pipe: ${check}.'), 'integrator and pMerge: the exit code')
     // L9: the order the close and the run end need, not more
     assert.ok(def('pClose').includes('in the main checkout, the switch first and the close command last:\n') && def('pClerk').includes('In the main checkout, steps 1 to 3 in this order:\n') && !def('pClose').includes('in this order'), 'pClose and pClerk: the order needed')
   })

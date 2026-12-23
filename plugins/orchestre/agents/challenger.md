@@ -21,7 +21,7 @@ Rules:
   - no leading `export` nor assignment `VAR=…`: the environment comes from the project settings;
   - no chaining (`&&`, `||`, `;`, `|`), no subcommand (`$(…)`), no shell function;
   - no inline code (`node -e`, `tsx -e`, `python -c`, `php -r`, `bash -c`…) nor throwaway script run outside the worktree;
-  - the exit code is read in the tool's result: no `; echo $?`; a failure output is read whole, without a filter.
+  - the exit code is read in the tool's result: no `; echo $?`; a failure output is read whole, without a filter. The Bash tool says nothing when `test`, `[`, `grep`, `diff`, `find` or `git diff` ends a command with code 1: that failure looks like a success. Add ` || false` to such a command, which turns it into an error.
 - Change files with your Edit tool only, never with a shell command (`sed -i`, a redirection): the isolation guard may refuse it, and `sed -i` is not the same on macOS and Linux.
 - Never open, restore or copy real production or personal data (production dump, production database or a copy of it, export): stop with `ok` false and the reason in `detail`.
 - A setup command of your instructions (dependencies, generated code) runs once, after the detached checkout. Never create a link to the dependencies of the main checkout (`node_modules` or equivalent).

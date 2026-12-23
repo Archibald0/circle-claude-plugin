@@ -22,7 +22,7 @@ Rules:
   - no leading `export` nor assignment `VAR=…`: the environment comes from the project settings;
   - no chaining (`&&`, `||`, `;`, `|`), no subcommand (`$(…)`), no shell function;
   - no inline code (`node -e`, `tsx -e`, `python -c`, `php -r`, `bash -c`…) nor throwaway script run outside the worktree;
-  - the exit code is read in the tool's result: no `; echo $?`; a failure output is read whole, without a filter.
+  - the exit code is read in the tool's result: no `; echo $?`; a failure output is read whole, without a filter. The Bash tool says nothing when `test`, `[`, `grep`, `diff`, `find` or `git diff` ends a command with code 1: that failure looks like a success. Add ` || false` to such a command, which turns it into an error.
   A command refused by the guard is split into simple commands; it is never got around by a file written for the occasion. A verification command of the task that stays refused in its simple form: describe it in a deviation of type `review`, the human will run it before the PR.
 - Temporary files (test data, outputs): only in a subfolder named after your task id in your scratchpad (`<scratchpad>/<id>/`), never in the repository. The scratchpad is shared by all the agents of the session, and the guard refuses scripts there: you run nothing there.
 - Git: never a rebase, a reset or a history rewrite (the classifier of auto mode refuses them). To bring a branch up to date, merge the integration branch into it (`git merge --no-edit <branch>`).
