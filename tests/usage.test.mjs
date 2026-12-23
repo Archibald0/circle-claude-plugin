@@ -82,6 +82,8 @@ try {
     assert.deepEqual(again.runs.map(x => x.run), [1, 2, 3])
     const one = again.runs[0]
     assert.equal(one.tokens.total.requests, 8)
+    assert.deepEqual([one.tokens.agents.a2.role, one.tokens.agents.a2.parent, one.tokens.agents.a2.effort], ['orchestre:verifier', 'a1', null], 'the role and the parent a later batch gives')
+    assert.deepEqual([one.tokens.agents.a1.role, one.tokens.agents.a1.effort], ['orchestre:worker', 'high'], 'kept when a batch gives none')
     assert.equal(one.pilot_model, 'claude-opus-5-5', 'kept when a batch gives none')
     // Summed again from the agents at each batch: a1, absent from this batch, still counts its 3 requests once, not twice
     assert.deepEqual(one.tokens.tasks, { T01: {
