@@ -94,20 +94,15 @@ export function noteTie(counter, agentId, text, prompt = false) {
   return !!guess
 }
 
-// Who an agent is (1.1.0): its role (the type it was spawned as, `orchestre:worker`), the agent that launched it (null: the pilot
-// session or its workflow) and the effort of its last request. info: its row of $.agent.list(), asked for once per agent and
-// absent where the engine does not list it: the role stays null then, and the parent too
-export const knows = (counter, agentId) => !agentId || !!counter.who[agentId]?.listed
-export function noteWho(counter, agentId, info, effort) {
+// Who an agent is (1.1.0): its role (the type it was spawned as, `orchestre:worker`) and the agent that launched it (null: the pilot
+// session or its workflow), which the event agent.spawn gives, and the effort of its last request. An agent spawned before the
+// mod was loaded, or on an engine without the event, keeps a null role and parent
+export function noteWho(counter, agentId, { role, parent, effort } = {}) {
   if (!agentId) return
-  const w = (counter.who[agentId] ??= { role: null, parent: null, effort: null, listed: false })
-  if (info && typeof info === 'object') {
-    w.listed = true
-    if (typeof info.type === 'string' && info.type) w.role = info.type
-    if (typeof info.parentId === 'string' && info.parentId) w.parent = info.parentId
-  }
-  const e = effort ?? info?.effort
-  if (typeof e === 'string' ? e : typeof e === 'number') w.effort = String(e)
+  const w = (counter.who[agentId] ??= { role: null, parent: null, effort: null })
+  if (typeof role === 'string' && role) w.role = role
+  if (typeof parent === 'string' && parent) w.parent = parent
+  if (typeof effort === 'string' ? effort : typeof effort === 'number') w.effort = String(effort)
 }
 
 // One request: t the time it answered, agentId absent for the pilot, model the one that answered, usage its four counts

@@ -2208,17 +2208,14 @@ try {
     assert.deepEqual([c.ties.w1, c.ties.v1, c.ties.k1], [{ task: 'V09', step: 'fix' }, { task: 'V09', step: 'verification' }, undefined])
   })
 
-  testCase('token counter (1.1.0): each agent carries its role, its parent and its effort, from its row of $.agent.list(); null while the engine does not list it; none for the pilot', () => {
+  testCase('token counter (1.1.0): each agent carries the role and the parent agent.spawn gives and the effort of its last request; null without them; none for the pilot', () => {
     const c = U.newCounter()
-    U.count(c, { t: 2000, agentId: 'w1', model: 'opus', usage: use(1) })
-    U.noteWho(c, 'w1', undefined, 'high')
-    assert.equal(U.knows(c, 'w1'), false, 'not listed yet: asked for again')
-    U.noteWho(c, 'w1', { type: 'orchestre:worker', effort: 'low' }, 'high')
-    assert.equal(U.knows(c, 'w1'), true)
-    U.count(c, { t: 2100, agentId: 'x1', model: 'haiku', usage: use(1) }); U.noteWho(c, 'x1', { type: 'Explore', parentId: 'w1', effort: 'medium' }, undefined)
+    U.noteWho(c, 'w1', { role: 'orchestre:worker' })
+    U.count(c, { t: 2000, agentId: 'w1', model: 'opus', usage: use(1) }); U.noteWho(c, 'w1', { effort: 'low' }); U.noteWho(c, 'w1', { effort: 'high' }); U.noteWho(c, 'w1', {})
+    U.count(c, { t: 2100, agentId: 'x1', model: 'haiku', usage: use(1) }); U.noteWho(c, 'x1', { role: 'Explore', parent: 'w1', effort: 3 })
     U.count(c, { t: 2200, agentId: 'n1', model: 'haiku', usage: use(1) })
-    U.count(c, { t: 2300, model: 'opus', usage: use(1) }); U.noteWho(c, null, { type: 'x' }, 'high')
-    assert.deepEqual(U.batches(c, RUNS, 4000)[0].sums.map(s => [s.agent, s.role, s.parent, s.effort]), [['w1', 'orchestre:worker', null, 'high'], ['x1', 'Explore', 'w1', 'medium'], ['n1', null, null, null], [null, undefined, undefined, undefined]])
+    U.count(c, { t: 2300, model: 'opus', usage: use(1) }); U.noteWho(c, null, { role: 'x', effort: 'high' })
+    assert.deepEqual(U.batches(c, RUNS, 4000)[0].sums.map(s => [s.agent, s.role, s.parent, s.effort]), [['w1', 'orchestre:worker', null, 'high'], ['x1', 'Explore', 'w1', '3'], ['n1', null, null, null], [null, undefined, undefined, undefined]])
   })
 
   testCase('token counter (0.27.0): an agent whose run has not started yet stays pending, then is dropped after the grace; without any turn.step, nothing to pour (DO7)', () => {

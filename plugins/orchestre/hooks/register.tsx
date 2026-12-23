@@ -51,7 +51,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Action, Card, ItemRef, LastAction, LaunchInput, Life, Snapshot, Line, Section } from '../types'
 import { FRAME_COUNT, DEMO_FRAME_MS, DEMO_PLAN, demoEnd, demoSnapshot, frameAt } from './demo.mjs'
-import { batches, count, knows, newCounter, noteTie, noteWho, usageCommand, WRITE_MS } from './usage-model.mjs'
+import { batches, count, newCounter, noteTie, noteWho, usageCommand, WRITE_MS } from './usage-model.mjs'
 import { newActivity, touch, begin, finish, taskActivity, limitOf, reconcile } from './silence-model.mjs'
 import { settingsOf } from './settings-model.mjs'
 import { dataRefusal, refusal } from './guard-model.mjs'
@@ -603,6 +603,14 @@ export const register: Register = (on, options) => {
       return r
     })
   } catch { /* no turn.step on this engine: nothing is counted */ }
+  // The type and the parent of each agent (1.1.0), a workflow's included, which $.agent.list() does not name
+  try {
+    on('agent.spawn', async ($, e, next) => {
+      const r = await next(e)
+      noteWho(counter, r?.agentId, { role: e.subagentType, parent: e.parentAgentId })
+      return r
+    })
+  } catch { /* no agent.spawn on this engine: no role, no parent */ }
   turnStarts = turnEnds = false
   try {
     on('turn.start', async ($, e, next) => {
@@ -672,11 +680,7 @@ let pourTimer: ReturnType<EngineInterface['clock']['after']> | null = null
 let pouring: Promise<void> = Promise.resolve()
 
 async function tally($: EngineInterface, agentId: string | null, model: string, usage: object, effort?: string | number): Promise<void> {
-  if (agentId) {
-    // Its type and its parent (1.1.0): asked for until the engine lists it; an engine without the list leaves them null
-    const info = knows(counter, agentId) ? null : (await $.agent.list().catch(() => [])).find(a => a.id === agentId)
-    noteWho(counter, agentId, info, effort)
-  }
+  noteWho(counter, agentId, { effort })
   if (!count(counter, { t: await $.clock.now(), agentId, model, usage })) return
   // One write at most every 30 s: the first request after a write arms the next one
   pourTimer ??= $.clock.after(WRITE_MS, () => { pourTimer = null; void pour($) })

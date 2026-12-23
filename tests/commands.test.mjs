@@ -2005,6 +2005,7 @@ try {
     // workflow, of an agent or of a skill reads the code of a quiet diff or of test -e. The echo is in the agents only
     const HIDDEN = 'The Bash tool says nothing when `test`, `[`, `grep`, `diff`, `find` or `git diff` ends a command with code 1: that failure looks like a success.'
     for (const a of ['worker', 'isolated-worker', 'verifier', 'integrator', 'challenger']) assert.ok(agent(a).includes(HIDDEN), `${a}.md: the exit codes the tool hides`)
+    assert.ok(text.run.includes('when you run a task\'s verification yourself, add ` || false` to such a command.'), 'run: the exit codes the tool hides')
     for (const a of ['verifier', 'integrator']) assert.ok(agent(a).includes('add `; echo "code=$?"`'), `${a}.md: prints the code`)
     for (const a of ['worker', 'isolated-worker', 'challenger']) assert.ok(agent(a).includes('Add ` || false` to such a command'), `${a}.md: turns it into an error`)
     for (const [name, x] of [['run-phase.js', WF], ...AGENTS.map(a => [a, agent(a)]), ...SKILLS.map(s => [s, text[s]])]) assert.ok(!/diff [^`\n]*--(quiet|exit-code)|`test -e /.test(x), `${name}: a step reads a code the tool hides`)

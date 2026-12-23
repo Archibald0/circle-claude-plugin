@@ -1751,6 +1751,22 @@ test('token counter (0.27.0): requests summed in memory, poured through usage.mj
   expect(writes.flatMap(w => w.records).reduce((k, r) => k + r.sums.reduce((j, s) => j + s.requests, 0), 0)).toBe(34)
 })
 
+test('token counter (1.1.0): the role and the parent of an agent come from its spawn, which the mod passes on unchanged, its effort from its requests', { timeoutMs: 20000 }, async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  world(on)
+  const writes = counterWorld(on)
+  on('agent.spawn', () => ({ model: 'claude-haiku-4-5', agentId: 'x1' }))
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  const spawned = await $.agent.spawn({ prompt: 'look', description: 'look', subagentType: 'Explore', parentAgentId: 'w1' })
+  expect(spawned).toEqual({ model: 'claude-haiku-4-5', agentId: 'x1' })
+  const s = $.turn.step({ turnId: 'turn-x1', index: 0, model: 'claude-haiku-4-5', messageCount: 1, agentId: 'x1', effort: 'medium' })
+  for await (const _ of s) { /* the chunks */ }
+  await s.result
+  await clock.advance(30500)
+  const sums = writes[0]!.records[0]!.sums as unknown as { agent: string; role: string; parent: string; effort: string }[]
+  expect(sums.map(x => [x.agent, x.role, x.parent, x.effort])).toEqual([['x1', 'Explore', 'w1', 'medium']])
+})
+
 test('token counter (1.1.0): the brace-free step command of a Bash call ties its agent, as the JSON one of 1.0.0 does', { timeoutMs: 20000 }, async ($, on) => {
   const clock = mock.clock(on, { now: T0 })
   world(on)
