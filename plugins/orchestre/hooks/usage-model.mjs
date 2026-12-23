@@ -5,9 +5,10 @@
 //
 // Tie of an agent to its task and its step (trial R2 of plan v1): no event names them. An agent is tied once, by the first
 // of these that gives them:
-// - the command `progress.mjs step <plan> <<'ORCHESTRE_JSON'` (or `--json`) in its prompt (turn.start text) or in the first
-//   of its Bash calls (tool.call) that carries one, whose JSON gives task and step: the agents of the main checkout. It takes
-//   priority: it replaces a tie made by a prompt text. A step whose JSON carries `isolated: true` ties nothing: it is the
+// - the command `progress.mjs step <plan> <<'ORCHESTRE_DATA'` (or the `<<'ORCHESTRE_JSON'` of 1.0.0, or `--json`) in its
+//   prompt (turn.start text) or in the first of its Bash calls (tool.call) that carries one, whose data gives task and step:
+//   the agents of the main checkout. It takes priority: it replaces a tie made by a prompt text. A step whose data carries
+//   `isolated: true` ties nothing: it is the
 //   step of the worker of a task in a worktree, run by the clerk that notes its start (pStart of workflows/run-phase.js),
 //   and that clerk stays untied;
 // - else, on turn.start only, the opening words of a prompt at the start of a line (the harness frame before it, its lines
@@ -36,16 +37,30 @@ export const COUNTS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens
 export const newCounter = () => ({ pending: [], first: {}, ties: {}, byPrompt: {}, pilotModel: null, since: null })
 
 // The task and the step a text gives in a `progress.mjs step` command (heredoc of the workflow, or --json), null otherwise,
-// and null for the step of an isolated worker that its start clerk runs (`isolated: true`)
+// and null for the step of an isolated worker that its start clerk runs (`isolated: true`). Two forms of the heredoc: the
+// brace-free lines of 1.1.0 (`task T01`, `step worker`, `isolated true`, see scripts/payload.mjs), and the JSON line of 0.18.0
+// to 1.0.0 (ORCHESTRE_JSON), which a session may still show. In the prompt of an agent, the lines of the command are indented
+const DATA = /progress\.mjs["']?\s+step\s+(?:"[^"\n]*"|\S+)\s+<<\s*-?\s*['"]?ORCHESTRE_DATA['"]?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*ORCHESTRE_DATA[ \t]*(?:\r?\n|$)/
 const HEREDOC = /progress\.mjs["']?\s+step\s+\S+\s+<<\s*-?\s*['"]?ORCHESTRE_JSON['"]?[ \t]*\r?\n\s*(\{[^\n]*\})/
 const OPTION = /progress\.mjs["']?\s+step\s+\S+\s+--json\s+'(\{[^']*\})'/
+// A value of the brace-free form: a text as it is, or between double quotes (an id holds no escape); true, false, null
+const value = v => (v === 'true' ? true : v === 'false' ? false : v === 'null' ? null : /^".*"$/.test(v) ? v.slice(1, -1) : v)
+const tied = E => (typeof E?.task === 'string' && E.task && typeof E?.step === 'string' && E.step && E.isolated !== true ? { task: E.task, step: E.step } : null)
 export function tieOf(text) {
   if (typeof text !== 'string' || !text.includes('progress.mjs')) return null
+  const d = text.match(DATA)
+  if (d) {
+    const E = {}
+    for (const line of d[1].split('\n')) {
+      const m = line.trim().match(/^(task|step|isolated)[ \t]+(.+)$/)
+      if (m && !(m[1] in E)) E[m[1]] = value(m[2].trim())
+    }
+    return tied(E)
+  }
   const m = text.match(HEREDOC) || text.match(OPTION)
   if (!m) return null
   try {
-    const E = JSON.parse(m[1])
-    return typeof E?.task === 'string' && E.task && typeof E?.step === 'string' && E.step && E.isolated !== true ? { task: E.task, step: E.step } : null
+    return tied(JSON.parse(m[1]))
   } catch {
     return null
   }

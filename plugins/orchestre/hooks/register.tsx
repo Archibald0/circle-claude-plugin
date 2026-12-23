@@ -1,4 +1,5 @@
-// The mod of the orchestre plugin: follows a run in the pilot session, read-only.
+// The mod of the orchestre plugin: follows a run in the pilot session. It is not read-only: it launches /orchestre:run from
+// the launch card through $.command.run, and during a run it refuses Bash calls of the agents through the real-time guard.
 // It reads plans/<name>/progress.json (orchestre-progress/4, or /3 of 0.19 and earlier), which only scripts/progress.mjs of orchestre writes, and draws:
 //   - a banner above the prompt during a run (phase, progress, in progress, to review, duration);
 //   - a suffix to the spinner (task and step in progress);
@@ -34,15 +35,17 @@
 //   - the VS Code extension (0.28.0): it draws the pane without keyboard shortcuts, so there the lines of "Your turn" are one
 //     button each, the buttons carry no key and the pane drops its reminders (1:, l:, x:); a toast and the status line are cut to
 //     500 and 200 characters; where the surface is not read or has keys, as in 0.27.0 (view-model.mjs hasKeys, fitted).
-//   - the real-time guard (V28): during a run, the Bash calls of the agents that the deny rules of the settings template
-//     refuse (git push in its forms, gh pr merge) are refused with what to do instead (hooks/guard-model.mjs); a guard in
-//     error lets the call through, the deny rules staying the guard.
+//   - the real-time guard (V28; 1.1.0): during a run, the Bash calls of the agents that write to the remote (git push in its
+//     forms, git send-pack, git subtree push, git http-push, gh pr merge, gh repo sync, a gh api request that is not a GET,
+//     or any gh api call with an expansion, such as a variable, in a word) are refused with what to do instead
+//     (hooks/guard-model.mjs); a guard in error lets the call through, the deny rules of the settings staying the guard where
+//     they match.
 // In the repository, it writes only through scripts/progress.mjs, the sole writer of progress.json: the buttons Done,
 // Ticket, Edit text, the options of an issue (rule), Other… (rule with a text), Decide later (release), Accept the N
 // recommended (rule of a list), I did it (did) and Undo (reopen, relabel, unrule, undid) run it ($.process.run), with the
-// lock it takes. Its other writes are in $.state (display), $.store (the sound) and the prompt (the other actions prepare a
-// text there, never sent), and the measures through scripts/usage.mjs. It reads ISSUES.json next to progress.json, never
-// writes it.
+// lock it takes. Its other writes are in $.state (display), $.store (the sound, and detailHelp once a button of the detail
+// card was used) and the prompt (the other actions prepare a text there, never sent), and the measures through
+// scripts/usage.mjs. It reads ISSUES.json next to progress.json, never writes it.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 

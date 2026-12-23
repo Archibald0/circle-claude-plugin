@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/orchestre-1.0.0-E8743B" alt="orchestre 1.0.0">
+  <img src="https://img.shields.io/badge/orchestre-1.1.0-E8743B" alt="orchestre 1.1.0">
   <img src="https://img.shields.io/badge/Claude%20Code-%E2%89%A5%202.1.287-1F2340" alt="Claude Code 2.1.287 or later">
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A5%2018-1F2340" alt="Node.js 18 or later">
 </p>
@@ -73,7 +73,7 @@ After two fixes by default, a task still rejected stops as blocked, with the exa
   <tr>
     <td width="33%" valign="top">
       <strong>Isolated work</strong><br>
-      Each task has its own branch, <code>task/&lt;id&gt;</code>, and its own worktree when tasks run side by side. It is merged with <code>--no-ff</code> into <code>plan/&lt;name&gt;</code>. No agent is meant to push, merge into <code>main</code> or deploy. The settings deny <code>git push</code> in its usual forms and <code>gh pr merge</code>, and during a run the <code>/progress</code> mod refuses them to the subagents. Other writes to the remote, a merge through <code>gh api</code> for example, are left to Claude Code's permission mode (see Known limits in <code>docs/reference.md</code>). The workers have no MCP tools.
+      Each task has its own branch, <code>task/&lt;id&gt;</code>, and its own worktree when tasks run side by side. It is merged with <code>--no-ff</code> into <code>plan/&lt;name&gt;</code>. No agent is meant to push, merge into <code>main</code> or deploy. The settings deny <code>git push</code> in its usual forms, <code>git send-pack</code>, <code>git subtree push</code>, <code>git http-push</code>, <code>gh pr merge</code>, <code>gh repo sync</code> and <code>gh api</code> with an explicit write method, and during a run the <code>/progress</code> mod refuses them to the subagents, with every <code>gh api</code> request that is not a GET and every <code>gh api</code> call with an expansion (a variable, a command substitution) in a word. Other writes to the remote, through <code>curl</code> or another <code>gh</code> command for example, are left to Claude Code's permission mode (see Known limits in <code>docs/reference.md</code>). The workers have no MCP tools.
     </td>
     <td width="33%" valign="top">
       <strong>Evaluation on evidence</strong><br>
@@ -116,7 +116,7 @@ This repository is the plugin marketplace `circle`; orchestre is its only plugin
 - Claude Code 2.1.287 or later, with dynamic workflows: paid plans; on Pro, the *Dynamic workflows* line of `/config`. The commands need 2.1.271; the progress display needs 2.1.287.
 - `git` and Node.js 18 or later.
 - The requirement stays Claude Code 2.1.287. The features of the progress display that call an API of the mod engine (the token counter and the sign of life, which read the turn and tool events; the usage-limit and cost lines, which read `$.session.usage()`; the native notification; the run receipt; the launch card, which runs `/orchestre:run` through `$.command.run`; the real-time guard, a `tool.call` hook) were tried on Claude Code 2.1.348 to 2.1.351. Where Claude Code does not carry the API, that feature falls back and the pane keeps its behavior of 0.25.1 (for the launch card, the button puts the command in the prompt instead of running it). The lowest version that carries each API has not been determined. In the VS Code extension, the pane draws from 2.1.299.
-- A run needs the auto permission mode (`claude --permission-mode auto`). In the manual mode, on Claude Code 2.1.351, each progress command of the agents asks for permission (about 30 prompts for a plan of one task), whatever the rules of the settings; a form of these commands that Claude Code can check is planned for 1.1.
+- Run in the auto permission mode (`claude --permission-mode auto`). Since 1.1.0 the progress commands of the agents carry no curly brace: Claude Code could not check the commands that did. In the manual permission mode, a run of a plan of one task (Claude Code 2.1.355, the live check of 1.1.0) went to the end with 8 permission prompts, against about 30 at the acceptance of 0.29.0 (Claude Code 2.1.351): every progress command of the agents ran in its 1.1.0 form, and the command behind each prompt was not noted; the likely ones are combined commands that no rule of the settings allows whole (`git switch … && git merge …`).
 
 </details>
 
@@ -179,7 +179,7 @@ More:
 
 - [`docs/reference.md`](docs/reference.md): installation, each command in detail, the progress display, what a run does, known limits, development.
 - [`docs/configuration.md`](docs/configuration.md): the settings orchestre writes into a repository, sharing with a team, `orchestre.config.json`.
-- [`docs/upgrading.md`](docs/upgrading.md): from each version to the next, 0.11 to 1.0.0.
+- [`docs/upgrading.md`](docs/upgrading.md): from each version to the next, 0.11 to 1.1.0.
 - [Plan format, `format.md`](plugins/orchestre/skills/prepare/format.md): tasks, `PROGRESS.md`, `PREREQUISITES.md`, `HANDOFF.md`, `DISCOVERY.md`, `orchestre.config.json`.
 - [`CHANGELOG.md`](CHANGELOG.md).
 
@@ -191,7 +191,7 @@ The pane is a mod of the plugin (`plugins/orchestre/hooks/`). It writes the `pro
 - **Writes:** `progress.json`, through its writer `scripts/progress.mjs`, which the buttons run (close, ticket, edit or rule an item, decide later, note a manual action, undo, close or reopen the plan); the measures file, through its writer `scripts/usage.mjs` (tokens, silences, the receipt record); its own settings in the store of the mod (`/progress sound`, the help note of the detail card).
 - **Launches:** `scripts/progress.mjs` (the buttons that close, ticket, edit or rule an item) and `scripts/usage.mjs`, through `$.process.run`.
 - **Submits:** a command, `/orchestre:run`, on a click of `[ ▶ Run phase N ]` and on nothing else (`$.command.run`). While Claude is in a turn of the main conversation, the card does not offer `[ ▶ Run phase N ]` and says why, and a click on a card drawn before that turn puts the command in the prompt: nothing runs. A sent command whose turn ends without a new run gives `[ ▶ Run phase N ]` back. It also fills the prompt on some buttons, but sends nothing.
-- **Refuses:** during a run, the Bash calls of any subagent of the session (not only the agents of the workflow) that the guard reads as `git push` or `gh pr merge` (0.29.0). To know a run is in progress, it reads the plan's `progress.json`. A guard in error lets the call through: the `deny` rules of the settings stay the guard.
+- **Refuses:** during a run, the Bash calls of any subagent of the session (not only the agents of the workflow) that the guard reads as `git push` or `gh pr merge` (0.29.0), or since 1.1.0 as `git send-pack`, `git subtree push`, `git http-push`, `gh repo sync`, a `gh api` request that is not a GET, or a `gh api` call with an expansion (a variable, a command substitution) in a word. To know a run is in progress, it reads the plan's `progress.json`. A guard in error lets the call through: the `deny` rules of the settings stay the guard, for the forms they match.
 - **Notifies:** what waits for you goes through the notification of your terminal or host first; the toast and the sound play only when nothing was sent. Three settings of the mod, in `/config` (Sound, Notification, Open the pane), where the host shows them.
 
 Details: [The progress display](docs/reference.md#the-progress-display).

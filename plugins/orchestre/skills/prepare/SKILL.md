@@ -58,8 +58,7 @@ Sum up in one page at most: that summary seeds DISCOVERY.md.
 Read the source plan in full. Keep its splitting, its vocabulary and its decisions: you convert it into this format, you do not rewrite it. If the plan's `language` differs from the source plan's, translate its free text and keep its terms.
 
 - A source task gives one orchestre task. Split it only if it exceeds half a context; merge it with its neighbor when no reason of "Own task only for a reason" (`format.md`) keeps it apart. Each change of splitting goes into the summary.
-- `phase` and `depends_on` come from the order and the links of the source plan. What it does not say, take from the exploration: `owned_files`, `resources`, `verification` (real commands, checked at step 1), `definition_of_done` (criteria demonstrable by the diff or by a command; no criterion on the report, see "No criterion on the report" in `format.md`: a criterion of the source plan that bears on what the report contains is converted along that rule, into a test, a verification command, `challenge: true` or a request of the launch prompt, unless the task's deliverable is the report itself), `model` and `model_reason` (see below), `effort` along the grid of "Model and effort of each task" in `format.md` (`xhigh` only with its reason in `model_reason`, never `max`).
-- Effort: along the grid of `format.md` ("Model and effort of each task"), whatever the source plan says: `xhigh` only with its reason in `model_reason`, never `max`.
+- `phase` and `depends_on` come from the order and the links of the source plan. What it does not say, take from the exploration: `owned_files`, `resources`, `verification` (real commands, checked at step 1), `definition_of_done` (criteria demonstrable by the diff or by a command; no criterion on the report, see "No criterion on the report" in `format.md`: a criterion of the source plan that bears on what the report contains is converted along that rule, into a test, a verification command, `challenge: true` or a request of the launch prompt, unless the task's deliverable is the report itself), `model` and `model_reason` (see below), `effort` along the grid of "Model and effort of each task" in `format.md`, whatever the source plan says.
 - Model: a `haiku`, `sonnet` or `opus` given by the source plan is kept, with its reason. Otherwise (absent, `fable` or other), choose it with the criteria below and say so in the summary. A task the source plan put on `fable` will be offered checked at the fable question (2d).
 - The text of the source task goes into "Implementation notes", its exclusions into "Out of scope".
 - The decisions already taken in the source plan become entries `decision · major · …` in HANDOFF.md, under a heading `## source plan`.
@@ -75,11 +74,7 @@ Mark `challenge: true` in the frontmatter of each task whose reason to stand alo
 
 ## 2c. Model and effort of each task
 
-Each task gets `model` and `model_reason`, a required line that says why this model, and an `effort` along the grid of "Model and effort of each task" in `format.md` (`low` on haiku for mechanical work, `medium` for a well-specified task on sonnet, `high` for a hard or long task or one on opus, `xhigh` only with its reason in `model_reason`, never `max`). The model:
-
-- `haiku` for mechanical work: renaming, documentation, configuration;
-- `sonnet` by default to implement;
-- `opus` for architecture, ambiguous tasks and those that touch several modules.
+Each task gets `model` and `model_reason`, a required line that says why this model, and an `effort` along the grid of "Model and effort of each task" in `format.md`; the model follows the criteria of that section.
 
 Never choose `fable` on your own: only on the tasks the user designates (2d). The final global review is on `opus`. The workflow launches the worker on this model, as is; after a rejected attempt, for a task on haiku or sonnet, the replanner chooses the model of the fix, never below this one; for a task on opus or fable, no choice is made and the fix runs on the task's model. A rejection by the evaluation whose gaps are all `[text]` gets no model choice: its fix runs on the task's model and at the task's effort (sonnet for a task without `model`, not along the `escalation` ladder).
 
@@ -87,7 +82,7 @@ Never choose `fable` on your own: only on the tasks the user designates (2d). Th
 
 Once the models are chosen, ask with the question tool: "Use fable for this plan?", with two options, in this order:
 
-- "No (recommended)": fable costs more, with no gain observed over opus so far; the hardest tasks stay on opus;
+- "No (recommended)": fable costs more, with no measure of a gain over opus: none of the 33 runs measured from 2026-12-16 to 2026-12-18 (two real plans and seven benchmark replays) used it; the hardest tasks stay on opus;
 - "Yes, on the tasks I choose".
 
 On "No": `"fable": false` in `orchestre.config.json`, and no task on `fable`. On "Yes": `"fable": true`, then offer the tasks you put on `opus` (global review included), with multiple-choice questions of 4 tasks at most, with the title and the reason of each. Those the user checks move to `fable`, with the reason "fable at the user's request, instead of opus: <reason for opus>", in the plan's language. The others stay on `opus`. Never put `fable` in `escalation`.

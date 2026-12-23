@@ -14,6 +14,8 @@ Repository of the `circle` marketplace and of the `orchestre` plugin (`plugins/o
 - `tests/commands.test.mjs` pins literal sentences of the skills, the agents, `skills/prepare/format.md`, the docs, the README and the CHANGELOG. When you change a sentence it cites, change its assertion in the same commit.
 - The README line on `docs/upgrading.md` ("0.11 to <version>.", pinned as a literal in `tests/commands.test.mjs`) and the counts of the tests in `docs/reference.md` follow each version.
 - `planDigest` is written twice, in `scripts/plan-lint.mjs` and in `workflows/run-phase.js`: change both.
+- Two more pairs are written on both sides (1.1.0), each pinned by `tests/commands.test.mjs`: `writePayload`, the writer of the brace-free data of the progress commands, in `scripts/payload.mjs` (which also holds its reader, `readPayload`, imported by `progress.mjs` and `usage.mjs`) and in `workflows/run-phase.js`, the same text to the character; and `CLOSE_PART_MAX`, the size limit of a part of a close, in `scripts/progress.mjs` and in `workflows/run-phase.js`.
+- A module of `plugins/orchestre/hooks/` that has a `<name>.d.mts` declares each of its runtime exports there, and the declaration file declares no value the module does not export; `tests/mod-progress.test.mjs` checks every pair, so an export added to a module needs its declaration in the same commit.
 
 ## Texts
 

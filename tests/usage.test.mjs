@@ -4,9 +4,11 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
+import { pathToFileURL } from 'node:url'
 import { execFileSync, spawnSync, spawn } from 'node:child_process'
 
 const USAGE_MJS = resolve(process.argv[2] || 'plugins/orchestre/scripts/usage.mjs')
+const { writePayload } = await import(pathToFileURL(join(dirname(USAGE_MJS), 'payload.mjs')).href)
 const VERSION = JSON.parse(readFileSync(join(dirname(USAGE_MJS), '..', '.claude-plugin', 'plugin.json'), 'utf8')).version
 const temporaries = []
 let n = 0
@@ -198,8 +200,12 @@ try {
       assert.match(r.err, re)
       assert.match(r.err, /^usage: record refused, usage\.json unchanged:/)
     }
-    assert.equal(R.add('not json').code, 2)
+    assert.equal(R.add('{not json').code, 2)
     assert.equal(R.add('[1]').code, 2)
+    // The brace-free form (1.1.0), malformed: code 2 with the line
+    const malformed = R.add('run 2\nrecords.1.kind workflow')
+    assert.equal(malformed.code, 2)
+    assert.match(malformed.err, /^usage: standard input: invalid data, line 2: records\.1: index 1 comes before index 0/)
     assert.equal(R.add({ kind: 'workflow', run: 1, measure: 'x', value: 1 }, { arg: 'plans/nothing' }).code, 2)
     const nope = spawnSync(process.execPath, [USAGE_MJS, 'write', 'plans/demo'], { cwd: R.root, input: '{}', encoding: 'utf8' })
     assert.equal(nope.status, 2)
@@ -330,6 +336,30 @@ try {
     const bad = R.add({ kind: 'receipt', run: 4, placed: 'yes' })
     assert.equal(bad.code, 1)
     assert.match(bad.err, /record\.placed: true or false is expected/)
+  })
+
+  await test('the pour in the brace-free form (1.1.0, D2 of plan v1-1): the batch { run, records, harness } as key/value lines writes what the same batch as JSON writes; no curly brace in it', () => {
+    const measures = [
+      { kind: 'workflow', measure: 'tasks-in-progress', value: 1, task: 'T01', unit: 'tasks' },
+      { kind: 'workflow', measure: 'not-ready', value: 'T03 (dependency), T04 {wait for a ruling}', task: 'T01' },
+      { kind: 'workflow', measure: 'model-choice-call', value: null, task: 'T01', step: 'fix 1', note: 'skipped: text-only rejection' },
+      { kind: 'workflow', measure: 'worktree', value: '42', task: 'T02' },
+    ]
+    const harness = { T01: [{ step: 'worker', note: 'git log refused: "a {\\"run\\": 3} hook" it\'s `x` $y \\u0027' }], 'T-2': [{ step: 'fix 1', note: 'line\nbreak\ttab' }] }
+    const batch = { run: 2, records: measures, harness }
+    const text = writePayload(batch)
+    assert.ok(!text.includes('{') && !text.includes('}') && !/\\u/.test(text), text)
+    const J = repo(), B = repo()
+    const a = J.add(batch), b = B.add(text)
+    assert.equal(b.code, 0, b.err)
+    assert.deepEqual([b.code, b.out.replace(B.root, ''), b.err], [a.code, a.out.replace(J.root, ''), a.err])
+    const shape = d => d.runs.map(r => ({ ...r, updated: null, workflow: r.workflow.map(w => ({ ...w, at: null })) }))
+    assert.deepEqual(shape(B.doc()), shape(J.doc()))
+    assert.deepEqual(B.doc().runs[0].harness.map(h => h.note), [harness.T01[0].note, harness['T-2'][0].note])
+    assert.deepEqual(B.doc().runs[0].workflow.find(w => w.measure === 'worktree').value, '42', 'a text of digits stays a text')
+    // A single record, as the mod could write it, in the brace-free form too
+    assert.equal(B.add(writePayload({ kind: 'receipt', run: 2, placed: false, reason: 'no surface {x}' })).code, 0)
+    assert.equal(B.doc().runs[0].receipt.reason, 'no surface {x}')
   })
 
   console.log(`ALL GREEN (${n} usage tests)`)

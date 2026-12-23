@@ -33,7 +33,7 @@ A plan written by orchestre 0.11 or earlier (French format: `taches/`, `SUIVI.md
   - risk: security, data, a migration or a removal that deserves an evaluation of its own;
   - size: together with its neighbor, it would exceed half a context.
 
-  `challenge: true` (0.22.0) marks the tasks whose reason to stand alone is risk. After a passed evaluation, the challenger (sonnet) tries 3 mutations at most of the code the task added, never of its tests, and runs the verification commands after each. A mutation that no command detects rejects the attempt: the fix adds the missing test, then verification, evaluation and challenge run again, within `max_fixes`. Only `true` or `false` is accepted (plan-lint errors on anything else); absent means `false`, and a plan without the key behaves as before. The other reasons (parallel, contract, size) never get it.
+  `challenge: true` marks the tasks whose reason to stand alone is risk. After a passed evaluation, the challenger (sonnet) tries 3 mutations at most of the code the task added, never of its tests, and runs the verification commands after each. A mutation that no command detects rejects the attempt: the fix adds the missing test, then verification, evaluation and challenge run again, within `max_fixes`. Only `true` or `false` is accepted (plan-lint errors on anything else); absent means `false`. The other reasons (parallel, contract, size) never get it.
 
   Always goes into the task that causes it: the documentation, configuration and tests of a change; the removal of the mechanism the change replaces, when it fits; a follow-up finding on the same files; a fix of the same module found at the same time. Neither a different model for part of the work nor a list of root causes is a reason: root causes become criteria of one task. This rule holds for `/orchestre:prepare`, for the replanner and for the tasks the pilot writes during a run.
 - Documentation and configuration follow their change, in the same task. A separate documentation task only for a cross-cutting document that no task owns.
@@ -45,7 +45,7 @@ A plan written by orchestre 0.11 or earlier (French format: `taches/`, `SUIVI.md
 - A last task of global review, on opus, read-only. It also checks that comments, DECISIONS and procedures tell the truth.
 - Ids: a prefix of capital letters proper to the plan, then digits, a suffix of letters allowed (T01, T02, T02B; AS01, AS02 for a plan `auth-sso` when T is taken). The branches `task/<id>` belong to the repository, not to a plan: two plans of a repository never share a prefix. `plan-lint.mjs --used-prefixes` lists the prefixes in use (other plans, branches `task/*`); `D`, `H` and `E` alone are left to the prerequisites. Tasks added during a run take a suffix.
 - One model and one effort per task, the model with its reason: see "Model and effort of each task". A task takes the model of its most demanding part.
-- Token estimate per task: an order of magnitude, not a budget. Take the size of the context the task targets (the files it reads and changes), multiply it by the number of exchanges you expect, and add 30 % for the verification and the evaluation. On the pilot, the actual figure was 3 to 8 times higher than the estimate made that way.
+- Token estimate per task: an order of magnitude, not a budget. Take the size of the context the task targets (the files it reads and changes), multiply it by the number of exchanges you expect, and add 30 % for the verification and the evaluation: each exchange reads the context again, so the estimate counts the cache reads. Measured: the actual figure, counted with the cache reads as this estimate counts them, was 5.2 times the estimate (1.4 to 12.3 per task) on the 21 tasks of nine runs of a real plan, from 2026-12-16 to 2026-12-18; as the `/progress` pane counts (input, output and cache creation, without the reads), it was 0.27 times.
 
 ## Model and effort of each task
 
@@ -55,7 +55,7 @@ Each task carries `model` and `model_reason`, one line that says why this model.
 - `sonnet` by default to implement;
 - `opus` for architecture, ambiguous tasks and those that touch several modules.
 
-`fable` costs more, with no gain observed over opus so far. `/orchestre:prepare` never chooses it on its own: it asks the user whether to use it for this plan, notes the answer in `orchestre.config.json` (`"fable": true` or `false`), and only puts on `fable` the tasks the user designates. An existing plan on `fable`, without that setting, still runs: plan-lint reports it, and `/orchestre:ready` has it settled.
+`fable` costs more, with no measure of a gain over opus: none of the 33 runs measured from 2026-12-16 to 2026-12-18 (two real plans and seven benchmark replays) used it. `/orchestre:prepare` never chooses it on its own: it asks the user whether to use it for this plan, notes the answer in `orchestre.config.json` (`"fable": true` or `false`), and only puts on `fable` the tasks the user designates. An existing plan on `fable`, without that setting, still runs: plan-lint reports it, and `/orchestre:ready` has it settled.
 
 Each task also carries an `effort`, chosen along this grid, which holds for `/orchestre:prepare`, for the replanner and for the tasks the pilot writes:
 
@@ -95,19 +95,16 @@ definition_of_done:
 
 ## Launch prompt
 You carry out T01 on the branch your instructions give (task/T01, or
-a resumed branch). Look in DISCOVERY.md for the commands, pitfalls and
-conventions that touch your files, and in HANDOFF.md for the decisions
-that cite this task or its files: search them rather than reading them
-whole. Then read the files listed in Useful context.
-Change nothing outside owned_files. Ask no question:
-if you are blocked, finish with the status blocked and say why.
-Return your report in the requested format: status, changed files,
-deviations from the plan, findings useful to the next tasks.
+a resumed branch). <What T01 changes in its owned_files, in a few
+sentences, and the order of its steps when that order matters.> First
+read the files listed in Useful context.
 
 ## Useful context
 ## Implementation notes
 ## Out of scope
 ```
+
+The launch prompt keeps what is proper to the task: its branch, what it changes in its owned files, where to look first. The worker's rules already give the targeted reading of DISCOVERY.md and HANDOFF.md, the scope of owned_files, the status blocked instead of a question, and the report: the launch prompt does not repeat them.
 
 The section titles stay in English; their content, the title and the criteria are written in the plan's `language`.
 
@@ -150,7 +147,7 @@ Types: decision · manual · environment. Statuses: open · done · dropped.
 - `manual`: what an agent never does — an access, a secret, a paid account, real data, a deployment.
 - `environment`: a service, a tool or test data the verifications need.
 - `Evidence`: what shows it is done — the HANDOFF entry, a file, a safe command, or the user's confirmation. Never the content of a secret.
-- `## <ID> · how` (0.17.0), under the table, one section per `manual` or `environment` prerequisite: the steps the user follows, as a numbered list, in the plan's language (the heading stays in English). Concrete: what to get and from whom, where to put it, then how to mark it done. A line indented under a step goes on with it; any other line ends the list. The `/progress` pane shows these steps in the detail card of the prerequisite, with the evidence as `check`. plan-lint warns about an open one that blocks a task and has no section; a `decision` needs none, `/orchestre:ready` asks it. Never a secret, nor a step an agent would do.
+- `## <ID> · how`, under the table, one section per `manual` or `environment` prerequisite: the steps the user follows, as a numbered list, in the plan's language (the heading stays in English). Concrete: what to get and from whom, where to put it, then how to mark it done. A line indented under a step goes on with it; any other line ends the list. The `/progress` pane shows these steps in the detail card of the prerequisite, with the evidence as `check`. plan-lint warns about an open one that blocks a task and has no section; a `decision` needs none, `/orchestre:ready` asks it. Never a secret, nor a step an agent would do.
 - A `|` in a cell is written `\|`. `dropped` counts as `done`: the prerequisite is no longer needed.
 - `/orchestre:ready` adds at the end of the file a line "Checked by /orchestre:ready on <date>: <verdict>".
 
@@ -202,7 +199,7 @@ The test failures already present before the plan go in "Verified commands": the
 - `base_branch`: the branch the integration branch starts from; `main` by default, to set if the repository uses another one.
 - `evaluator` is indicative: the evaluation is always systematic.
 - `fable`: `true` if the user allows fable for this plan, `false` otherwise; asked by `/orchestre:prepare` (or `/orchestre:ready` for an older plan). With `false`, plan-lint refuses a remaining task on `fable` and an `escalation` that contains it.
-- `ruling_wait_minutes` (0.21.0): how long, in minutes, a task waits for the ruling of an open issue that its options would amend, and how long a run in `deviation` mode waits for the ruling of a major issue before stopping; an integer from 0 to 60, 15 when absent, 0 to never wait (plan-lint refuses anything else). A human issue is never waited for.
+- `ruling_wait_minutes`: how long, in minutes, a task waits for the ruling of an open issue that its options would amend, and how long a run in `deviation` mode waits for the ruling of a major issue before stopping; an integer from 0 to 60, 15 when absent, 0 to never wait (plan-lint refuses anything else). A human issue is never waited for.
 - `pilot_context_cap`: share of the pilot session's context beyond which `/orchestre:run` offers to go on in a new session.
 - `language`: language of the free text (see "Language"), a short code such as `en` or `fr`; `"en"` when absent.
 - `setup`: commands of the project that bring a working folder up to date, without touching a shared service (dependencies, generated code). Each worker runs them once on its branch, the integrator after each merge, before the post-merge check. Without them, a worktree or a merge can keep stale dependencies or generated code.

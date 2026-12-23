@@ -11,6 +11,18 @@ const allow = template.permissions.allow
 for (const rule of ['Bash(git push *)', 'Bash(git -C * push *)', 'Read(.env)', 'Read(.env.*)']) assert.ok(deny.includes(rule), `missing denial: ${rule}`)
 // A push written another way than "git push" (0.18.0): the forms the documentation of permissions cites, and a merge through gh
 for (const rule of ['Bash(git -c * push *)', 'Bash(git --git-dir* push *)', 'Bash(git --work-tree* push *)', 'Bash(gh pr merge *)']) assert.ok(deny.includes(rule), `missing denial: ${rule}`)
+// The other writes to the remote (1.1.0): the other pushes of git, gh repo sync, and gh api with an explicit write method
+for (const rule of ['Bash(git send-pack *)', 'Bash(git subtree push *)', 'Bash(git http-push *)', 'Bash(gh repo sync *)', 'Bash(gh api *-X P*)', 'Bash(gh api *-X D*)', 'Bash(gh api *--method P*)', 'Bash(gh api *--method D*)', 'Bash(gh api *--method=P*)', 'Bash(gh api *--method=D*)']) assert.ok(deny.includes(rule), `missing denial: ${rule}`)
+// A deny rule binds the user's own sessions too: no Bash rule of the template matches a read through gh api, and each write
+// method spelled as the globs cover it is matched. Modelled with `*` as any text, the whole command matched
+const glob = rule => new RegExp(`^${rule.slice(5, -1).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`, 's')
+const bashDeny = deny.filter(r => r.startsWith('Bash(')).map(glob)
+for (const read of ['gh api repos/o/r/pulls', 'gh api -X GET repos/o/r/pulls', 'gh api --method GET repos/o/r/pulls', 'gh api --method=GET repos/o/r/pulls -F per_page=100', 'gh api repos/o/r/releases/latest -q .tag_name', 'gh api -X GET search/issues -f q=repo:o/r', 'gh api repos/o/r/pulls --paginate', 'gh pr view 1', 'gh pr list', 'gh repo view o/r', 'git subtree split --prefix=lib', 'git -C dir stash push']) {
+  assert.ok(!bashDeny.some(g => g.test(read)), `a deny rule of the template matches a read: ${read}`)
+}
+for (const m of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+  for (const write of [`gh api -X ${m} repos/o/r/pulls/1/merge`, `gh api repos/o/r/pulls/1/merge -X ${m}`, `gh api --method ${m} repos/o/r/pulls/1/merge`, `gh api --method=${m} repos/o/r/pulls/1/merge`]) assert.ok(bashDeny.some(g => g.test(write)), `no deny rule of the template matches: ${write}`)
+}
 assert.equal(deny.some(r => r.startsWith('Read(./')), false, 'a .env denial anchored at the current folder: Read(.env) covers every depth')
 // A "!" exception only cancels the rules listed before it in the same file
 const envRule = deny.indexOf('Read(.env.*)')
@@ -66,9 +78,10 @@ assert.ok(commandAllowed('git -C <folder> diff', ['git -C * diff *']))
 assert.ok(commandAllowed('git -C "a folder" diff --quiet', ['git -C * diff *']))
 assert.ok(!commandAllowed('git -C "${r.path}" diff --quiet', ['git -C * log *']))
 assert.ok(!commandAllowed('git -C <folder> diff', ['git diff *']))
-for (const file of ['../plugins/orchestre/workflows/run-phase.js', '../plugins/orchestre/agents/challenger.md']) {
+// Minimum of git commands per file: the workflow keeps more than 3, the challenger agent has 1 since its prompt was trimmed (W06B)
+for (const [file, min] of [['../plugins/orchestre/workflows/run-phase.js', 3], ['../plugins/orchestre/agents/challenger.md', 0]]) {
   const found = gitCommandsOf(read(file))
-  assert.ok(found.length > 3, `git commands of ${file} not found`)
+  assert.ok(found.length > min, `git commands of ${file} not found`)
   for (const cmd of found) assert.ok(commandAllowed(cmd, gitRules), `${file}: \`${cmd}\` starts with no rule of the template`)
 }
 for (const [cmd, rule] of [['`test -e ', 'Bash(test -e *)']]) if (workflowSource.includes(cmd)) assert.ok(allow.includes(rule), `missing permission: ${rule}`)

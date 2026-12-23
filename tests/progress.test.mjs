@@ -2,7 +2,7 @@
 // PROGRESS.md), in temporary git repositories.
 // Usage: node tests/progress.test.mjs [path of progress.mjs]
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, unlinkSync, utimesSync } from 'node:fs'
+import { renameSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, unlinkSync, utimesSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { tmpdir } from 'node:os'
@@ -11,6 +11,10 @@ import { execFileSync, spawnSync, spawn } from 'node:child_process'
 const PROGRESS_MJS = resolve(process.argv[2] || 'plugins/orchestre/scripts/progress.mjs')
 const STATUS_MJS = join(dirname(PROGRESS_MJS), 'status.mjs')
 const LINT = join(dirname(PROGRESS_MJS), 'plan-lint.mjs')
+// progress.mjs imports payload.mjs (1.1.0): a copy of the script elsewhere takes it along
+const PAYLOAD_MJS = join(dirname(PROGRESS_MJS), 'payload.mjs')
+const copyPayload = bin => writeFileSync(join(bin, 'payload.mjs'), readFileSync(PAYLOAD_MJS, 'utf8'))
+const { writePayload, readPayload } = await import(pathToFileURL(PAYLOAD_MJS).href)
 const temporaries = []
 const temp = p => { const d = mkdtempSync(join(tmpdir(), p)); temporaries.push(d); return d }
 const width = s => [...s].length
@@ -370,8 +374,10 @@ async function main() {
       ['run-start', { phase: 1, mode: 'phase' }, 1, /parallelism: missing/],
       ['run-end', { status: 'in-progress' }, 1, /unknown status "in-progress" \(finished, partial, awaiting-ruling, rerun, error\)/],
       ['pilot', { task: 'T03', status: 'blocked' }, 1, /not allowed \(merged or cancelled\)/],
-      ['step', 'not JSON', 2, /invalid JSON/],
-      ['step', '', 2, /JSON object expected/],
+      ['step', '{not JSON', 2, /standard input: invalid JSON/],
+      ['step', '[1]', 2, /standard input: invalid data, line 1: invalid key \[1\]/],
+      ['step', 'task T03\nstep', 2, /standard input: invalid data, line 2: a value is expected after the key/],
+      ['step', '', 2, /data expected on standard input \(key\/value lines or a JSON object\), or a JSON object in --json/],
       ['etape', { task: 'T03', step: 'worker' }, 2, /^progress: usage/],
       ['unknown', {}, 2, /^progress: usage/],
     ]
@@ -633,6 +639,42 @@ async function main() {
     writeFileSync(join(C.d, 'progress.json'), saved)
   })
 
+  await test('close-plan, reopen-plan without tasks/ (1.1.0): progress.json alone is read and written, no PROGRESS.md, no commit; the other verbs name the integration branch', () => {
+    const saved = C.read('progress.json'), doc0 = JSON.parse(saved)
+    const viewBefore = C.read('PROGRESS.md'), headBefore = C.git('rev-parse', 'HEAD').trim()
+    const done = { ...doc0, tasks: doc0.tasks.map(t => ({ ...t, status: t.status === 'cancelled' ? 'cancelled' : 'merged', step: null })), runs: doc0.runs.map(x => ({ ...x, status: x.status === 'in-progress' ? 'finished' : x.status })) }
+    const tasks = join(C.d, 'tasks'), off = join(C.d, 'tasks.off')
+    renameSync(tasks, off)
+    try {
+      writeFileSync(join(C.d, 'progress.json'), JSON.stringify(done, null, 2) + '\n')
+      // The other verbs and status: the error names the integration branch
+      let r = C.progress('step', { task: doc0.tasks[0].id, step: 'worker' })
+      assert.equal(r.code, 2, r.err); assert.match(r.err, new RegExp(`no tasks/: its tasks live on the integration branch ${doc0.integration}`))
+      assert.match(C.progress('status').out, new RegExp(`integration branch ${doc0.integration}`))
+      // Refused as on a full plan
+      writeFileSync(join(C.d, 'progress.json'), JSON.stringify({ ...done, tasks: done.tasks.map((t, i) => ({ ...t, status: i ? 'merged' : 'todo' })) }, null, 2) + '\n')
+      const kept = C.read('progress.json')
+      r = C.progress('close-plan', {})
+      assert.equal(r.code, 1); assert.match(r.err, /close-plan: 1 task neither merged nor cancelled/)
+      assert.equal(C.read('progress.json'), kept)
+      writeFileSync(join(C.d, 'progress.json'), JSON.stringify({ ...done, runs: done.runs.concat([{ ...done.runs[0], number: 99, status: 'in-progress' }]) }, null, 2) + '\n')
+      r = C.progress('close-plan', {})
+      assert.equal(r.code, 1); assert.match(r.err, /close-plan: run 99 is in progress/)
+      // Closed, then closed again, reopened
+      writeFileSync(join(C.d, 'progress.json'), JSON.stringify(done, null, 2) + '\n')
+      r = C.progress('close-plan', {})
+      assert.equal(r.code, 0, r.err); assert.match(r.out, /^progress: plan closed/)
+      assert.equal(typeof C.doc().closed, 'string')
+      assert.equal(C.progress('close-plan', {}).out, 'progress: plan already closed')
+      assert.equal(C.progress('reopen-plan', {}).out, 'progress: plan open again; /progress follows it')
+      assert.equal(C.doc().closed, undefined)
+      assert.equal(C.progress('reopen-plan', {}).out, 'progress: plan open again'.replace('open again', 'already open'))
+      // Nothing else written
+      assert.equal(C.read('PROGRESS.md'), viewBefore); assert.equal(C.git('rev-parse', 'HEAD').trim(), headBefore)
+      assert.ok(!existsSync(join(C.d, '.progress.lock')))
+    } finally { renameSync(off, tasks); writeFileSync(join(C.d, 'progress.json'), saved) }
+  })
+
   await test('--json: same effect as standard input, text escaped as the workflow of 0.17 wrote it; added task without a file skipped', () => {
     const gaps = ["the option `--force` costs $5", 'quotes "double", backslash \\ and accents éèà']
     const raw = JSON.stringify({ task: 'T07', step: 'fix', rejection: { attempt: 1, by: 'evaluation', gaps } })
@@ -758,7 +800,7 @@ Statuses: todo · added · merged · blocked · failed · needs-human · cancell
     const F = repo('lintko', { tasks: [{ id: 'T01' }, { id: 'T02', estimate: '2.5M' }], progress: PROGRESS_TEMPLATE(['T01', 'T02']) })
     // Copy of the script next to a plan-lint that returns a cut JSON, as in a pipe before 0.8.1
     const bin = temp('lint-cut-')
-    writeFileSync(join(bin, 'progress.mjs'), readFileSync(PROGRESS_MJS, 'utf8'))
+    writeFileSync(join(bin, 'progress.mjs'), readFileSync(PROGRESS_MJS, 'utf8')); copyPayload(bin)
     writeFileSync(join(bin, 'plan-lint.mjs'), "process.stdout.write('{\\n  \"ok\": true,\\n  \"tasks\": [')\n")
     const cut = (cmd, E) => { const r = spawnSync(process.execPath, [join(bin, 'progress.mjs'), cmd, F.plan, '--json', JSON.stringify(E)], { cwd: F.root, encoding: 'utf8' }); return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() } }
     const before = F.read('PROGRESS.md')
@@ -1480,6 +1522,21 @@ try { write(locate(${JSON.stringify(R.plan)}), (doc, t) => { ${body} }) } catch 
       const r = K.progress('step', altered)
       assert.equal(r.code, 1); assert.match(r.err, /^progress: step: payload altered in transit/)
     }
+    // The brace-free form of 1.1.0 (payload.mjs): the same refusal, with the same message, for every write subcommand; a copy
+    // altered in transit (a value changed, a line dropped, a text cut) too, and nothing is written
+    for (const cmd of ['run-start', 'step', 'close', 'ruling', 'rule', 'unrule', 'run-end', 'pilot', 'ack', 'ticket', 'reopen', 'relabel', 'close-plan', 'reopen-plan', 'wait', 'release', 'did', 'undid']) {
+      const E = { task: 'T02', step: 'verification', _digest: '00000000' }
+      const r = K.progress(cmd, writePayload(E))
+      assert.equal(r.code, 1, cmd)
+      assert.equal(r.err, `progress: ${cmd}: payload altered in transit (_digest "00000000", ${payloadDigest(E)} computed): nothing is written`)
+    }
+    const S = { task: 'T02', step: 'fix', rejection: { attempt: 1, by: 'evaluation', gaps: ['[code] a {"run": 3} gap', "[text] it's `x` $y"] }, model: 'sonnet' }
+    const body = writePayload({ ...S, _digest: payloadDigest(S) })
+    for (const altered of [body.replace('\nmodel sonnet', '\nmodel opus'), body.replace(/\nrejection\.gaps\.1 [^\n]*/, ''), body.replace('$y', '')]) {
+      assert.notEqual(altered, body)
+      const r = K.progress('step', altered)
+      assert.equal(r.code, 1, altered); assert.match(r.err, /^progress: step: payload altered in transit \(_digest "[0-9a-f]{8}", [0-9a-f]{8} computed\): nothing is written$/)
+    }
     assert.deepEqual(snapshot(K), before)
     // Faithful, keys in another order: accepted, and _digest kept nowhere
     let r = K.progress('step', { _digest: sent._digest, step: 'verification', task: 'T02' })
@@ -1487,6 +1544,234 @@ try { write(locate(${JSON.stringify(R.plan)}), (doc, t) => { ${body} }) } catch 
     assert.ok(!K.read('progress.json').includes('_digest'))
     r = K.progress('step', { task: 'T02', step: 'worker', isolated: false })
     assert.equal(r.code, 0, 'without _digest: the pilot and the pane')
+    // The brace-free copy, faithful: accepted (the digest between double quotes, since it may hold only digits)
+    r = K.progress('step', `_digest "${sent._digest}"\nstep verification\ntask T02`)
+    assert.equal(r.code, 0, r.err)
+  })
+
+  await test('brace-free form (1.1.0, D2 of plan v1-1): writePayload and readPayload round-trip any payload without a curly brace nor a \\u, through the decoding of the Bash tool too', () => {
+    const decode = c => c.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    const NASTY = ['{', '}', '{"run": 3}', '{ deny }', "it's", 'a "quoted" text', '"starts with a quote', 'ends with a quote"', '`whoami` $(id) $HOME ; | && || > <', 'back\\slash', '\\u0027', '\\\\u0041', 'line\nbreak', 'tab\there', 'cr\rlf', '\u0001\u007f', ' leading', 'trailing ', '', 'null', 'true', 'false', '3', '-1.5e3', '00123', '[]', '[:]', '[code] a gap', 'é œ 日本 😀', 'ORCHESTRE_DATA', 'a.b c', '\\x7b', '\u2028']
+    const payloads = [
+      { task: 'T01', step: 'worker', isolated: true, model: 'opus' },
+      { texts: NASTY, nested: { a: { b: [1, 2.5, -0, 1e21, true, false, null, [], {}, [[]], [{}], { c: '' }] } }, empty: {}, none: [], n: 0 },
+      Object.fromEntries(NASTY.filter(Boolean).map((k, i) => [k, i])),
+      { '': 'an empty key', 0: 'a numeric key', 'with.dot': 'x', 'with space': { 'and"quote': ['{'] } },
+      { run: 3, records: [{ kind: 'workflow', measure: 'not-ready', value: 'T03 (dependency)', task: 'T01' }], harness: { T05: [{ step: 'worker', note: 'a {"x": 1} note' }] } },
+      { items: NASTY.map(text => ({ kind: 'review', task: null, text })) },
+      { dropped: undefined, kept: 1, list: [undefined, 1] },
+    ]
+    for (const p of payloads) {
+      const text = writePayload(p)
+      assert.ok(!text.includes('{') && !text.includes('}'), 'no curly brace: ' + text)
+      assert.ok(!/\\u/.test(text), 'no \\u: ' + text)
+      assert.equal(decode(text), text, 'the decoding of the Bash tool changes nothing')
+      assert.ok(text.split('\n').every(l => l !== 'ORCHESTRE_DATA' && / /.test(l)), 'no line can end the heredoc')
+      const back = readPayload(text)
+      assert.deepEqual(back, JSON.parse(JSON.stringify(p)), text)
+      assert.equal(payloadDigest(back), payloadDigest(p), 'the same digest')
+      assert.deepEqual(readPayload(text.split('\n').map(l => `  ${l}  `).join('\r\n') + '\n\n'), back, 'indented, CRLF, blank lines')
+    }
+    // Readable by a person: the texts of the pilot's commands as they are
+    assert.equal(writePayload({ issue: 'T01-1', option: 'A' }), 'issue T01-1\noption A')
+    assert.equal(writePayload({ task: 'T01', status: 'merged', reason: "merged by hand, it's `done` $5" }), "task T01\nstatus merged\nreason merged by hand, it's `done` $5")
+    assert.equal(writePayload({ items: [{ kind: 'review', task: null, text: 'a {x}' }] }), 'items.0.kind review\nitems.0.task null\nitems.0.text "a \\x7bx\\x7d"')
+    assert.equal(writePayload({ option: '1', gaps: [], e: {} }), 'option "1"\ngaps []\ne [:]')
+    // A double quote inside a quoted text, as a person may write it, and \\ for a backslash
+    assert.deepEqual(readPayload('text "say "hi" \\\\ there"'), { text: 'say "hi" \\ there' })
+    // Malformed: refused with the line and the reason
+    for (const [bad, re] of [
+      ['task', /^line 1: a value is expected after the key/], ['task T01\n0 x', /^line 2: the first key is a name/], ['[1] x', /^line 1: invalid key \[1\]/],
+      ['a.01 x', /^line 1: invalid key 01/], ['a "x', /^line 1: a closing double quote is missing/], ['a "x\\q"', /^line 1: unknown escape \\q/], ['a "\\x7"', /^line 1: \\x takes two hexadecimal digits/],
+      ['a "\\u0041"', /^line 1: unknown escape \\u/], ['a 1\na 2', /^line 2: a: given twice/], ['a.1 x', /^line 1: a\.1: index 1 comes before index 0/], ['a x\na.b y', /^line 2: a\.b: inside a value already given|^line 2: a: a text or a value/],
+      ['a.b x\na.0 y', /^line 2: a\.0: an index of something that is not a list/], ['a.0 x\na.b y', /^line 2: a\.b: a key of a list/], ['a [:]\na.b x', /^line 2: a\.b: inside a value already given/], ['"a x', /^line 1: a closing double quote is missing/], ['.a x', /^line 1: a key is expected/],
+    ]) assert.throws(() => readPayload(bad), e => re.test(e.message) || assert.fail(`${bad}: ${e.message}`), bad)
+  })
+
+  await test('brace-free form (1.1.0): every write subcommand, and wait, does the same with the same payload as key/value lines as with a JSON object; a malformed body is refused with code 2 and nothing written', () => {
+    const TEXT = 'it\'s a "review" of {"run": 3} } with `ls` $HOME and back\\slash \\u0027'
+    const twin = () => {
+      const R = repo('forms', {
+        tasks: [{ id: 'T01' }, { id: 'T02' }, { id: 'T03' }], progress: PROGRESS_TEMPLATE(['T01', 'T02', 'T03']), handoff: '# HANDOFF — forms\n',
+        prerequisites: '| ID | Type | Prerequisite | Status | Evidence |\n|----|------|--------------|--------|----------|\n| D5 | manual | Ask for the key | open | — |\n',
+      })
+      writeFileSync(join(R.d, 'DISCOVERY.md'), '# DISCOVERY — forms\n'); R.git('add', '.'); R.git('commit', '-qm', 'discovery')
+      return R
+    }
+    const J = twin(), B = twin()
+    const ISSUE = { task: 'T01', title: `Choice ${TEXT}`, context: TEXT, human: false, options: [{ id: 'A', description: `a ${TEXT}`, recommended: true, entries: [{ type: 'ticket', severity: 'minor', description: `open ${TEXT}` }] }, { id: 'B', description: 'b', recommended: false }] }
+    const REVIEW = `review ${TEXT}`
+    const item = { kind: 'review', task: 'T01', text: REVIEW }
+    const sequence = [
+      ['run-start', RUN],
+      ['step', { task: 'T01', step: 'worker', isolated: false, model: 'sonnet' }],
+      ['step', { task: 'T01', step: 'fix', rejection: { attempt: 1, by: 'evaluation', gaps: [`[code] ${TEXT}`] }, model: 'opus', change: { from: 'sonnet', to: 'opus', reason: TEXT } }],
+      ['close', { task: 'T01', status: 'blocked', attempts: 2, branch: 'task/T01', blocker: [TEXT], rejections: [{ attempt: 1, by: 'evaluation', gaps: [`[code] ${TEXT}`] }], entries: [{ type: 'review', severity: 'major', description: REVIEW }], reviews: [REVIEW], issues: [ISSUE] }],
+      ['release', { issue: 'T01-1' }],
+      ['rule', { issue: 'T01-1', option: 'A' }],
+      ['wait', { task: 'T02', issues: ['T01-1'] }],
+      ['unrule', { items: [{ issue: 'T01-1' }] }],
+      ['rule', { items: [{ issue: 'T01-1', text: `free ${TEXT}` }] }],
+      ['ruling', { task: 'T01', title: ISSUE.title, option: 'A' }],
+      ['did', { prerequisite: 'D5' }],
+      ['undid', { items: [{ prerequisite: 'D5' }] }],
+      ['ack', item],
+      ['reopen', { items: [item] }],
+      ['ticket', item],
+      ['relabel', { ...item, label: `short ${TEXT}` }],
+      ['run-end', { status: 'partial', detail: TEXT, open_issues: [], tasks: [{ id: 'T01', status: 'blocked', attempts: 2, branch: 'task/T01', blocker: [TEXT] }], auto_decisions: [], discarded_amendments: [], added_tasks: [], deferred: [], not_started: ['T02', 'T03'], waiting: [], waiting_on_prerequisites: [] }],
+      ...['T01', 'T02', 'T03'].map(task => ['pilot', { task, status: 'cancelled', reason: TEXT }]),
+      ['close-plan', { _digest: payloadDigest({}) }],
+      ['reopen-plan', { _digest: payloadDigest({}) }],
+    ]
+    const verbs = new Set(sequence.map(([cmd]) => cmd))
+    assert.deepEqual([...verbs].sort(), ['run-start', 'step', 'close', 'ruling', 'rule', 'unrule', 'run-end', 'pilot', 'ack', 'ticket', 'reopen', 'relabel', 'close-plan', 'reopen-plan', 'release', 'did', 'undid', 'wait'].sort(), 'the 17 writes and wait')
+    const norm = (s, R) => String(s).split(R.root).join('ROOT').replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/g, 'DATE').replace(/\b[0-9a-f]{7,40}\b/g, 'HASH')
+    for (const [cmd, E] of sequence) {
+      const sent = cmd === 'close-plan' || cmd === 'reopen-plan' ? E : { ...E, _digest: payloadDigest(E) }
+      const text = writePayload(sent)
+      assert.ok(!text.includes('{'), cmd)
+      const a = J.progress(cmd, sent), b = B.progress(cmd, text)
+      assert.equal(a.code, 0, `${cmd} (JSON): ${a.err}`)
+      assert.deepEqual([b.code, norm(b.out, B), norm(b.err, B)], [a.code, norm(a.out, J), norm(a.err, J)], `${cmd}: the same answer in both forms`)
+    }
+    for (const f of ['progress.json', 'PROGRESS.md', 'HANDOFF.md', 'ISSUES.json']) assert.equal(norm(B.read(f), B), norm(J.read(f), J), `${f}: the same write in both forms`)
+    assert.ok(B.read('HANDOFF.md').includes(`- review · major · ${REVIEW}`), 'the text as written, through the shell-free stdin')
+    assert.equal(B.doc().reviews.find(x => x.text === REVIEW).label, `short ${TEXT}`)
+    // A malformed body: code 2, nothing written
+    const before = [B.read('progress.json'), B.read('PROGRESS.md')]
+    for (const bad of ['task T01\nstatus', 'task T01\ntask T02', 'task "T01', 'a.1 x', 'reason "\\q"']) {
+      const r = B.progress('pilot', bad)
+      assert.equal(r.code, 2, bad)
+      assert.match(r.err, /^progress: standard input: invalid data, line \d: /)
+    }
+    assert.deepEqual([B.read('progress.json'), B.read('PROGRESS.md')], before)
+    assert.deepEqual(B.leftovers(), [])
+  })
+
+  // ─── 1.1.0 (D3 and D11 of plan v1-1): the short step of a fix, the close in parts ───────────────────────────────────
+  const { CLOSE_PART_MAX } = await import(PROGRESS_MJS)
+  const planOf = (name, ids = ['T01', 'T02', 'T03']) => {
+    const R = repo(name, { tasks: ids.map(id => ({ id })), progress: PROGRESS_TEMPLATE(ids), handoff: `# HANDOFF — ${name}\n` })
+    writeFileSync(join(R.d, 'DISCOVERY.md'), `# DISCOVERY — ${name}\n`); R.git('add', '.'); R.git('commit', '-qm', 'discovery')
+    return R
+  }
+  const sealedOf = E => ({ ...E, _digest: payloadDigest(E) })
+  const ok0 = (R, cmd, E) => { const r = R.progress(cmd, typeof E === 'string' ? E : writePayload(sealedOf(E))); assert.equal(r.code, 0, `${cmd}: ${r.err}`); return r }
+
+  await test('fix step (1.1.0, D3 of plan v1-1): the short form records the number, the natures and the mutation, the log counts the gaps as in 1.0.0; the close records the whole gaps; a fix step of 1.0.0 with its gaps reads the same; progress.mjs status shows the same in both', () => {
+    const NEW = planOf('fixnew'), OLD = planOf('fixold')
+    const G = ['[code] the guard is missing', '[text] the header says "streams"'], MUT = 'mutation not detected by any verification command: src/a.ts:12, if (ok) → if (!ok)'
+    for (const R of [NEW, OLD]) { ok0(R, 'run-start', RUN); for (const id of ['T01', 'T02']) ok0(R, 'step', { task: id, step: 'worker', isolated: false, model: 'sonnet' }) }
+    ok0(NEW, 'step', { task: 'T01', step: 'fix', rejection: { attempt: 1, by: 'evaluation', count: 2, natures: ['code', 'text'] }, model: 'opus', change: { from: 'sonnet', to: 'opus', reason: 'r' } })
+    ok0(NEW, 'step', { task: 'T02', step: 'fix', rejection: { attempt: 1, by: 'challenge', count: 1, natures: [], mutation: 'src/a.ts:12, if (ok) → if (!ok)' }, model: 'sonnet' })
+    ok0(OLD, 'step', { task: 'T01', step: 'fix', rejection: { attempt: 1, by: 'evaluation', gaps: G }, model: 'opus', change: { from: 'sonnet', to: 'opus', reason: 'r' } })
+    ok0(OLD, 'step', { task: 'T02', step: 'fix', rejection: { attempt: 1, by: 'challenge', gaps: [MUT] }, model: 'sonnet' })
+    const [n, o] = [NEW.doc(), OLD.doc()]
+    assert.deepEqual(n.tasks.slice(0, 2).map(t => t.rejections), [[{ attempt: 1, by: 'evaluation', count: 2, natures: ['code', 'text'], gaps: [] }], [{ attempt: 1, by: 'challenge', count: 1, natures: [], mutation: 'src/a.ts:12, if (ok) → if (!ok)', gaps: [] }]])
+    assert.deepEqual(o.tasks.slice(0, 2).map(t => t.rejections), [[{ attempt: 1, by: 'evaluation', gaps: G }], [{ attempt: 1, by: 'challenge', gaps: [MUT] }]], '1.0.0 as before')
+    const lines = d => d.log.filter(j => j.kind === 'rejection').map(j => j.text)
+    assert.deepEqual(lines(n), ['T01: attempt 1 rejected (evaluation): 2 gap(s)', 'T02: attempt 1 rejected (challenge): 1 gap(s)'])
+    assert.deepEqual(lines(n), lines(o), 'the same log lines')
+    assert.deepEqual(n.tasks.map(t => [t.attempts, t.step, t.model_used]), o.tasks.map(t => [t.attempts, t.step, t.model_used]))
+    const norm = t => t.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/g, 'DATE').replace(/fixnew|fixold/g, 'P').replace(/\d+ (s|min) ago/g, 'AGO')
+    assert.equal(norm(NEW.progress('status').out), norm(OLD.progress('status').out), 'progress.mjs status: the same')
+    assert.equal(NEW.progress('validate').code, 0)
+    // The close records the whole gaps, in place of the short form
+    ok0(NEW, 'close', { task: 'T01', status: 'merged', attempts: 2, branch: 'task/T01', rejections: [{ attempt: 1, by: 'evaluation', gaps: G }] })
+    assert.deepEqual(NEW.doc().tasks[0].rejections, [{ attempt: 1, by: 'evaluation', gaps: G }])
+    // A short form out of the contract is refused, nothing written
+    const before = NEW.read('progress.json')
+    for (const rejection of [{ attempt: 2, by: 'evaluation', count: -1, natures: [] }, { attempt: 2, by: 'evaluation', count: 1, natures: 'code' }, { attempt: 2, by: 'challenge', count: 1, natures: [], mutation: '' }, { attempt: 2, by: 'evaluation', count: 1, natures: [], extra: 1 }]) {
+      const r = NEW.progress('step', writePayload(sealedOf({ task: 'T02', step: 'fix', rejection, model: 'sonnet' })))
+      assert.equal(r.code, 1, JSON.stringify(rejection))
+    }
+    assert.equal(NEW.read('progress.json'), before)
+  })
+
+  // A close cut into parts as the workflow cuts it: the brace-free lines of the whole, _digest included, in slices
+  const partsOf = (E, n) => {
+    const close = payloadDigest(E), text = writePayload({ ...E, _digest: close }), size = Math.ceil(text.length / n)
+    return Array.from({ length: n }, (_, i) => writePayload(sealedOf({ task: E.task, close, part: i + 1, parts: n, text: text.slice(i * size, (i + 1) * size) })))
+  }
+  const bigClose = (id, word = 'x') => ({ task: id, status: 'merged', attempts: 2, branch: `task/${id}`,
+    entries: [{ type: 'deviation', severity: 'minor', description: `${word} ${'a long \\ "entry" {with} `code` $HOME '.repeat(60)}` }],
+    rejections: [{ attempt: 1, by: 'evaluation', gaps: ['[code] ' + 'g'.repeat(1500), "[text] it's \"quoted\""] }],
+    issues: [{ title: 'Choice', context: 'c', human: false, options: [{ id: 'A', description: 'add a task', recommended: true, added_tasks: [{ id: `${id}B`, title: 'Follow-up', phase: 1, content: task({ id: `${id}B` }) + 'More context.\n'.repeat(100) }] }, { id: 'B', description: 'nothing' }] }] })
+  const planState = R => ({ files: ['progress.json', 'PROGRESS.md', 'HANDOFF.md', 'DISCOVERY.md', 'ISSUES.json'].map(f => (existsSync(join(R.d, f)) ? R.read(f) : null)), tasks: readdirSync(join(R.d, 'tasks')).sort(), head: R.git('rev-parse', 'HEAD'), status: R.clean() })
+  const kept = R => readdirSync(R.d).filter(f => f.startsWith('.progress.part.')).sort()
+
+  await test('close in parts (1.1.0, D3 and D11 of plan v1-1): each part checked alone and kept outside git, nothing written to the plan before the last; an altered part refused alone; the part that completes the set closes exactly as the close in one command', () => {
+    assert.equal(CLOSE_PART_MAX, 3000, 'D11: at most 3,000 characters')
+    const A = planOf('partsa'), B = planOf('partsb')
+    for (const R of [A, B]) ok0(R, 'run-start', RUN)
+    const E = bigClose('T01'), P = partsOf(E, 3), start = planState(A)
+    assert.ok(P.every(p => p.length <= CLOSE_PART_MAX) && writePayload(E).length > 5000, P.map(p => p.length).join(', '))
+    // Out of order: part 2, then part 1; each kept, nothing written
+    for (const i of [1, 0]) {
+      const r = A.progress('close', P[i])
+      assert.deepEqual([r.code, r.out], [0, `progress: close of T01, part ${i + 1} of 3 kept; nothing is written to the plan before the last part`], r.err)
+      assert.deepEqual(planState(A), start, 'nothing written to the plan, nor to git')
+    }
+    assert.deepEqual(kept(A), [1, 2].map(i => `.progress.part.T01.${payloadDigest(E)}.${i}.tmp`))
+    // Part 3 altered: refused alone, parts 1 and 2 kept
+    const bad = P[2].replace(/\ntext "?./, m => m.slice(0, -1) + (m.endsWith('x') ? 'y' : 'x'))
+    let r = A.progress('close', bad)
+    assert.deepEqual([r.code, /^progress: close: payload altered in transit \(_digest "[0-9a-f]{8}", [0-9a-f]{8} computed\): nothing is written$/.test(r.err)], [1, true], r.err)
+    assert.deepEqual([planState(A), kept(A).length], [start, 2])
+    // Faithful: the close, as the same data in one command on a twin
+    r = A.progress('close', P[2])
+    assert.equal(r.code, 0, r.err)
+    const one = B.progress('close', writePayload(sealedOf(E)))
+    assert.equal(one.code, 0, one.err)
+    const same = o => { const { commit, message, digest, ...rest } = JSON.parse(o); return JSON.parse(JSON.stringify(rest).replace(/\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})/g, 'DATE')) }
+    assert.deepEqual(same(r.out), same(one.out))
+    const norm = (t, R) => t.split(R.root).join('ROOT').replace(/partsa|partsb/g, 'P').replace(/\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})/g, 'DATE')
+    for (const f of ['HANDOFF.md', 'PROGRESS.md', 'ISSUES.json', 'progress.json']) assert.equal(norm(A.read(f), A), norm(B.read(f), B), f)
+    assert.deepEqual([A.git('log', '-1', '--format=%s').trim(), A.clean(), kept(A)], ['progress(T01): merged', '', []])
+  })
+
+  await test('close in parts (1.1.0): parts never applied when they are stale — a run-start, a part of another close of the same task and a close in one command discard them; the last part with a part missing is refused, nothing written; a part out of its contract is refused', () => {
+    const R = planOf('stale')
+    ok0(R, 'run-start', RUN)
+    const E = bigClose('T01'), P = partsOf(E, 3)
+    // Parts 1 and 2 left by a run that stopped; a new run starts, then part 3 of the same close arrives: refused, nothing written
+    for (const p of P.slice(0, 2)) assert.equal(R.progress('close', p).code, 0)
+    ok0(R, 'run-start', RUN)
+    assert.deepEqual(kept(R), [], 'run-start discards them')
+    const start = planState(R)
+    let r = R.progress('close', P[2])
+    assert.deepEqual([r.code, r.err], [1, 'progress: close of T01, part 3 of 3 kept, parts 1, 2 missing: nothing is written to the plan'])
+    assert.deepEqual(planState(R), start)
+    // A part of another close of the same task discards the parts of the first
+    const F = bigClose('T01', 'y'), Q = partsOf(F, 3)
+    assert.equal(R.progress('close', Q[0]).code, 0)
+    assert.deepEqual(kept(R), [`.progress.part.T01.${payloadDigest(F)}.1.tmp`])
+    // A close in one command discards them too
+    ok0(R, 'close', { task: 'T02', status: 'merged', attempts: 1, branch: 'task/T02' })
+    assert.deepEqual(kept(R), [])
+    for (const q of Q.slice(1)) R.progress('close', q)
+    assert.ok(!R.read('HANDOFF.md').includes('## T01'), 'the stale part 1 never reached the plan')
+    assert.deepEqual(kept(R).map(f => f.split('.').at(-2)), ['2', '3'])
+    // Out of the contract: refused, nothing kept
+    const T = payloadDigest(E)
+    for (const [why, x] of [['task', { task: '../T01', close: T, part: 1, parts: 2, text: 'x' }], ['close', { task: 'T01', close: 'nothex!!', part: 1, parts: 2, text: 'x' }], ['bounds', { task: 'T01', close: T, part: 3, parts: 2, text: 'x' }],
+      ['length', { task: 'T01', close: T, part: 1, parts: 2, text: 'x'.repeat(CLOSE_PART_MAX + 1) }], ['extra', { task: 'T01', close: T, part: 1, parts: 2, text: 'x', status: 'merged' }]]) {
+      r = R.progress('close', writePayload(sealedOf(x)))
+      assert.equal(r.code, 1, why)
+    }
+    assert.ok(!kept(R).some(f => f.includes(T)), 'nothing kept for a part refused')
+    // Parts announced as a close they are not: each part is sound, the whole is a sound close, but its _digest is not the
+    // announced one; the set is refused when complete, nothing written, the parts discarded
+    const S = planOf('wrongclose')
+    ok0(S, 'run-start', RUN)
+    const W = bigClose('T01'), other = payloadDigest(bigClose('T01', 'z')), text = writePayload(sealedOf(W)), size = Math.ceil(text.length / 3)
+    const wrong = i => writePayload(sealedOf({ task: 'T01', close: other, part: i, parts: 3, text: text.slice((i - 1) * size, i * size) }))
+    const before = planState(S)
+    for (const i of [1, 2]) { r = S.progress('close', wrong(i)); assert.equal(r.code, 0, r.err) }
+    r = S.progress('close', wrong(3))
+    assert.deepEqual([r.code, r.err], [1, `progress: close: the parts joined are not the close ${other} (_digest "${payloadDigest(W)}"): nothing is written`])
+    assert.deepEqual([planState(S), kept(S)], [before, []])
   })
 
   await test('close (0.20.0): HANDOFF.md, tasks created, amendments, ISSUES.json with the dry run, PROGRESS.md and DISCOVERY.md, in one commit progress(<id>): <status>', () => {
@@ -1644,7 +1929,7 @@ try { write(locate(${JSON.stringify(R.plan)}), (doc, t) => { ${body} }) } catch 
     assert.equal(R.progress('run-start', RUN).code, 0)
     // progress.mjs next to a plan-lint that adds an error naming no task as soon as tasks/ holds a T09, and answers nothing with a T08
     const bin = temp('lint-wrap-')
-    writeFileSync(join(bin, 'progress.mjs'), readFileSync(PROGRESS_MJS, 'utf8'))
+    writeFileSync(join(bin, 'progress.mjs'), readFileSync(PROGRESS_MJS, 'utf8')); copyPayload(bin)
     writeFileSync(join(bin, 'plan-lint.mjs'), `import { spawnSync } from 'node:child_process'
 import { readdirSync } from 'node:fs'
 const files = readdirSync(process.argv[2] + '/tasks')
@@ -1985,7 +2270,7 @@ else {
   // that command (JSON: [args, input]) with the real progress.mjs
   const probe = () => {
     const bin = temp('lint-probe-')
-    writeFileSync(join(bin, 'progress.mjs'), readFileSync(PROGRESS_MJS, 'utf8'))
+    writeFileSync(join(bin, 'progress.mjs'), readFileSync(PROGRESS_MJS, 'utf8')); copyPayload(bin)
     writeFileSync(join(bin, 'plan-lint.mjs'), `import { spawnSync } from 'node:child_process'
 import { existsSync, appendFileSync, writeFileSync } from 'node:fs'
 appendFileSync(process.env.PROBE_LOG, (existsSync(process.env.PROBE_LOCK) ? 'held' : 'free') + '\\n')
@@ -2050,8 +2335,8 @@ process.exitCode = r.status
     const T01B = task({ id: 'T01B', title: 'New module' }).replace('  - src/T01B/**\n', '  - src/new/**\n')
     const decided = (title, o) => ({ title, auto: 'A', options: [{ id: 'A', ...o }, { id: 'B', description: 'Skip' }] })
     const E = { task: 'T01', status: 'merged', attempts: 1, branch: 'task/T01', auto_decisions: [{ title: 'Missing owned', option: 'A', description: 'Guard the missing file' }], issues: [
-      // A missing owned_files path of an amendment: rejected
-      decided('Missing owned', { description: 'Guard the missing file', entries: [{ type: 'debt', severity: 'minor', description: 'should not be written' }], added_tasks: [{ id: 'T01X', title: 'X', phase: 1, content: task({ id: 'T01X' }) }], amendments: [{ id: 'T02', reason: 'guard', owned_files: ['src/gone/**'] }] }),
+      // A missing path cited by an amendment of a task that does not own it: rejected
+      decided('Missing owned', { description: 'Guard the missing file', entries: [{ type: 'debt', severity: 'minor', description: 'should not be written' }], added_tasks: [{ id: 'T01X', title: 'X', phase: 1, content: task({ id: 'T01X' }) }], amendments: [{ id: 'T02', reason: 'guard', verification: ['`src/gone/x.ts` passes'] }] }),
       // A missing path cited in backquotes of a criterion, with a line number: rejected too
       decided('Missing cited', { description: 'See `src/T02/a.ts:3`', amendments: [{ id: 'T03', reason: 'cite', definition_of_done: ['`src/T02/b.ts:12` is tested'] }] }),
       // The same kind of path owned by a task the close adds, a placeholder, a branch, an existing file: accepted
@@ -2062,7 +2347,7 @@ process.exitCode = r.status
     assert.equal(r.code, 0, r.err)
     const o = JSON.parse(r.out)
     assert.deepEqual(o.rejected, [
-      { id: 'src/gone/**', issue: 'T01-1', title: 'Missing owned', reason: 'inconsistent auto-decision on issue "Missing owned", option A: src/gone/** does not exist and no task creates it' },
+      { id: 'src/gone/x.ts', issue: 'T01-1', title: 'Missing owned', reason: 'inconsistent auto-decision on issue "Missing owned", option A: src/gone/x.ts does not exist and no task creates it' },
       { id: 'src/T02/b.ts:12', issue: 'T01-2', title: 'Missing cited', reason: 'inconsistent auto-decision on issue "Missing cited", option A: src/T02/b.ts:12 does not exist and no task creates it' },
     ])
     // Each rejected item names its issue (0.21.0): the id close gave it, open in progress.json and ISSUES.json, and its title
@@ -2072,7 +2357,7 @@ process.exitCode = r.status
       '- decision · major · Owned: option A taken automatically (autonomous mode) — Write `src/new/x.ts` on `task/T01`, as `<plan>/tasks/` and `plans/<name>/tasks/` say (`src/x y`); see `src/T02/a.ts` and `https://x.y/a`',
       '- amendment · major · T03: owned',
       '- amendment · minor · T01B: depends on T03, added automatically: the two tasks of phase 1 share src/new/**, src/new/y.ts',
-      '- needs-human · major · inconsistent auto-decision: src/gone/** does not exist and no task creates it',
+      '- needs-human · major · inconsistent auto-decision: src/gone/x.ts does not exist and no task creates it',
       '- needs-human · major · inconsistent auto-decision: src/T02/b.ts:12 does not exist and no task creates it',
     ])
     // Nothing of the rejected options: no task T01X, T02 untouched, T03 only amended by the accepted decision
@@ -2085,6 +2370,24 @@ process.exitCode = r.status
     assert.deepEqual(doc.issues.map(p => [p.id, p.status, p.chosen_option]), [['T01-1', 'open', null], ['T01-2', 'open', null], ['T01-3', 'settled', 'A']])
     assert.deepEqual(doc.auto_decisions.map(d => d.title), ['Owned'], 'no automatic decision for the rejected ones, even given in auto_decisions')
     assert.equal(R.git('log', '--format=%s', `${head}..HEAD`), 'progress(T01): merged\n')
+    assert.equal(R.clean(), '')
+  })
+
+  await test('close (1.1.0): the files of the task an automatic decision amends count as owned: those it already owns and those the amendment adds; a path no task owns is still refused', () => {
+    const R = repo('amended-owned', { tasks: [{ id: 'T01' }, { id: 'T02' }], progress: PROGRESS_TEMPLATE(['T01', 'T02']), handoff: '# HANDOFF — amended-owned\n' })
+    mkdirSync(join(R.root, 'src'), { recursive: true }); writeFileSync(join(R.root, 'src', 'keep.ts'), 'x\n'); R.git('add', '.'); R.git('commit', '-qm', 'src')
+    assert.equal(R.progress('run-start', { ...RUN, mode: 'auto' }).code, 0)
+    const decided = (title, o) => ({ title, auto: 'A', options: [{ id: 'A', ...o }, { id: 'B', description: 'Skip' }] })
+    const E = { task: 'T01', status: 'merged', attempts: 1, branch: 'task/T01', issues: [
+      // T02 owns src/T02/**: the amendment cites a file of it that does not exist yet, and adds an owned file it then cites
+      decided('Own files', { description: 'Rerun', amendments: [{ id: 'T02', reason: 'rerun', owned_files: ['src/fresh/new.ts'], verification: ['`src/T02/a.test.ts` passes', '`src/fresh/new.ts` exists'] }] }),
+      decided('Nobody', { description: 'Rerun', amendments: [{ id: 'T02', reason: 'rerun', verification: ['`src/nobody/x.ts` passes'] }] }),
+    ] }
+    const r = R.progress('close', E)
+    assert.equal(r.code, 0, r.err)
+    const o = JSON.parse(r.out)
+    assert.deepEqual(o.rejected.map(x => x.id), ['src/nobody/x.ts'])
+    assert.match(R.read('tasks/T02-x.md'), /src\/fresh\/new\.ts/)
     assert.equal(R.clean(), '')
   })
 

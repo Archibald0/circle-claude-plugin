@@ -73,6 +73,17 @@ const isObject = x => typeof x === 'object' && x !== null && !Array.isArray(x)
 const text = x => (typeof x === 'string' ? x : x == null ? '' : String(x))
 /** @param {unknown} x @returns {string[]} */
 const texts = x => (Array.isArray(x) ? x.map(text) : [])
+/**
+ * The gaps of a rejection. The step of a fix carries no gap text since 1.1.0, only their natures and, for the challenge, the
+ * mutation; the close writes the gaps. Until then, the gaps read from those short fields, as the pane read the gaps of 1.0.0:
+ * the mutation behind its prefix (challenged()), then one "[<nature>]" per gap that has one (the natures of the run card).
+ * @param {Record<string, unknown>} x @returns {string[]}
+ */
+const gapsOf = x => {
+  const gaps = texts(x.gaps)
+  if (gaps.length || !Array.isArray(x.natures)) return gaps
+  return [...(x.by === 'challenge' && typeof x.mutation === 'string' && x.mutation ? [MUTATION_PREFIX + x.mutation] : []), ...texts(x.natures).map(k => `[${k}]`)]
+}
 /** @param {unknown} x @returns {number | null} */
 const date = x => { if (typeof x !== 'string') return null; const t = Date.parse(x); return Number.isNaN(t) ? null : t }
 /** @param {unknown} x @param {number} d */
@@ -126,7 +137,7 @@ export function normalize(raw, register = undefined) {
     status: STATUSES.includes(t.status) ? t.status : 'todo', attempts: integer(t.attempts, 0),
     step: typeof t.step === 'string' ? t.step : null, isolated: t.isolated === true,
     // The rejections of the attempts (the challenger's gap is the mutation that went through, 0.22.0)
-    rejections: (Array.isArray(t.rejections) ? t.rejections : []).filter(isObject).map(x => ({ attempt: integer(x.attempt, 0), by: text(x.by), gaps: texts(x.gaps) })),
+    rejections: (Array.isArray(t.rejections) ? t.rejections : []).filter(isObject).map(x => ({ attempt: integer(x.attempt, 0), by: text(x.by), gaps: gapsOf(x) })),
     start: date(t.start), end: date(t.end), waiting: texts(t.waiting), blocker: texts(t.blocker),
     // Model planned by the plan and last model launched (0.11.0)
     model: typeof t.model === 'string' && t.model ? t.model : null, modelUsed: typeof t.model_used === 'string' && t.model_used ? t.model_used : null,

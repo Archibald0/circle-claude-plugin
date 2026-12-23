@@ -23,7 +23,10 @@ export const TASKS = [
   { id: 'T05', title: 'Documentation', phase: 2, dep: ['T03'], model: 'haiku' },
 ]
 const SMTP = { title: 'Test SMTP key', context: 'the sending tests need a test SMTP server', human: true }
-export const REJECTION = { attempt: 1, by: 'evaluation', gaps: ['the error message is not shown'] }
+export const REJECTION = { attempt: 1, by: 'evaluation', gaps: ['[code] the error message is not shown'] }
+// The same rejection in the step of its fix (1.1.0): the number and the natures of its gaps, never their text; the close writes them.
+// Not exported, so that demo.d.mts stays as it is: tests/demo-progress.mjs builds the same object from REJECTION
+const FIX_REJECTION = { attempt: REJECTION.attempt, by: REJECTION.by, count: REJECTION.gaps.length, natures: ['code'] }
 // The replanner's choice for the fix of T02 (0.11.0)
 export const CHANGE = { from: 'sonnet', to: 'opus', reason: 'the error touches the form and the API' }
 
@@ -60,9 +63,11 @@ const step = (id, step, o = {}) => (d, q) => {
   }
   t.step = step
   if (step === 'fix' && o.rejection) {
-    t.rejections.push(o.rejection)
+    // As progress.mjs records the step of a fix of 1.1.0: count and natures, the gaps left to the close
+    const gaps = o.rejection.gaps ?? []
+    t.rejections.push({ ...o.rejection, gaps })
     t.attempts = Math.max(t.attempts, o.rejection.attempt + 1)
-    J(d, q, 'rejection', id, `${id}: attempt ${o.rejection.attempt} rejected (${o.rejection.by}): ${o.rejection.gaps.length} gap(s)`)
+    J(d, q, 'rejection', id, `${id}: attempt ${o.rejection.attempt} rejected (${o.rejection.by}): ${o.rejection.count ?? gaps.length} gap(s)`)
   }
   if (model) t.model_used = model
   if (o.change) J(d, q, 'model', id, changeText(id, o.change))
@@ -113,7 +118,7 @@ export const SCENARIO = [
   ['T01 and T02 start', 1, together(worker('T01', true), worker('T02', true))],
   ['T01 in verification', 1, step('T01', 'verification')],
   ['T02 in verification, T01 in evaluation', 1, together(step('T02', 'verification'), step('T01', 'evaluation'))],
-  ['T02 rejected by the evaluation: fix on opus', 1, step('T02', 'fix', { rejection: REJECTION, model: 'opus', change: CHANGE })],
+  ['T02 rejected by the evaluation: fix on opus', 1, step('T02', 'fix', { rejection: FIX_REJECTION, model: 'opus', change: CHANGE })],
   ['T01 in merge', 1, step('T01', 'merge')],
   ['T01 merged, with a review', 1, close('T01', { status: 'merged', attempts: 1, reviews: ['.env.example: add DEMO_URL'] })],
   ['T03 starts; T02 in verification', 1, together(worker('T03', true), step('T02', 'verification'))],

@@ -1751,6 +1751,21 @@ test('token counter (0.27.0): requests summed in memory, poured through usage.mj
   expect(writes.flatMap(w => w.records).reduce((k, r) => k + r.sums.reduce((j, s) => j + s.requests, 0), 0)).toBe(34)
 })
 
+test('token counter (1.1.0): the brace-free step command of a Bash call ties its agent, as the JSON one of 1.0.0 does', { timeoutMs: 20000 }, async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  world(on)
+  const writes = counterWorld(on)
+  on('tool.call', () => ({ deny: 'not run under the test' }))
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: "node /plugin/scripts/progress.mjs step plans/demo <<'ORCHESTRE_DATA'\ntask T01\nstep verification\n_digest \"12345678\"\nORCHESTRE_DATA", agentId: 'v1' })
+  await step($, 'claude-sonnet-4-6', 'v1')
+  await $.tool.call({ tool: 'Bash', command: "node /plugin/scripts/progress.mjs step plans/demo <<'ORCHESTRE_DATA'\ntask T01\nstep worker\nisolated true\nORCHESTRE_DATA", agentId: 'k1' })
+  await step($, 'claude-haiku-4-5', 'k1')
+  await clock.advance(30500)
+  expect(writes.length).toBe(1)
+  expect(writes[0]!.records[0]!.sums.map(s => [s.agent, s.task, s.step])).toEqual([['v1', 'T01', 'verification'], ['k1', null, null]])
+})
+
 test('token counter (0.27.0): without any turn.step event, nothing is written and the mod works as before (DO7)', async ($, on) => {
   const clock = mock.clock(on, { now: T0 })
   world(on)
@@ -2387,7 +2402,7 @@ function beneath(on: On) {
   on('tool.call', ($, e) => { ran.push(`${e.agentId ?? 'main'}: ${(e as { command?: string }).command ?? e.tool}`); return { deny: 'ran beneath' } })
   return ran
 }
-// One spelling of each form of the deny rules of the settings template (each spelling of each form: tests/mod-progress.test.mjs)
+// One spelling of each command the guard refuses (each spelling of each form: tests/mod-progress.test.mjs)
 const GUARD_FORMS = [
   ['Bash(git push *)', 'cd /repo && git  push origin task/V28'],
   ['Bash(git -C * push *)', 'git -C /repo/.claude/worktrees/w1 push'],
@@ -2395,9 +2410,18 @@ const GUARD_FORMS = [
   ['Bash(git --git-dir* push *)', 'git --git-dir=/repo/.git push origin'],
   ['Bash(git --work-tree* push *)', 'git --work-tree /repo push'],
   ['Bash(gh pr merge *)', 'gh pr merge 46 --squash'],
+  // 1.1.0: the other pushes of git, gh repo sync, gh api with a write method, and two forms only the guard refuses (a field makes a POST; an expansion in a word)
+  ['Bash(git send-pack *)', 'git send-pack origin HEAD:refs/heads/main'],
+  ['Bash(git subtree push *)', 'git subtree push --prefix=lib origin main'],
+  ['Bash(git http-push *)', 'git http-push https://host/repo.git main'],
+  ['Bash(gh repo sync *)', 'gh repo sync o/fork --branch main'],
+  ['Bash(gh api *-X P*)', 'gh api -X PUT repos/o/r/pulls/1/merge'],
+  ['gh api with a field', 'gh api repos/o/r/pulls/1/merge -f merge_method=squash'],
+  ['gh api with a variable in a word', 'gh api repos/$o'],
 ] as const
 const PUSH_REFUSED = /^orchestre: `git push` is refused to the agents during a run, .* Commit on your branch and say in your report what is left to push\.$/
 const MERGE_REFUSED = /^orchestre: `gh pr merge` is refused to the agents during a run, .* Leave the pull request open and say in your report that it waits for the user\.$/
+const REMOTE_REFUSED = /^orchestre: this `gh` request writes to the remote .* Leave the remote write for the user and say in your report what it should do\.$/
 
 for (const [rule, command] of GUARD_FORMS) {
   test(`real-time guard (V28, Q5): during a run, an agent's ${rule} is refused with what to do instead`, async ($, on) => {
@@ -2406,7 +2430,7 @@ for (const [rule, command] of GUARD_FORMS) {
     const ran = beneath(on)
     await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
     const r = await $.tool.call({ tool: 'Bash', command, agentId: 'w1' })
-    expect(r.deny).toMatch(rule.startsWith('Bash(gh ') ? MERGE_REFUSED : PUSH_REFUSED)
+    expect(r.deny).toMatch(rule.startsWith('Bash(gh pr ') ? MERGE_REFUSED : /^(Bash\()?gh /.test(rule) ? REMOTE_REFUSED : PUSH_REFUSED)
     expect(ran).toEqual([])
     // The other calls of the same agent run
     expect((await $.tool.call({ tool: 'Bash', command: 'git commit -m "ready to push"', agentId: 'w1' })).deny).toBe('ran beneath')
