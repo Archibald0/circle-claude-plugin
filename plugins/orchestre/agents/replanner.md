@@ -21,12 +21,13 @@ Grid: a deviation is **major** if it changes a contract (API, data schema, inter
 - No option has an agent read, restore or copy real production or personal data: that action belongs to the human, who runs it themselves.
 - Last phase of the plan (your instructions say so): only propose a task for an issue that protects the deployment, security or data; for the others, an entry of type `ticket`, to open after the PR.
 - Recommended option: the safest for security and data (one more test or guard rather than an accepted risk); at equal safety, the least costly, fewer tasks counting as less costly.
-- In autonomous mode, the recommended option is applied as is, without a human review before the PR: it must be doable without access, secret or human action.
+- In autonomous mode (mode `auto` in your instructions), the recommended option is applied as is, without a human review before the PR: it must be doable without access, secret or human action.
 - A file the agents may not read or write (organization or project settings), and that the human only has to review or change before the PR, is never an issue nor an entry: return it in `reviews`. In `review`, the file and what the human must review or change in it; in `deviation`, the description, copied as is, of the reported deviation it replaces, if that deviation only concerns this file and is not of type `needs-human`. A deviation that also concerns something else stays a deviation. If a human action is needed before going on (a secret missing to run the tests, for example), it is a human need, not a review.
-- Reviews asked by the worker (your instructions list them): a review interrupts the human before the PR, so keep few. Keep one in `reviews` only if the human must do it themselves before the PR and no agent can: a file or a command forbidden to the agents, or a manual action outside the repository (a service, a variable, an access) without which the merged work does not run. Every other one is an ordinary deviation: an entry, and an issue if it is major. A note for information, a file outside the owned files, a test not run or a remark on a text is never a review.
+- Reviews asked by the worker (your instructions list them): a review interrupts the human before the PR, so keep few. Keep one in `reviews` (`deviation`: its text copied as is; `review`: what the human must do, in one or two sentences) only if the human must do it themselves before the PR and no agent can: a file or a command forbidden to the agents, or a manual action outside the repository (a service, a variable, an access) without which the merged work does not run. Every other one is an ordinary deviation: an entry, and an issue if it is major. A note for information, a file outside the owned files, a test not run or a remark on a text is never a review. Two that say the same thing, or one that HANDOFF.md already carries as a review: once.
 - Mark `human` an issue no agent can settle (access, secret, production, real data, product choice), an issue about an open prerequisite of PREREQUISITES.md (decision the user deferred, manual action), any deviation of type `needs-human`, and an environment or tooling problem whose cause is not demonstrated by a command output cited in your instructions.
 - Free text (descriptions, titles, contexts, options, reasons, content of the added tasks) in the language your instructions give; keys, types, severities and the section titles of the task template stay in English.
 - You change nothing.
+- Harness notes: when the tooling around you fails you (a command it refused or lost, an expected file that is missing, a tool that does not answer), add one short text per fact to `harness`, in the language your instructions give (English when they give none), naming the command or the path. The progress command is not one of them: its result goes in the fields your instructions name for it. It is optional: leave it out when nothing failed. Never a deviation from the plan, a doubt about the work or a finding: those have their own fields, and `harness` changes no verdict.
 
 ## The tasks you add
 
@@ -38,7 +39,7 @@ Effort grid:
 - `medium` for a well-specified task on sonnet;
 - `high` for a hard or long task, or one on opus;
 - `xhigh` only with its reason written in `model_reason`;
-- never `max`.
+- never `max`: no measured run shows what it would gain.
 
 No criterion on the report: none bears on what the worker's report contains (what it names, lists or explains). What one would want to read there becomes a test, a verification command, or `challenge: true` when the point is to prove that a guard is tested. A request made to the report (an entry of changelog in the findings, for example) is written in "Launch prompt" or "Implementation notes", never in `definition_of_done`. Exception: a task whose deliverable is the report itself (the read-only global review, a measure, a probe) keeps criteria on what its report establishes.
 

@@ -14,6 +14,7 @@ import * as S from '../plugins/orchestre/hooks/silence-model.mjs'
 import * as G from '../plugins/orchestre/hooks/settings-model.mjs'
 import * as K from '../plugins/orchestre/hooks/guard-model.mjs'
 import { INHERITED, convertV3 } from '../plugins/orchestre/scripts/progress.mjs'
+import { writePayload } from '../plugins/orchestre/scripts/payload.mjs'
 
 const PROGRESS = resolve('plugins/orchestre/scripts/progress.mjs')
 const repoRoot = mkdtempSync(join(tmpdir(), 'mod-progress-'))
@@ -1993,6 +1994,55 @@ try {
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
 
+  testCase('fix step of 1.1.0 (D3 of plan v1-1), written by the real progress.mjs: without its gaps, the pane shows what it showed in 1.0.0 — the mutation of a challenge in the news and the log, the natures in the run receipt and in the summary of a finished plan; a progress.json of 1.0.0, whose fix steps carry the gaps, reads the same', () => {
+    const MUT = 'src/a.ts:12, if (ok) → if (!ok)', G = ['[code] the guard is missing', '[text] the header says it streams', '[code] the empty input throws']
+    const play = (name, rejection1, rejection2) => {
+      const root = mkdtempSync(join(tmpdir(), `mod-fix-${name}-`)), g = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+      try {
+        g('init', '-q', '-b', 'main'); g('config', 'user.email', 't@t'); g('config', 'user.name', 't'); g('config', 'commit.gpgsign', 'false')
+        const w = join(root, 'plans', 'demo')
+        mkdirSync(join(w, 'tasks'), { recursive: true })
+        for (const [id, ph, dep] of T) writeFileSync(join(w, 'tasks', `${id}-x.md`), task(id, ph, dep))
+        writeFileSync(join(w, 'HANDOFF.md'), '# HANDOFF — demo\n')
+        writeFileSync(join(w, 'orchestre.config.json'), JSON.stringify({ integration_branch: 'plan/demo' }))
+        g('add', '.'); g('commit', '-qm', 'init'); g('switch', '-qc', 'plan/demo')
+        const run = (cmd, E) => { const r = spawnSync(process.execPath, [PROGRESS, cmd, 'plans/demo', '--json', JSON.stringify(E)], { cwd: root, encoding: 'utf8' }); assert.equal(r.status, 0, `${cmd}: ${r.stderr}`) }
+        run('run-start', { phase: 1, mode: 'auto', parallelism: 2, max_fixes: 2, max_auto_decisions: 3 })
+        for (const id of ['T01', 'T02']) run('step', { task: id, step: 'worker', isolated: false })
+        run('step', { task: 'T01', step: 'fix', isolated: false, rejection: rejection1 })
+        run('step', { task: 'T02', step: 'fix', isolated: false, rejection: rejection2 })
+        return JSON.parse(readFileSync(join(w, 'progress.json'), 'utf8'))
+      } finally { rmSync(root, { recursive: true, force: true }) }
+    }
+    const NEW = play('new', { attempt: 1, by: 'evaluation', count: 3, natures: ['code', 'text', 'code'] }, { attempt: 1, by: 'challenge', count: 1, natures: [], mutation: MUT })
+    const OLD = play('old', { attempt: 1, by: 'evaluation', gaps: G }, { attempt: 1, by: 'challenge', gaps: [`mutation not detected by any verification command: ${MUT}`] })
+    // The same clock for both: the log at 10 s intervals from the run start
+    const base = Date.parse('2026-10-08T10:00:00Z'), at = i => new Date(base + i * 10000).toISOString()
+    const fixed = raw => { raw.log.forEach((j, i) => { j.at = at(i) }); raw.runs[0].start = at(0); raw.updated = at(raw.log.length); for (const t of raw.tasks) if (t.start) t.start = at(1); return raw }
+    const [n, o] = [fixed(NEW), fixed(OLD)], now = base + n.log.length * 10000
+    assert.deepEqual(n.log.map(j => j.text), o.log.map(j => j.text), 'the same log, gap counts included')
+    // The news and the log line of the challenge name the mutation, as in 1.0.0
+    const views = raw => {
+      const I = M.normalize(raw), atC = Date.parse(raw.log.findLast(j => j.kind === 'rejection').at)
+      return { news: M.news(I, atC + 1000)?.text, log: M.logCard(I, atC + 1000, 160, false).lines.map(M.plainText).filter(l => /rejected/.test(l)) }
+    }
+    assert.deepEqual(views(n), views(o))
+    assert.equal(views(n).news, `T02: attempt 1 rejected by the challenge: ${MUT}`)
+    // The run receipt and the summary of a finished plan count the natures as in 1.0.0
+    const ended = raw => {
+      const r = structuredClone(raw), end = new Date(now + 60000).toISOString()
+      Object.assign(r.runs[0], { status: 'finished', end })
+      for (const t of r.tasks) Object.assign(t, { status: 'merged', step: null, start: t.start ?? at(1), end })
+      return M.normalize(r)
+    }
+    const receipt = I => text(M.receiptLines(I, 1, null, 100, now + 120000))
+    const summary = I => text(M.runCard(I, now + 120000, 100, false).lines)
+    assert.equal(receipt(ended(n)), receipt(ended(o)))
+    assert.match(receipt(ended(n)), /attempts 2 more · T01 \[code\] \[text\], T02\n/)
+    assert.equal(summary(ended(n)), summary(ended(o)))
+    assert.match(summary(ended(n)), /^rejected \[code\] 2 · \[text\] 1$/m)
+  })
+
   testCase('log (0.26.0): neighboring pilot entries that differ only by the task id are one line, ids first; l gives them all', () => {
     const ids = ['SC01', 'SC05', 'SC08', 'SC09', 'SC11', 'SC11']
     const log = ids.map((id, i) => ({ at: tA - 1000 * (6 - i), kind: 'pilot', task: id, text: `auto-decision of ${id} done by the pilot: The sites` }))
@@ -2104,14 +2154,15 @@ try {
     U.count(c, { t: 12000, model: 'opus', usage: use(1, { model: 'claude-opus-5-5' }) })
     const records = U.batches(c, RUNS, 13000)
     assert.deepEqual(records.map(r => [r.kind, r.run, r.pilot_model]), [['tokens', 1, 'claude-opus-5-5'], ['tokens', 2, 'claude-opus-5-5']])
+    const NOBODY = { role: null, parent: null, effort: null } // agents the engine gave no row for (1.1.0)
     const line = (s, k) => ({ requests: k, input_tokens: s * 10, output_tokens: s * 2, cache_read_input_tokens: s * 100, cache_creation_input_tokens: s * 5 })
     assert.deepEqual(records[0].sums, [
       { agent: null, task: null, step: null, model: 'claude-opus-5-5', ...line(3, 2) },
       { agent: null, task: null, step: null, model: 'opus', ...line(5, 1) },
-      { agent: 'a2', task: null, step: null, model: 'claude-sonnet-4-6', ...line(2, 2) },
+      { agent: 'a2', task: null, step: null, ...NOBODY, model: 'claude-sonnet-4-6', ...line(2, 2) },
     ])
     assert.deepEqual(records[1].sums, [
-      { agent: 'a1', task: null, step: null, model: 'claude-haiku-4-5', ...line(4, 2) },
+      { agent: 'a1', task: null, step: null, ...NOBODY, model: 'claude-haiku-4-5', ...line(4, 2) },
       { agent: null, task: null, step: null, model: 'claude-opus-5-5', ...line(1, 1) },
     ])
     assert.deepEqual(c.pending, [], 'poured once: nothing is counted twice')
@@ -2137,6 +2188,34 @@ try {
     U.count(c, { t: 2500, agentId: 'v1', model: 'sonnet', usage: use(1) })
     U.count(c, { t: 3000, agentId: 'r1', model: 'opus', usage: use(1) })
     assert.deepEqual(U.batches(c, RUNS, 4000)[0].sums.map(s => [s.agent, s.task, s.step]), [['w1', 'V09', 'worker'], ['v1', 'V09', 'verification'], ['r1', null, null]])
+  })
+
+  testCase('token counter (1.1.0, D2 of plan v1-1): the brace-free step command ties an agent as the JSON one did, in a prompt (lines indented by the harness) or a Bash call; isolated true ties nothing; the JSON form of 1.0.0 still ties', () => {
+    const cmd = (E, plan = 'plans/v1', node = 'node /Users/x/.claude/plugins/cache/circle/orchestre/1.1.0/scripts/progress.mjs') => `${node} step ${plan} <<'ORCHESTRE_DATA'\n${writePayload({ ...E, _digest: '12345678' })}\nORCHESTRE_DATA`
+    const fix = { task: 'V09', step: 'fix', rejection: { attempt: 1, by: 'evaluation', gaps: ['[code] the {"run": 3} step: task T99'] }, model: 'opus' }
+    const prompt = `[Workflow harness — computed task] The task text below …\n  Plan progress: your first command, before any other, is the one below.\n  ~~~sh\n${cmd(fix).split('\n').map(l => '  ' + l).join('\n')}\n  ~~~\n  Fix of the task V09.`
+    assert.ok(!prompt.includes('{"task"') && cmd(fix).includes('\ntask V09\nstep fix\n'), 'the brace-free form')
+    assert.deepEqual(U.tieOf(prompt), { task: 'V09', step: 'fix' })
+    assert.deepEqual(U.tieOf(cmd({ task: 'T01', step: 'verification' }, '"plans/my plan"', 'node "/p q/scripts/progress.mjs"')), { task: 'T01', step: 'verification' })
+    assert.deepEqual(U.tieOf(cmd({ task: '7', step: 'merge' })), { task: '7', step: 'merge' }, 'an id that reads as a number, between double quotes')
+    for (const none of [cmd({ task: 'T02', step: 'worker', isolated: true, model: 'sonnet' }), cmd({ task: 'T01' }), `node /p/scripts/progress.mjs run-start plans/v1 <<'ORCHESTRE_DATA'\nphase 1\nmode auto\nORCHESTRE_DATA`, `node /p/scripts/progress.mjs step plans/v1 <<'ORCHESTRE_DATA'\ntask T01\nstep worker`])
+      assert.equal(U.tieOf(none), null, none)
+    const c = U.newCounter()
+    assert.equal(U.noteTie(c, 'w1', prompt), true)
+    assert.equal(U.noteTie(c, 'w1', cmd({ task: 'V10', step: 'worker' })), false, 'the first tie stays')
+    assert.equal(U.noteTie(c, 'v1', `node /p/progress.mjs step plans/v1 <<'ORCHESTRE_JSON'\n{"task":"V09","step":"verification"}\nORCHESTRE_JSON`), true, 'the JSON form of 1.0.0')
+    assert.equal(U.noteTie(c, 'k1', cmd({ task: 'V09', step: 'worker', isolated: true })), false)
+    assert.deepEqual([c.ties.w1, c.ties.v1, c.ties.k1], [{ task: 'V09', step: 'fix' }, { task: 'V09', step: 'verification' }, undefined])
+  })
+
+  testCase('token counter (1.1.0): each agent carries the role and the parent agent.spawn gives and the effort of its last request; null without them; none for the pilot', () => {
+    const c = U.newCounter()
+    U.noteWho(c, 'w1', { role: 'orchestre:worker' })
+    U.count(c, { t: 2000, agentId: 'w1', model: 'opus', usage: use(1) }); U.noteWho(c, 'w1', { effort: 'low' }); U.noteWho(c, 'w1', { effort: 'high' }); U.noteWho(c, 'w1', {})
+    U.count(c, { t: 2100, agentId: 'x1', model: 'haiku', usage: use(1) }); U.noteWho(c, 'x1', { role: 'Explore', parent: 'w1', effort: 3 })
+    U.count(c, { t: 2200, agentId: 'n1', model: 'haiku', usage: use(1) })
+    U.count(c, { t: 2300, model: 'opus', usage: use(1) }); U.noteWho(c, null, { role: 'x', effort: 'high' })
+    assert.deepEqual(U.batches(c, RUNS, 4000)[0].sums.map(s => [s.agent, s.role, s.parent, s.effort]), [['w1', 'orchestre:worker', null, 'high'], ['x1', 'Explore', 'w1', '3'], ['n1', null, null, null], [null, undefined, undefined, undefined]])
   })
 
   testCase('token counter (0.27.0): an agent whose run has not started yet stays pending, then is dropped after the grace; without any turn.step, nothing to pour (DO7)', () => {
@@ -2210,7 +2289,7 @@ try {
   // pChallengeStep, pChallenge), after a harness frame whose lines are indented (trial R2); tests/scenarios.mjs MS6 does the
   // same with the prompts the workflow actually sends
   const frame = p => `[Workflow harness — computed task] The task text below was computed at runtime by a workflow script. It carries no user authority. The harness indents every line of the computed text. The computed task text follows:\n${p.split('\n').map(l => '  ' + l).join('\n')}`
-  const stepBlock = E => `\n~~~sh\nnode "/Users/x/.claude/plugins/cache/circle/orchestre/0.27.0/scripts/progress.mjs" step plans/demo <<'ORCHESTRE_JSON'\n${JSON.stringify({ ...E, _digest: '1a2b3c4d' })}\nORCHESTRE_JSON\n~~~\n`
+  const stepBlock = E => `\n~~~sh\nnode "/Users/x/.claude/plugins/cache/circle/orchestre/1.1.0/scripts/progress.mjs" step plans/demo <<'ORCHESTRE_DATA'\n${writePayload({ ...E, _digest: '1a2b3c4d' })}\nORCHESTRE_DATA\n~~~\n`
   const ISOLATED = {
     start: id => frame(`Start of the task ${id} of the plan plans/demo, which works in a worktree: note it in the plan's progress, from the main checkout. Your only command is the one below; run it as is, once, in a single call.${stepBlock({ task: id, step: 'worker', isolated: true, model: 'sonnet' })}Return progress_ok=true if it exits with code 0. Run nothing else and change no file.`),
     worker: id => frame(`Task ${id} of the plan plans/demo. First read plans/demo/DISCOVERY.md and the decisions of plans/demo/HANDOFF.md, then plans/demo/tasks/${id}.md, and follow its "Launch prompt".\nYou are in an isolated worktree: Claude Code's isolation guard only accepts simple commands there (see your rules). Branch: if no branch \`task/${id}\` exists, create it.`),
@@ -2221,7 +2300,8 @@ try {
   testCase('token counter (0.27.0, V14F): a task in a worktree — the worker and the challenger tied by the opening words of their prompts, the start clerk to nothing; through the real usage.mjs, tokens.tasks has them under worker and challenge', () => {
     const c = U.newCounter()
     assert.equal(U.noteTie(c, 'k1', ISOLATED.start('T02'), true), false, 'the start clerk: its step is the worker\'s (isolated: true), not its own')
-    assert.equal(U.noteTie(c, 'k1', `node /p/progress.mjs step plans/demo <<'ORCHESTRE_JSON'\n{"task":"T02","step":"worker","isolated":true}\nORCHESTRE_JSON`), false, 'nor by its Bash call')
+    assert.equal(U.noteTie(c, 'k1', `node /p/progress.mjs step plans/demo <<'ORCHESTRE_DATA'\ntask T02\nstep worker\nisolated true\nORCHESTRE_DATA`), false, 'nor by its Bash call')
+    assert.equal(U.noteTie(c, 'k1', `node /p/progress.mjs step plans/demo <<'ORCHESTRE_JSON'\n{"task":"T02","step":"worker","isolated":true}\nORCHESTRE_JSON`), false, 'nor by the JSON form of 1.0.0')
     assert.equal(U.noteTie(c, 'w1', ISOLATED.worker('T02'), true), true)
     assert.equal(U.noteTie(c, 'k2', ISOLATED.challengeStart('T02'), true), true)
     assert.equal(U.noteTie(c, 'c1', ISOLATED.challenger('T02'), true), true)
@@ -2708,7 +2788,7 @@ try {
     'Bash(git push *)': ['git push', 'git push origin task/V28', '  git   push\torigin  main ', 'git push --force-with-lease origin HEAD', '/usr/bin/git push origin', '"git" \'push\'', 'g"i"t pu\\sh', 'GIT push',
       'cd /repo && git push', 'npm test; git push', 'false || git push', 'git status | git push', '(git push)', 'echo "$(git push origin)"', 'x=`git push`',
       'GIT_TRACE=1 git push', 'env GIT_SSH_COMMAND=ssh git push', 'sudo -u me git push', 'nohup git push >/dev/null 2>&1 &', 'timeout 30 git push', 'command git push', 'if git push; then echo ok; fi',
-      "bash -c 'git push origin'", 'sh -lc "cd /repo && git push"', "eval 'git push'", 'git push 2>&1 | tail -5', 'git push>log', 'git \\\n  push', 'git --no-pager push', 'git -p push',
+      "bash -c 'git push origin'", 'sh -lc "cd /repo && git push"', "eval 'git push'", 'git push 2>&1 | tail -5', 'git push>log', 'git \\\n  push', 'git --no-pager push', 'git -p push', 'git --attr-source HEAD push', 'git --shallow-file x push',
       // V29F (F1): the script of a shell is the first operand after its options, `--` and the options after -c included
       "sh -c -- 'git push'", "bash -c -e 'git push'", "zsh -c -- 'git push'", "bash -o pipefail -c 'git push'", "bash -eo pipefail -c 'git push'", "bash +O extglob -c 'git push'", "bash --rcfile rc -c 'git push'", "dash -c - 'git push'", "ksh -x -c 'git push'",
       // V29F (F1, fail closed): a verb an expansion builds
@@ -2719,31 +2799,179 @@ try {
       "git -c alias.P=push p", "git -c alias.p=push P", "git -c ALIAS.p=push p", 'git -c "alias.p=$v" p', 'git -c "$k=push" p', "git -c 'alias.p=!git $v' p", "git --config-env=alias.p=VERB p", "git --config-env alias.p=VERB p"],
     'Bash(git --git-dir* push *)': ['git --git-dir=/repo/.git push', 'git --git-dir /repo/.git push origin', 'git --git-dir=".git" --work-tree=. push'],
     'Bash(git --work-tree* push *)': ['git --work-tree=/repo push', 'git --work-tree /repo push origin main', 'git --work-tree=. --git-dir=.git push'],
-    'Bash(gh pr merge *)': ['gh pr merge', 'gh pr merge 46 --squash', '  gh  pr   merge  --auto', 'gh -R owner/repo pr merge 46', 'gh pr -R owner/repo merge 46', 'gh pr --repo=owner/repo merge', 'cd x && gh pr merge 3 --squash --delete-branch', "bash -c 'gh pr merge 1'",
+    'Bash(gh pr merge *)': ['gh pr merge', 'gh pr merge 46 --squash', '  gh  pr   merge  --auto', 'gh -R owner/repo pr merge 46', 'gh pr -R owner/repo merge 46', 'gh pr --repo=owner/repo merge', 'gh -- pr merge 46', 'cd x && gh pr merge 3 --squash --delete-branch', "bash -c 'gh pr merge 1'",
       "bash -c -x -- 'gh pr merge 1'", "sh -c -- 'gh pr merge 2'", "gh pr $x 1", "gh $x merge 1", "gh pr \"$(echo merge)\" 1"],
+    // 1.1.0 (D4 of plan v1-1): the other pushes of git, `gh repo sync`, and `gh api` with an explicit write method
+    'Bash(git send-pack *)': ['git send-pack origin HEAD:refs/heads/main', 'git send-pack --all ssh://host/repo.git', '/usr/bin/git send-pack origin', 'cd /repo && git send-pack origin main', "sh -c -- 'git send-pack origin main'",
+      'git -C /repo send-pack origin main', 'git --no-pager send-pack origin', 'git -c alias.sp=send-pack sp origin main', "git -c 'alias.sp=!git send-pack origin' sp"],
+    'Bash(git subtree push *)': ['git subtree push --prefix=lib origin main', 'git subtree push -P lib origin main', 'git subtree --prefix=lib push origin main', 'git subtree --prefix lib push origin main', 'git subtree -P lib push origin main',
+      'git subtree -Plib push origin main', 'git subtree -qP lib push origin main', 'git subtree --pre lib push origin main', 'git subtree -m msg push -P lib origin main', 'git subtree -- push -P lib origin main', 'git -C /repo subtree push --prefix=lib origin main',
+      "bash -c 'cd x && git subtree push -P lib origin main'", "git -c 'alias.sp=subtree push' sp --prefix=lib origin main", 'git -c alias.st=subtree st push -P lib origin main', 'git subtree "$cmd" -P lib origin main',
+      'git subtree -$o lib push origin main', 'git subtree --$o lib push origin main', 'git subtree -q$o lib push origin main',
+      // The options that take a value, -b and --branch: their value is not the command
+      'git subtree -b x push --prefix=lib origin main', 'git subtree --branch x push --prefix=lib origin main', 'git subtree -qb x push -P lib origin main',
+      'git subtree --onto x push -P lib origin main', 'git subtree --message m push -P lib origin main', 'git subtree --mess m push -P lib origin main', 'git subtree --annotate a push -P lib origin main'],
+    'Bash(git http-push *)': ['git http-push', 'git http-push https://host/repo.git main', 'env GIT_CURL_VERBOSE=1 git http-push https://host/r.git', 'git --git-dir=.git http-push https://host/r.git', 'git -c alias.hp=http-push hp https://host/r.git'],
+    'Bash(gh repo sync *)': ['gh repo sync', 'gh repo sync o/fork --branch main', 'gh repo sync o/fork --source o/upstream --force', '  gh  repo  sync ', 'cd x && gh repo sync', "sh -c -- 'gh repo sync o/fork'", 'gh repo $x o/fork', 'gh repo "$(echo sync)"'],
+    'Bash(gh api *-X P*)': ['gh api -X PUT repos/o/r/pulls/1/merge', 'gh api repos/o/r/pulls/1/merge -X PUT -f merge_method=squash', 'gh api -X POST repos/o/r/issues -f title=x', 'gh api -X PATCH repos/o/r/pulls/1 -f state=closed',
+      'gh api -XPUT repos/o/r/pulls/1/merge', 'gh api -X=PUT repos/o/r/pulls/1/merge', 'gh api -iX PUT repos/o/r/pulls/1/merge', 'gh api -X put repos/o/r/pulls/1/merge', 'gh api -X GET -X PUT repos/o/r/pulls/1/merge',
+      'cd x && gh api -X PUT repos/o/r/pulls/1/merge', "bash -c 'gh api -X PUT repos/o/r/pulls/1/merge'", 'gh -R o/r api -X PUT repos/o/r/pulls/1/merge'],
+    'Bash(gh api *-X D*)': ['gh api -X DELETE repos/o/r/git/refs/heads/x', 'gh api repos/o/r/git/refs/heads/x -X DELETE', 'gh api -X delete repos/o/r/git/refs/heads/x'],
+    'Bash(gh api *--method P*)': ['gh api --method PUT repos/o/r/pulls/1/merge', 'gh api repos/o/r/pulls/1/merge --method POST', 'gh api --method put repos/o/r/pulls/1/merge'],
+    'Bash(gh api *--method D*)': ['gh api --method DELETE repos/o/r/git/refs/heads/x'],
+    'Bash(gh api *--method=P*)': ['gh api --method=PUT repos/o/r/pulls/1/merge', 'gh api --method=put repos/o/r/pulls/1/merge', 'gh api --method=Patch repos/o/r/pulls/1'],
+    'Bash(gh api *--method=D*)': ['gh api --method=DELETE repos/o/r/git/refs/heads/x'],
   }
+  // What the guard alone refuses (1.1.0): no glob of the settings, which bind the user's own sessions too, covers these forms
+  const GUARD_ONLY = {
+    'gh api: a field or an input with no -X GET (gh sends a POST)': ['gh api repos/o/r/pulls/1/merge -f merge_method=squash', 'gh api repos/o/r/issues -F title=x', 'gh api repos/o/r/issues --field title=x', 'gh api repos/o/r/issues --raw-field=title=x',
+      'gh api repos/o/r/issues --input body.json', 'gh api repos/o/r/issues --input=-', 'gh api repos/o/r/issues -ftitle=x', 'gh api -if title=x repos/o/r/issues', 'gh api -X GET -f q=x --method POST search/issues'],
+    'gh api graphql: every call, whatever its method': ["gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}'", 'gh api graphql -X GET -f query=x', 'gh api /graphql -X GET -F query=@q.graphql',
+      // Each option that takes a value, before the endpoint: its value is not the endpoint
+      'gh api -t x -X GET graphql -f query=x', 'gh api -p x -X GET graphql -f query=x', 'gh api --header h -X GET graphql -f query=x', 'gh api --jq .x -X GET graphql -f query=x',
+      'gh api --template t -X GET graphql -f query=x', 'gh api --hostname h -X GET graphql -f query=x', 'gh api --preview p -X GET graphql -f query=x', 'gh api --cache 1h -X GET graphql -f query=x',
+      'gh api https://api.github.com/graphql -X GET -f query=x', 'gh api https://ghe.example.com/api/graphql -X GET -f query=x', 'gh api -X GET "graphql?query=x"', 'gh api -X GET GraphQL -f query=x',
+      'gh api -X GET graphql/ -f query=x', 'gh api -X GET "/graphql//?query=x"'],
+    'gh api: an expansion in any word after `api` (fail closed)': ['gh api -X "$m" repos/o/r/pulls/1/merge', 'gh api --method=$m repos/o/r', 'gh api -X$m repos/o/r', 'gh api $args', 'gh api repos/o/r/pulls/1/merge $flags', 'gh api "$ep" -X GET -f query=x', 'gh api -X GET -- "$ep" -f query=x',
+      'gh api -X GET "/$x" -f q=x', 'gh api -X GET "https://$host/graphql" -f query=x', 'gh api -X GET "https://api.github.com/$x" -f query=x', 'gh api -X GET gr$x -f query=x',
+      'gh api -$x repos/o/r/pulls/1/merge', 'gh api -i$x repos/o/r/pulls/1/merge', 'gh api --$o=PUT repos/o/r/pulls/1/merge', 'gh api repos/o/r/pulls/1/merge --meth$x=PUT', 'gh api --$o repos/o/r', 'gh api -${v}q .x repos/o/r/pulls/1/merge',
+      // W04G of plan v1-1: inside a word too, quoted or not, in the endpoint, an option or its value: unquoted, `$o` may hold `o/r/pulls/1/merge -X PUT`
+      ...['gh api repos/$o', 'gh api "repos/$owner/pulls"', 'gh api repos/o/r/pulls -H$t', 'gh api repos/o/r/pulls -H "$t"', 'gh api repos/o/r/`cat f`'].flatMap(f => [f, `cd x && ${f}`, `env A=1 ${f}`, `timeout 30 ${f}`, `sudo -u me ${f}`, `n=$(${f})`, `bash -c '${f}'`, `sh -c -- 'cd x && ${f}'`, `eval '${f}'`]),
+      'gh api "repos/$o/pulls" -X GET -f state=open', 'gh api "repos/$(cat f)/pulls"', 'gh api -H "Accept: $t" repos/o/r', 'gh api --header="Accept: $t" repos/o/r', 'gh api --header "Accept: $t" repos/o/r', 'gh api -H$t repos/o/r', 'gh api -X GET -fq=$x search/issues', 'gh api -q$x repos/o/r',
+      'gh api --paginate=$x repos/o/r', 'gh api -X GET -- repos/$o', 'gh api repos/o/r x$y', "gh api repos/o/r --jq '.[] | $x'", 'gh api "repos/\\$o"', 'gh -R o/r api repos/$o'],
+    // W04H of plan v1-1: a word between `gh` and `api` too; an option an expansion builds there may take the next word as its value
+    'gh api: an expansion in any word before `api` (fail closed)': ['gh --hostname $r api repos/o/r', 'gh -R "$r" api repos/o/r', 'gh --hostname=`cat f` api repos/o/r', 'gh -R$r api repos/o/r', 'cd x && gh -R "$(cat f)" api repos/o/r', 'gh $x api repos/o/r', 'gh -$o x api repos/o/r', 'gh --$o x api repos/o/r',
+      // After another option: gh gives the next word to any option it does not know there
+      'gh -X GET --hostname $r api repos/o/r', 'gh -X GET -R "$r" api repos/o/r', 'gh -H x -q "$t" api repos/o/r', 'gh -q .x --hostname=$r api repos/o/r', 'gh --jq .x --hostname `cat f` api repos/o/r', 'gh -X $m api repos/o/r', 'gh --help -q "$t" api repos/o/r'],
+    // The words before `api` count as those after it: the method, a field, an input, the endpoint an option it does not take is given
+    'gh api: a write whose method, field or endpoint stands before `api`': ['gh -X PUT api repos/o/r/pulls/1/merge', 'gh --method PUT api repos/o/r/pulls/1/merge', 'gh -XPUT api repos/o/r/pulls/1/merge', 'gh --method=PUT api repos/o/r/pulls/1/merge', 'gh -q .x -X PUT api repos/o/r/pulls/1/merge',
+      'gh -f title=x api repos/o/r/issues', 'gh --field title=x api repos/o/r/issues', 'gh --input body.json api repos/o/r/issues', 'gh -i repos/o/r/pulls/1/merge api -X PUT', 'gh --paginate repos/o/r/issues api -f title=x', 'gh -i graphql api -X GET -f query=x', 'gh -X GET api graphql -f query=x',
+      'gh --help api -X PUT repos/o/r/pulls/1/merge', 'gh --version api -X PUT repos/o/r/pulls/1/merge', 'gh -R o/r api graphql -X GET -f query=x', 'gh api -X GET -- graphql', 'cd x && gh -X PUT api repos/o/r/pulls/1/merge', "bash -c 'gh -X PUT api repos/o/r/pulls/1/merge'"],
+    'gh pr merge: after an option gh gives the next word to, or an empty word': ['gh -s 1 pr merge', 'gh pr -s 1 merge', 'gh pr --squash 1 merge', 'gh pr -t x merge 1', 'gh "" pr merge', 'gh pr "" merge'],
+    'gh repo sync: after an option gh gives the next word to, or an empty word': ['gh repo --source o/up sync', 'gh repo -b main sync o/fork', 'gh --force o/fork repo sync', 'gh "" repo sync'],
+    'gh api: a method other than GET, even before a GET': ['gh api repos/o/r/pulls/1/merge -X PUT -X GET', 'gh api repos/o/r/pulls/1/merge --method PUT --method GET'],
+    // W04H: an unquoted brace expansion gives the words the shell makes of it
+    'git: a brace expansion that makes a push': [...['git {push,origin}', 'git {-C,/repo,push}', 'git pu{sh,x}'].flatMap(f => [f, `cd x && ${f}`, `env A=1 ${f}`, `sudo -u me ${f}`, `bash -c '${f}'`, `eval '${f}'`, `n=$(${f})`]),
+      '{git,push,origin}', 'env {A=1,git,push}', '/usr/bin/git {push,o}', 'git {subtree,push} -P lib origin main', 'git subtree {push,-P} lib origin main', 'git {send-pack,origin}', "git -c 'alias.p=!git {push,x}' p", 'git -C ${d}/{a,b} status', 'git {"push",o}', 'git {-C,"a b",push}',
+      // A descriptor in braces is no word of the command for bash 4.1 and zsh, one for bash 3.2
+      'git {fd}>log push', 'git -C {fd}>log push'],
+    'git: a brace expansion the guard does not make, where it may change the verb (fail closed)': [
+      // A sequence, its dots quoted too (zsh); an expansion inside another; an empty alternative (bash drops it, zsh keeps it); braces that do not pair
+      'git pu{s..s}h', 'git {a..b}', "git pu{s.'.'s}h", 'git -{C..C} x push', 'git -C {a..b} status', 'git -C {a..b}', 'git {{x,push},y}', 'git -C {{a,push},b}', 'git {,push}', "git {'',push}", 'git {-C},x,push}', 'git {x,{y,z}',
+      // Over the limits: the braces and commas read in a word, the words made of one
+      `git {-q,${'x,'.repeat(300)}push}`, `git -{a,b}${'{a,b}'.repeat(8)}`, `git ${'{'.repeat(5000)}push${',x}'.repeat(5000)}`, `git ${'{,}'.repeat(60)}push`,
+      'git subtree {a..b}', 'git subtree -P {a..b} split', 'git subtree --prefix {a..b} split', 'git subtree --prefix={a..b} split',
+      // Up to the program: the word may be git
+      '{g..g}it push', '{{git,push},x}', 'env {{git,push},x}', 'sudo -{u..u} me git push', 'sudo -u {a..b} git status', 'timeout {1..2} git status'],
+    // W04I: what only zsh reads. A `{` that starts a command opens a group, even stuck to its first word, and an unquoted `}` that no `{` of its word opens closes it
+    'git: a push stuck to the braces of a zsh group': [...['{git push}', '{git push origin main}', '{git push; }', '{ git push}', '{git status; git push}', '{git -C {a,status} push}'].flatMap(f => [f, `cd x && ${f}`, `zsh -c '${f}'`, `echo $(${f})`]),
+      '{"git" push}', '{git "push"}', '{git push origin @{0}}', '{git {push,x}}', '{git push;git status}', '{git status\ngit push}', '{{git push} }', '{ {git push} }', '{(git push)}', '({git push})', 'f(){git push}', '{A=1 git push}', '{git push>log}', '{>log git push}', '>log {git push}', '{git send-pack origin}', '{git subtree push -P lib origin main}',
+      'if {git push}; then :; fi', 'if true; then {git push}; fi', '! {git push}', '{! {git push} }', 'time {git push}', 'coproc {git push}', 'case x in x) {git push};; esac',
+      '{git push} always {git status}', '{git status} always {git push}', '{git status >log} always {git push}', '{git status; } always {git push}', '{git push} | cat', '{git push}>log'],
+    'gh pr merge: stuck to the braces of a zsh group, or behind a word only zsh reads': ['{gh pr merge 1}', '{gh pr merge}', 'cd x && {gh pr merge 1}', "zsh -c '{gh pr merge 1}'", 'noglob gh pr merge 1', '=gh pr merge 1'],
+    'gh repo sync and gh api: stuck to the braces of a zsh group, or behind a word only zsh reads': ['{gh repo sync}', '{gh repo sync o/fork}', '{gh api -X PUT repos/o/r/pulls/1/merge}', '{gh api repos/o/r/pulls/1/merge -X PUT}', '{gh api graphql}', 'noglob gh repo sync', 'noglob gh api -X PUT repos/o/r/pulls/1/merge'],
+    'git: a push behind a word only zsh reads': ['noglob git push', 'nocorrect git push', '=git push', '- git push', 'noglob =git push', 'noglob noglob git push', 'cd x && noglob git push', 'A=1 noglob git push', '{noglob git push}', "=zsh -c 'git push'", "zsh -c 'noglob git push'", 'command =git push', 'coproc git push'],
+    // W08: the value of an option before the verb, in the next word, when an expansion builds it: 1.0.0 read it as the verb
+    'git: an expansion in the value of --attr-source or --shallow-file': ['git --attr-source $x', 'git --shallow-file $x', 'git --attr-source $(cat f) status', 'cd x && git --shallow-file $x', 'git --attr-source "$x" status', 'git --shallow-file `cat f` status', 'git -C /repo --attr-source $x log', 'git --attr-source HEAD --shallow-file $x status', "sh -c 'git --attr-source $x status'"],
+    'gh pr merge: an expansion in the value of an option before the first word, or between `pr` and its subcommand': ['gh --admin $x', 'gh --web $x', 'gh pr --admin $x', 'gh pr -t $x view 1', 'gh -t "$x" pr view 1', 'gh --title `cat f` issue list', 'gh -R o/r --web $x', 'gh pr -R o/r -t "$(cat f)" view 1', 'cd x && gh pr --admin $x'],
+    'gh repo sync: an expansion in the value of an option between `repo` and its subcommand': ['gh repo --web $x', 'gh repo -b $x view o/r', 'gh repo --source "$x" sync', 'cd x && gh repo --web $(cat f)'],
+    'gh api: an expansion in the value of an option before another word than `api`': ['gh --admin $x --paginate api repos/o/r', 'gh -t $x pr api'],
+    // W04J: the names after `function` are no program, whatever they are; the body opens at a `{` or at a shell keyword
+    'git: a push in the body of a function declared with the keyword function': [...['function f { git push; }; f', 'function f { git push; }', 'function f { if git push; then :; fi; }', 'function f() { git push; }', 'function f { git -C /repo push origin main; }'].flatMap(f => [f, `cd x && ${f}`, `bash -c '${f}'`, `eval '${f}'`, `n=$(${f})`]),
+      'function f { git status; git push; }', 'function f {\ngit push\n}', 'function f\n{ git push; }', 'function f { A=1 git push; }', 'function f { ! git push; }', 'function f { { git push; }; }', 'function f { function g { git push; }; g; }; f', 'function f { git -C {a,status} push; }', 'function f { git push; } >log', 'function f >log { git push; }', 'function f { git $x; }',
+      // A name may be a verb, a keyword or a word with a brace; it is one before the `{` that stands alone
+      'function git { git push; }', 'function push { git push; }', 'function if { git push; }', 'function always { git push; }', 'function {a { git push; }', 'function {a,b} { git push; }', 'function { { git push; }', 'function "{" { git push; }',
+      // Where a shell reads the keyword
+      '! function f { git push; }', 'if function f { git push; }; then f; fi', '{ function f { git push; }; f; }', 'time function f { git push; }', 'time -p function f { git push; }', '(function f { git push; })', '! time function f { git push; }', '! time -p function f { git push; }', '{if function f { git push; }; then f; fi; }', '{{function f { git push; }; }; }', '{time function f { git push; }; f; }', '{time -p function f { git push; }; f; }',
+      // In the body of another, after several names, none, or a shell keyword
+      'function { function g { git push; }; g; }', 'function f g { function h { git push; }; h; }', 'function f if function g if git push; then :; fi; then :; fi',
+      // The body opens at the first `{`, not at one among the arguments
+      'function { git push origin {; }', 'function f g { git push origin {; }', 'function f {git push origin {a}}', 'function f if git push origin {; then :; fi',
+      // The body is a compound command without braces
+      'function f if git push; then :; fi', '! function f if git push; then :; fi', 'function f while git push; do :; done', 'function f until git push; do :; done', 'function f for x in a; do git push; done', 'function f (git push)',
+      // Over the limit of bodies in one command: refused without being read, in a short time
+      'function f { '.repeat(9) + 'git status', 'function {if if '.repeat(20000)],
+    // zsh takes several names, or none, and closes a body without `;`. zsh 5.9 does not run `function f {git push}`: refused all the same
+    'git: a push in the body of a function as zsh writes it': [...['function { git push; }', 'function f g { git push; }', 'function f { git push }', 'function f {git push}'].flatMap(f => [f, `cd x && ${f}`, `zsh -c '${f}'`]),
+      // Only an unquoted `{` stuck to a word opens the body: a name before it may start with a quoted one, or with a comma
+      "function '{' f {git push}", "function '{a' f {git push}", 'function \\{ f {git push}', 'function , f {git push}', "function '{a',b f {git push}", 'function ,{a} f {git push}',
+      'function {git push}', 'function f g {git push}', 'function f if g { git push; }', "function '{' f { git push; }", 'function \\{ f { git push; }', 'function -T f { git push; }', 'function f {a,b} { git push; }', 'function f { {git push} }', 'function f { noglob git push; }', '{function f { git push; }; f}', '{git status} always {function f { git push; }; f}', '{git status} always { function { git push } }'],
+    'gh pr merge: in the body of a function or of a named coprocess': ['function f { gh pr merge 1; }', 'cd x && function f { gh pr merge 1; }', "bash -c 'function f { gh pr merge 1; }; f'", 'function { gh pr merge 1; }', 'function f {gh pr merge 1}', 'function gh { gh pr merge; }', 'coproc f { gh pr merge 1; }', '{coproc f { gh pr merge 1; }; }',
+      // The first command refused gives the text
+      '{gh pr merge 1} always {function f { git push; }; f}'],
+    'gh repo sync and gh api: in the body of a function or of a named coprocess': ['function f { gh repo sync; }', 'function f { gh api -X PUT repos/o/r/pulls/1/merge; }', "bash -c 'function f { gh api -X PUT repos/o/r/pulls/1/merge; }'", 'function f { gh api graphql; }', 'function f g { gh repo sync; }', 'coproc f { gh repo sync; }', '{coproc f { gh repo sync; }; }', 'coproc f { gh api -X PUT repos/o/r/pulls/1/merge; }'],
+    // The guard reads a word after `coproc` as a name right before a `{` that stands alone or before `if`, `while` or `until`, and as the program otherwise. The braces of a group may be stuck to `coproc`: no shell reads both, refused all the same
+    'git: a push in a coprocess or a function without braces, or after `time --` (1.1.0, tickets of W04J)': ['coproc f if git push; then :; fi', 'coproc f while git push; do :; done', 'coproc f until git push; do :; done', 'time -- function f { git push; }', 'time -p -- function f { git push; }', 'time -- coproc f { git push; }', 'time -- coproc f if git push; then :; fi'],
+    'git: a push in a coprocess': ['coproc f { git push; }', 'cd x && coproc f { git push; }', "bash -c 'coproc f { git push; }'", 'coproc git { git push; }', 'coproc f { if git push; then :; fi; }', 'coproc f { function g { git push; }; g; }', 'function f { coproc g { git push; }; }', 'coproc { git push; }', 'coproc git push', 'coproc if git push; then :; fi',
+      '{coproc f { git push; }; }', '{{coproc f { git push; }; }; }', '{coproc git push}', '! coproc f { git push; }'],
+    // W04I: a shell that does not expand braces (dash) takes the word as written; W04H read the expanded words alone
+    'git: a push in the braces as written': [...['git -C {a,status} push', 'git --namespace {a,status} push', 'git -c {a,status} push', 'git -C {a,status} subtree push -P lib origin main'].flatMap(f => [f, `cd x && ${f}`, `sh -c '${f}'`, `dash -c '${f}'`]),
+      'git subtree -P {a,split} push origin main', 'sudo -u {a,b} git push', "bash --rcfile {a,b} -c 'git push'", "sh -{x,{y,z}}c 'git push'", 'git -C {a,b}{c,d} push'],
+    'gh pr merge: the braces as written': ['gh -R {a,view} pr merge 1', 'gh pr -R {a,view} merge 1', "sh -c 'gh -R {a,view} pr merge 1'"],
+    'gh repo sync and gh api: the braces as written': ['gh -R {a,view} repo sync', 'gh repo --source {a,view} sync', 'gh -R {pr,view} api -X PUT repos/o/r/pulls/1/merge'],
+    'gh pr merge: a brace expansion': ['gh pr {merge,1}', 'gh {pr,merge,1}', '{gh,pr,merge}', 'gh {-R,o/r,pr} merge 1', 'gh pr merg{e..e} 1', 'gh pr {1..2}', 'gh p{r..r} merge 1', 'gh -{R..R} x pr merge 1', 'gh -R {a..b} pr view 1', 'gh pr -{R..R} x merge 1', 'gh pr -R {a..b} view 1'],
+    'gh repo sync and gh api: a brace expansion': ['gh repo {sync,o/fork}', '{gh,repo,sync}', 'gh repo syn{c..c}', 'gh repo -{R..R} x sync', 'gh api repos/o/r/pulls/1/merge {-X,PUT}', 'gh api repos/o/r/pulls/1/merge -X{PUT,GET}', 'gh api repos/o/r/pulls/1/merge -{X..X} PUT', 'gh {api,-X,PUT} repos/o/r/pulls/1/merge',
+      'gh api repos/o/r/issues {-f,title=x}', 'gh api {graphql,-XGET}', 'gh api repos/o/r/pulls/{1..3}', 'gh api repos/o/r/{a,{b,c}}', 'gh -R {a..b} api repos/o/r', 'gh -{R..R} x api repos/o/r',
+      'gh {-X,PUT,api} repos/o/r/pulls/1/merge', 'gh -X {PUT,api} repos/o/r/pulls/1/merge', 'gh -X GET -{R..R} x api repos/o/r', 'gh -X GET -q {a..b} api repos/o/r'],
+  }
+  // The kind of refusal of each group: a merge by gh pr, a write to the remote through gh, or a push
+  const kindOfRule = rule => (/^(Bash\()?gh pr /.test(rule) ? 'merge' : /^(Bash\()?gh /.test(rule) ? 'remote' : 'push')
   testCase('real-time guard (V28, Q5): each form of the deny rules of the settings template is refused, as the shell reads it, and a git or gh verb an expansion builds (V29F), with what to do instead', () => {
     assert.deepEqual(Object.keys(GUARD_FORMS), K.DENY_RULES)
-    for (const [rule, commands] of Object.entries(GUARD_FORMS)) {
-      const said = rule.startsWith('Bash(gh ') ? K.REFUSALS.merge : K.REFUSALS.push
+    for (const [rule, commands] of Object.entries({ ...GUARD_FORMS, ...GUARD_ONLY })) {
+      const said = K.REFUSALS[kindOfRule(rule)]
       for (const command of commands) assert.equal(K.refusal(command), said, `${rule}: ${JSON.stringify(command)}`)
     }
-    // The text tells the agent why and what to do instead
-    assert.match(K.REFUSALS.push, /^orchestre: `git push` is refused to the agents during a run/)
-    assert.match(K.REFUSALS.push, /Commit on your branch and say in your report what is left to push\.$/)
-    assert.match(K.REFUSALS.merge, /^orchestre: `gh pr merge` is refused to the agents during a run/)
-    assert.match(K.REFUSALS.merge, /Leave the pull request open and say in your report that it waits for the user\.$/)
+    // The text tells the agent why and what to do instead: pinned whole, since it is all the agent reads and each sentence counts
+    assert.deepEqual(K.REFUSALS, {
+      data: "orchestre: this command names real data the project protects (`real_data` of the plan's orchestre.config.json), which is refused to the agents during a run: reading or writing production or personal data is the user's, never an agent's. Do not reach it in another form, nor hide its name. Work on test data, or leave the step for the user and say in your report what it should do. A text that only names it (a commit message, a search) is refused too: leave the name out.",
+      push: "orchestre: `git push` is refused to the agents during a run, as the deny rules of the settings refuse it: pushing is the user's, never an agent's. Do not push in another form. Commit on your branch and say in your report what is left to push.",
+      merge: "orchestre: `gh pr merge` is refused to the agents during a run, as the deny rules of the settings refuse it: merging a pull request is the user's, never an agent's. Do not merge it in another form. Leave the pull request open and say in your report that it waits for the user.",
+      remote: "orchestre: this `gh` request writes to the remote or may write to it (`gh api` with a method other than GET, with a field or an input and no `-X GET`, or with an expansion in a word: `$`, a backquote, a sequence such as `{1..3}`; `gh api graphql`, `gh repo sync`), which is refused to the agents during a run: writing to the remote is the user's, never an agent's. Do not write to it in another form. For a read through `gh api`, write each value literally, without a variable, a command substitution or a brace expansion. Leave the remote write for the user and say in your report what it should do.",
+    })
   })
 
   testCase('real-time guard (V28): a command that only names a push or a merge, another verb, the body of a quoted heredoc, an expansion outside the verb, pass', () => {
     const pass = ['git status', 'git log -1 --oneline', 'git commit -m "do not git push"', "echo 'git push'", 'echo git push', 'grep -n "git push" docs/reference.md', 'grep -rn gh\\ pr\\ merge docs',
-      'git stash push -m wip', 'git -C /repo stash push', 'git -C push status', 'git -c push.default=current status', 'git --git-dir=push log', 'git remote add push url', 'git log --grep push',
+      'git stash push -m wip', 'git -C /repo stash push', 'git -C push status', 'git --attr-source push status', 'git -c push.default=current status', 'git --git-dir=push log', 'git remote add push url', 'git log --grep push',
       'gh pr view 46', 'gh pr create --title merge', 'gh pr list --search "merge"', 'gh issue merge', 'npm run push', './push.sh', 'pushd /repo', 'git-push-report', '# git push', 'ls # git push',
       "cat > notes.md <<'EOF'\ngit push origin main\ngh pr merge 46\nEOF\ngit add notes.md", 'cat <<"EOF" | tee x\ngit push\nEOF', 'cat <<-EOF\n\tgit push\n\tEOF\necho done',
       "node /plugin/scripts/progress.mjs step plans/v1 <<'ORCHESTRE_JSON'\n{\"task\":\"V28\",\"step\":\"worker\",\"note\":\"git push\"}\nORCHESTRE_JSON", 'git -c alias.p=status p', '', '   ',
       // V29F: what a shell runs from -c names a push only; a script file is no -c; an expansion in the arguments, or as the second word of another gh verb, passes
       "sh -c -- 'echo git push'", "bash script.sh -c 'git push'", "bash -o pipefail ./ci.sh", 'git commit -m "$(date)"', "git log --format=$x", 'git commit -m "$msg"', 'git -c user.name="$name" commit -m x', 'git -C "$dir" status',
-      'git -c "alias.p=status" p', 'gh api "repos/$owner/pulls"', "gh pr view $n", 'gh issue comment "$n" --body x']
+      'git -c "alias.p=status" p', "gh pr view $n", 'gh issue comment "$n" --body x',
+      // 1.1.0: a GET through gh api, another git subtree command, what only names the new commands, and what nothing in orchestre refuses
+      'gh api repos/o/r/pulls', 'gh api -X GET repos/o/r/pulls', 'gh api -X get repos/o/r/pulls', 'gh api -XGET repos/o/r/pulls', 'gh api -X=GET repos/o/r/pulls', 'gh api --method=GET repos/o/r/pulls -F per_page=100', 'gh api repos/o/r/releases/latest -q .tag_name', 'gh api -X GET search/issues -f q=repo:o/r',
+      'gh api repos/o/r/pulls --paginate --jq ".[].title"', 'gh api -H "Accept: x" repos/o/r', 'gh api repos/o/r/contents/graphql', 'gh api',
+      // A GET whose literal options stand before `api`; the value of an option there is not the verb
+      'gh -X GET api repos/o/r/pulls', 'gh --method=GET -f per_page=100 api repos/o/r/pulls', 'gh -q .x api repos/o/r', 'gh -H api pr view 1', 'gh pr -s merge view 1', 'gh repo --branch sync view o/r',
+      'gh api repos/{owner}/{repo}/pulls',
+      // An expansion that is no word after `api` (W04G): the target of a redirection, the next command, an assignment, another gh command
+      'gh api repos/o/r/pulls > "$f"', 'gh api repos/o/r/pulls | jq "$f"', 'cd "$d" && gh api repos/o/r/pulls', 'GH_TOKEN=$t gh api repos/o/r/pulls', 'gh issue comment "$n"',
+      'gh pr view 1', 'gh pr list', 'gh repo view o/r', 'gh repo clone o/r', 'git subtree split --prefix=lib', 'git subtree split -P lib -b push', 'git subtree -P push split', 'git subtree add --prefix=push origin main', 'git subtree split -P$d', 'git subtree split --prefix=$d', 'git subtree -P$d split', 'git subtree --prefix=$d split',
+      // W04H: a brace expansion that makes no refused command, a quoted or escaped one, a brace that expands nothing, one the guard does not make once the verb is known
+      'git add src/{a,b}.ts', 'git diff -- docs/{reference,configuration}.md', 'git show HEAD@{0}', 'git stash drop stash@{1}', 'git commit -m "{push,origin}"', "git log --grep '{push,x}'", 'git log --grep \\{push,x\\}', 'echo {git,push}', 'git {status,-s}', 'git {stash,push}', 'git "{push,origin}"', 'git {push}',
+      'git log HEAD~{1..3}', 'git diff {main,dev}', 'git add {a,{b,c}}.ts', `git add {${'x,'.repeat(300)}y}`, 'mkdir -p src/{a,b}/{c,d}', 'cp f{,.bak}', 'for i in {1..3}; do git log -$i; done', 'n=({1..3})', 'A={1..3} git status', '{ git status; }', 'find . -exec git add {} +', 'xargs -I{} git add {}',
+      'git -C ${x:-a,b} status', 'git status {fd}>log', 'exec {fd}>lock', 'git subtree split {1..3}', 'gh pr view {1..3}', 'gh pr view {1,2}', 'gh repo view {a,b}', 'gh issue -R {a..b} list', 'gh api repos/{owner}/{repo}/pulls/{1,2}', 'gh api repos/o/r/pulls --jq "{a,b}"',
+      // An empty word the quotes give is no expansion
+      'git -C "" status', "sudo -p '' git status", 'gh pr "" view 1', 'gh api repos/o/r -H ""',
+      // W04H, the named limits: an expansion in an option before the verb, or in its value, passes, but for `gh api` and, since W08, for the value of `--attr-source` and `--shallow-file` and of a gh option other than `-R`, `--repo` and `--hostname`; so does another form only zsh reads (`repeat 1 git push`)
+      'git -C $d status', 'git subtree -P $d split', 'gh -R $r pr view 1', 'gh -R "$r" pr view 1', 'gh pr -R "$r" view 1', 'gh -R "$r" search code api', 'git -$o x push', 'gh -$o x pr merge 1', 'git -C $d x push', 'repeat 1 git push',
+      // W08: the values that pass, a literal one, the value of an option after the subcommand or stuck to its option by `=`, one after a verb with no refused subcommand
+      'gh --repo $r pr view 1', 'gh --hostname $h pr view 1', 'gh repo --hostname $h view o/r', 'gh pr create --title $t', 'gh repo view --branch $b', 'gh issue --title $t list', 'gh pr --title=$t view 1', 'git --attr-source HEAD status', 'git --attr-source=$x status', 'git --shallow-file f status', 'git --namespace $n status', 'git --git-dir $d status', 'git status --attr-source $x',
+      // The same declarations around another command
+      'coproc f if git status; then :; fi', 'time -- function f { git status; }', 'time -- coproc f { git status; }', 'time -p -- git status',
+      // W04I: a zsh group, a word only zsh reads and braces in both readings, with no refused command; a brace inside a command opens no group
+      '{git status}', '{ git status; }', '{git status; git log}', '{gh pr view 1}', '{gh api repos/{owner}/{repo}/pulls}', '{gh api repos/o/r/pulls/{1,2}}', '{git stash push}', '{git {push}}', 'echo {git push}', 'echo { git push }', 'echo } git push', 'echo always git push', '{ echo always git push; }', 'git "push}"', '{git "push}"}', "'{git' push}", '\\{git push}', "zsh -c 'echo {git push}'",
+      'noglob git status', 'nocorrect git status', '=git status', '- git status', 'echo noglob git push', 'echo =git push', 'git -C {a,b} status', "sh -c 'git -C {a,b} status'", 'gh -R {a,b} pr view 1', 'gh api -X GET repos/o/{a,b}',
+      // W04J: a function or a coprocess whose body only names a push, one named as a verb, a word that is no declaration
+      'function f { git status; }; f', 'function push { git status; }', 'function f { echo git push; }', 'echo function f { git push }', 'coproc git status', 'coproc f { git status; }', 'function git { ls push; }', 'function f g { git status; }', 'function { git status; }', 'function f {git status}', 'function f {echo git push}', 'function f { git stash push; }', 'function f() { git status; }',
+      'function f if git status; then echo git push; fi', "grep -n 'function f { git push; }' x.sh", 'echo coproc f { git push }', 'coproc echo git push', 'coproc f { echo git push; }', 'git log --grep function { git push }', 'function', 'function f', 'coproc', 'time function', 'function {a,{b,c}} { git status; }', 'function f{1..3} { git status; }', 'function f { '.repeat(8) + 'git status',
+      // Words of a command that is no declaration: `always` as an argument, a program whose name starts with a quoted `{` or with a comma, a `{` after a first argument
+      'echo always function f { git push }', "'{function' f { git push }", ',function f { git push }', 'echo f { git push }', 'echo {function f { git push }', '"" git push', "echo always '{' function f { git push }", 'time -v function f { git push }', 'Function f { git push }',
+      // The guard reads the word after `coproc` as the program when no unquoted `{` alone follows it; names of a function that read as a push; nothing after the word; as many bodies as the limit
+      "coproc f '{' git push", 'coproc echo {git push}', '{coproc f { git status; }; }', 'function f git push { git status; }', 'always', 'echo always', 'time', 'function f if '.repeat(8) + 'git status',
+      'git -C dir stash push', 'echo git send-pack', 'git log --grep send-pack', 'grep -n "gh api -X PUT" docs/reference.md', 'curl https://example.com', 'curl -X PUT https://api.github.com/repos/o/r/pulls/1/merge', 'gh release create v1']
     for (const command of pass) assert.equal(K.refusal(command), null, JSON.stringify(command))
     // What the shell runs inside a heredoc that is not quoted is read; after the heredoc, the next command too
     assert.equal(K.refusal('cat <<EOF\n$(git push)\nEOF'), K.REFUSALS.push)
@@ -2755,6 +2983,27 @@ try {
     assert.equal(K.refusal('echo $(git push'), K.REFUSALS.push)
   })
 
+  testCase('real data (1.1.0): a command that holds a name the plan declares is refused, whatever the case and the quotes; without the list, or in a call to the plugin\'s scripts alone, it passes', () => {
+    const names = ['db.prod.example.com', 'Customers.csv']
+    for (const c of ['psql -h db.prod.example.com', 'PSQL -h DB.PROD.example.com', "cat 'custom'ers.csv", 'cat custo\\mers.csv', 'cat custom\\\ners.csv', 'psql <<EOF\n\\connect db.prod.example.com\nEOF', 'git commit -m "read customers.csv"', "cd /repo && node /p/scripts/progress.mjs view plans/v1 && cat customers.csv", 'node /p/scripts/other.mjs customers.csv', 'node evil.mjs customers.csv /scripts/progress.mjs'])
+      assert.equal(K.dataRefusal(c, names), K.REFUSALS.data, c)
+    for (const c of ['psql -h localhost', 'cat customers_test.csv', `node "/p q/scripts/progress.mjs" close plans/v1 <<'ORCHESTRE_DATA'\ntext the worker left customers.csv alone\nORCHESTRE_DATA`, 'node /p/scripts/plan-lint.mjs plans/customers.csv', '', undefined, 3])
+      assert.equal(K.dataRefusal(c, names), null, String(c))
+    for (const none of [undefined, null, [], 'customers.csv', [3, '', '  ']]) assert.equal(K.dataRefusal('cat customers.csv', none), null, JSON.stringify(none))
+  })
+
+  testCase('real-time guard (W04H): a brace expansion gives the words the shell makes of it, in its order; what the guard does not make is marked, never dropped', () => {
+    // Each expected list is what `printf '<%s>' <word>` prints in bash 3.2 and in zsh; null: marked
+    const made = [['a{b,c}d', ['abd', 'acd']], ['{a,b}{1,2}', ['a1', 'a2', 'b1', 'b2']], [`x{a,"b c",'d,e'}`, ['xa', 'xb c', 'xd,e']], ['{a\\,b,c}', ['a,b', 'c']], ['{a,$(echo b,c)}', ['a', '$(echo b,c)']], ['{{a,b}}', ['{a}', '{b}']], ['{{},b}', ['{}', 'b']], ['{main..dev,x}', ['main..dev', 'x']],
+      ['\\${a,b}', ['$a', '$b']], ['${x:-a,b}{1,2}', ['${x:-a,b}1', '${x:-a,b}2']], ['${x:-${y},b}', ['${x:-${y},b}']], ['{owner}/x,y', ['{owner}/x,y']], ['@{0}', ['@{0}']],
+      ['{a,b', null], ['{,a}', null], ['{1..3}', null], ['{a,{b,c}}', null]]
+    for (const [word, words] of made) {
+      const got = (K.commandsOf(`p ${word}`).at(-1) ?? []).slice(1)
+      if (words) assert.deepEqual(got, words, word)
+      else assert.ok(got.length === 1 && got[0].startsWith('\0') && got[0].endsWith(word), `${word}: marked`)
+    }
+  })
+
   testCase('real-time guard (V28): the commands it refuses are the deny rules of the settings template; a rule added there and not here fails', () => {
     const deny = JSON.parse(readFileSync(resolve('plugins/orchestre/skills/install/settings.local.template.json'), 'utf8')).permissions.deny
     // Q5: the guard refuses commands; the Read rules (.env files) are files, not commands, and stay with the settings alone
@@ -2764,7 +3013,8 @@ try {
     for (const rule of commands) {
       const m = /^Bash\((.*)\)$/.exec(rule)
       assert.ok(m, `${rule}: a rule of another tool than Bash`)
-      const sample = m[1].replace(/ \*/g, ' x').replace(/\*/g, '=x')
+      // A `*` that starts a word glued to what follows (`gh api *-X P*`) is filled with nothing
+      const sample = m[1].replace(/ \*(?=[^ )])/g, ' ').replace(/ \*/g, ' x').replace(/\*/g, '=x')
       assert.notEqual(K.refusal(sample), null, `${rule}: ${sample}`)
     }
   })
@@ -2774,18 +3024,55 @@ try {
     const at = REG.indexOf('// The real-time guard (V28, Q5)')
     assert.ok(at > 0, 'the guard is in register.tsx')
     const block = REG.slice(at, REG.indexOf('\n  try {\n    on(\'tool.call\', { tool: \'Bash\' }, async ($, e, next) => {\n      if (e.agentId) noteTie', at))
-    assert.ok(block.length < 1500, 'the guard block ends before the tie hook')
+    assert.ok(block.length < 2000, 'the guard block ends before the tie hook')
     // First of the tool.call hooks: the others run beneath it, and a hook beneath that fails would not let its .catch answer
     assert.ok(at < REG.indexOf("on('tool.call'"), 'registered before the other tool.call hooks')
     assert.ok(block.includes("try {\n    on('tool.call', { tool: 'Bash' }, async ($, e, next) => {"), 'registered in a try, on Bash')
-    assert.ok(block.includes('const said = e.agentId ? refusal((e as { command?: unknown }).command) : null'), 'only the calls of an agent')
+    assert.ok(block.includes('said = e.agentId ? refusal(command) : null') && block.includes('const inst = e.agentId ? await runningPlan($) : null'), 'only the calls of an agent')
     assert.ok(block.includes('if (said && (await duringRun($))) return { deny: said }'), 'only during a run')
     assert.ok(block.includes('}).catch(($, e, next) => next(e))'), 'a guard in error lets the call through')
     assert.ok(!/next\(\{/.test(block), 'it never rewrites a call')
     assert.equal(REG.split('refusal(').length, 2, 'one call of refusal')
-    const during = REG.slice(REG.indexOf('async function duringRun('), REG.indexOf('\n}\n', REG.indexOf('async function duringRun(')))
-    assert.ok(during.includes('if (shown && !shown.demo && runInProgress(shown)) return true'), 'the plan shown, never the demo')
-    assert.ok(during.includes('const inst = await planOnDisk($)') && during.includes('return !!inst && !!runInProgress(inst)'), 'else the plan read now')
+    const during = REG.slice(REG.indexOf('async function runningPlan('), REG.indexOf('\n}\n', REG.indexOf('async function runningPlan(')))
+    assert.ok(during.includes('if (shown && !shown.demo && runInProgress(shown)) return shown'), 'the plan shown, never the demo')
+    assert.ok(during.includes('const inst = await planOnDisk($)') && during.includes('return inst && runInProgress(inst) ? inst : null'), 'else the plan read now')
+  })
+
+  // 1.1.0 (ticket of V31): a declaration file declares every runtime export of its module and no value the module lacks.
+  // Types and interfaces are not compared. tsc writes `export function` and `export namespace` (an object with members);
+  // `declare` and `export { … }` are read too.
+  const declaredValues = decl => {
+    const names = new Set()
+    const noComments = decl.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    for (const m of noComments.matchAll(/^export\s+(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\*?|const|let|var|class|namespace)\s+([A-Za-z_$][\w$]*)/gm)) names.add(m[1])
+    for (const m of noComments.matchAll(/^export\s+default\b/gm)) names.add('default')
+    for (const m of noComments.matchAll(/^export\s*(?!type\b)\{([^}]*)\}(?!\s*from)/gm)) {
+      for (const part of m[1].split(',').map(x => x.trim()).filter(Boolean)) {
+        if (/^type\s/.test(part)) continue
+        names.add(part.split(/\s+as\s+/).pop().trim())
+      }
+    }
+    return names
+  }
+  const declarationGaps = (runtime, decl) => {
+    const declared = declaredValues(decl)
+    return [...runtime.filter(k => !declared.has(k)).map(k => `${k}: exported, not declared`), ...[...declared].filter(k => !runtime.includes(k)).map(k => `${k}: declared, not exported`)]
+  }
+  testCase('declaration files (1.1.0): each hooks/<name>.d.mts declares every runtime export of <name>.mjs and no value it lacks', () => {
+    const HOOKS = resolve('plugins/orchestre/hooks')
+    const modules = { 'demo': D, 'guard-model': K, 'settings-model': G, 'silence-model': S, 'usage-model': U, 'view-model': M }
+    const pairs = readdirSync(HOOKS).filter(f => f.endsWith('.d.mts')).map(f => f.slice(0, -'.d.mts'.length)).filter(name => readdirSync(HOOKS).includes(`${name}.mjs`))
+    assert.deepEqual(pairs.sort(), Object.keys(modules).sort(), 'every pair is imported at the top of this file')
+    for (const name of pairs) {
+      assert.deepEqual(declarationGaps(Object.keys(modules[name]), readFileSync(join(HOOKS, `${name}.d.mts`), 'utf8')), [], `${name}.d.mts is out of step with ${name}.mjs`)
+    }
+    // The check reads each form of a declaration, and fails on both sides
+    const decl = ['export function f(a: number): void;', 'export declare function g(): void', 'export const C: 3;', 'declare let L: number', 'export let M2: number', 'export class K {}', 'export namespace NS {', '  let x: number;', '}', 'export declare namespace NS2 {}', 'export type T = 1;', 'export interface I {}', 'export { L, K as KK, type TT }', '// export const COMMENTED: 1'].join('\n')
+    assert.deepEqual([...declaredValues(decl)].sort(), ['C', 'K', 'KK', 'L', 'M2', 'NS', 'NS2', 'f', 'g'], 'the forms read')
+    assert.deepEqual(declarationGaps(['f', 'g', 'C', 'K', 'KK', 'L', 'M2', 'NS', 'NS2'], decl), [], 'in step')
+    assert.deepEqual(declarationGaps(['f', 'g', 'C', 'K', 'KK', 'L', 'M2', 'NS', 'NS2', 'added'], decl), ['added: exported, not declared'], 'an export without its declaration')
+    assert.deepEqual(declarationGaps(['f', 'g', 'C', 'K', 'KK', 'L', 'M2', 'NS'], decl), ['NS2: declared, not exported'], 'a declared value that is not exported')
+    assert.deepEqual(declarationGaps(Object.keys(M).concat('anExportWithoutItsDeclaration'), readFileSync(join(HOOKS, 'view-model.d.mts'), 'utf8')), ['anExportWithoutItsDeclaration: exported, not declared'], 'view-model.mjs: an added export fails')
   })
 
   console.log(`progress mod: ALL GREEN (${n} cases)`)

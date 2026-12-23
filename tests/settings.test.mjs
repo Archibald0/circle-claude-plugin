@@ -4,7 +4,7 @@
 // Usage: node tests/settings.test.mjs
 import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, statSync, symlinkSync, cpSync, utimesSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -253,6 +253,26 @@ try {
     assert.equal(json(r, ['check']).j.complete, true)
   })
 
+  test('install of orchestre 1.0.0 (1.1.0): the denials of the other pushes, of gh repo sync and of gh api with a write method reported missing; apply adds them after the user\'s rules, and keeps the rest', () => {
+    const r = newRepo()
+    const NEW = ['Bash(git send-pack *)', 'Bash(git subtree push *)', 'Bash(git http-push *)', 'Bash(gh repo sync *)', 'Bash(gh api *-X P*)', 'Bash(gh api *-X D*)', 'Bash(gh api *--method P*)', 'Bash(gh api *--method D*)', 'Bash(gh api *--method=P*)', 'Bash(gh api *--method=D*)']
+    // The deny list of 1.0.0's template, as /orchestre:install wrote it, and a rule of the user
+    const deny = ['Bash(git push *)', 'Bash(git -C * push *)', 'Bash(git -c * push *)', 'Bash(git --git-dir* push *)', 'Bash(git --work-tree* push *)', 'Bash(gh pr merge *)', 'Read(.env)', 'Read(.env.*)', ...exceptions, 'Bash(railway *)']
+    assert.deepEqual(TEMPLATE.permissions.deny.filter(x => !deny.includes(x)), NEW, 'the rules 1.1.0 adds to the template')
+    write(local(r), { ...TEMPLATE, permissions: { allow: [...TEMPLATE.permissions.allow, ...OWN], deny } })
+    const c = json(r, ['check'])
+    assert.equal(c.code, 1)
+    assert.equal(c.j.first_install, false)
+    assert.deepEqual(c.j.rules.filter(x => x.status !== 'ok').map(x => [x.rule, x.status]), NEW.map(x => [x, 'missing']))
+    assert.deepEqual(c.j.remove, [])
+    for (const x of NEW) assert.ok(run(r, ['check']).out.split('\n').includes(`+ deny ${x}`), x)
+    assert.equal(run(r, ['apply']).code, 0)
+    const s = readJson(local(r))
+    assert.deepEqual(s.permissions.deny, [...deny, ...NEW])
+    assert.ok(placed(s.permissions.deny), JSON.stringify(s.permissions.deny))
+    assert.equal(json(r, ['check']).j.complete, true)
+  })
+
   test('older rules: another installed version and the manual install of v0.5 removed; a development copy of the plugin kept', () => {
     const r = newRepo()
     const v012 = '/Users/someone/.claude/plugins/cache/circle/orchestre/0.12.0'
@@ -274,6 +294,18 @@ try {
     const s = readJson(local(r))
     for (const k of kept) assert.ok(s.permissions.allow.includes(k), k)
     assert.equal(json(r, ['check']).j.complete, true)
+  })
+
+  test('files of the manual install of v0.5 (1.1.0): named as a warning, the check still complete; other files of the same folders are not', () => {
+    const r = newRepo()
+    write(local(r), { ...TEMPLATE, permissions: { allow: [...TEMPLATE.permissions.allow, ...OWN], deny: TEMPLATE.permissions.deny } })
+    const put = f => { mkdirSync(dirname(join(r.d, f)), { recursive: true }); writeFileSync(join(r.d, f), 'x') }
+    const named = () => json(r, ['check']).j.warnings.filter(w => w.includes('manual install'))
+    put('.claude/skills/other/SKILL.md'); put('.claude/workflows/mine.js')
+    assert.deepEqual(named(), [])
+    put('.claude/skills/lancer/SKILL.md'); put('.claude/workflows/executer-phase.js'); put('.claude/orchestre/plan-lint.mjs')
+    assert.deepEqual(named(), ['.claude/skills/lancer/SKILL.md, .claude/workflows/executer-phase.js, .claude/orchestre/plan-lint.mjs (manual install of v0.5 and earlier): duplicates of the plugin, which /orchestre:install offers to remove'])
+    assert.equal(json(r, ['check']).code, 0, 'a warning blocks nothing')
   })
 
   test('not valid JSON, or not settings: exit 2, the file and the error named, nothing written', () => {

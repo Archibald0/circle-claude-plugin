@@ -7,13 +7,18 @@
 // The first write turns it into /4. scripts/migrate.mjs converts the formats of 0.11 the same way (convertLegacy).
 //
 // Usage: node <plugin root>/scripts/progress.mjs <command> [<plan-dir>] [options]
-// Writes read a JSON object on standard input, or in the option --json '<object>'. The workflow gives its agents a heredoc
-// whose delimiter is quoted (0.18.0): --json '…' needed \u escapes for ' ` $, which the Bash tool of Claude Code decodes
-// before the shell reads the command. Without a folder, the only plan in plans/.
+// Writes read their data on standard input, in the brace-free form of scripts/payload.mjs (1.1.0) or as a JSON object, or a
+// JSON object in the option --json '<object>'. The workflow gives its agents the brace-free form in a heredoc whose delimiter
+// is quoted (0.18.0, 1.1.0): --json '…' needed \u escapes for ' ` $, which the Bash tool of Claude Code decodes before the
+// shell reads the command, and Claude Code's permission check asks about a command that holds a quote inside a curly brace
+// still open, so no command of a run holds a curly brace. The pane passes a JSON object. Below, each write's data is written
+// as a JSON object. Without a folder, the only plan in plans/.
 //   run-start  { phase, mode, parallelism, max_fixes, max_auto_decisions, run_id? }
 //              once per run, by its first agent: rereads the plan (plan-lint), turns a run left in progress into "interrupted"
 //   step       { task, step, isolated?, rejection?, model?, change?, without? }      step: worker, verification, evaluation, challenge (0.22.0), fix,
-//              merge, replanning, progress; worker resets the task's run fields; fix adds rejection { attempt, by, gaps } (by: verification, evaluation or challenge);
+//              merge, replanning, progress; worker resets the task's run fields; fix adds rejection { attempt, by, count, natures,
+//              mutation? } (by: verification, evaluation or challenge; 1.1.0: the number of gaps, their natures, the mutation of a
+//              challenge, the gaps themselves left to the close), or { attempt, by, gaps } as in 1.0.0;
 //              model: the model launched (worker, fix), noted in model_used; change { from, to, reason }: "model" event;
 //              without (worker only, 0.21.0): the ids of the issues the task starts without, after its wait: each issue notes
 //              the task in started_without, and the log says "<id> starts (main checkout) without <n> rulings"
@@ -38,6 +43,8 @@
 //              not started yet that its valid options amend; the output's "waits" lists { issue, until, holds } for each
 //              (plan-lint, the dry run and the plan's files outside .progress.lock; under it, progress.json, ISSUES.json, the commit:
 //              a slow pre-commit hook makes the other progress commands wait, and refuse after 20 s)
+//              In parts (1.1.0, see closePart): { task, close, part, parts, text }, each part checked alone and kept outside git,
+//              nothing written to the plan before the last one; the part that completes the set runs the close of the whole
 //   ruling     { task, title, option, added_tasks?, amendments?, discarded_amendments? }      regenerates PROGRESS.md
 //   rule       { issue, option } or { issue, text }, or { items: [ that object, … ] } (0.20.0, decision D1): the user's ruling on
 //              an open issue, recorded in progress.json (pending_rulings) and nowhere else, until apply reports it into the plan;
@@ -91,6 +98,8 @@
 //              is in progress or a task is neither merged nor cancelled. The /progress mod no longer follows it on its own.
 //              The reviews and auto-decisions left open stay so, in the PR draft
 //   reopen-plan {} (0.16.1, [ Reopen ]): open again; a run-start opens it again too
+//              close-plan and reopen-plan (1.1.0) also work on a folder with progress.json and without tasks/: they read and write
+//              progress.json alone, no PROGRESS.md, no plan-lint, no commit
 //   view [--stdout]        regenerates PROGRESS.md (or prints it without writing anything); statuses reread from PROGRESS.md
 //                          and git, as run-start
 //   status                 progress as compact Markdown, like /orchestre:status; read-only, always code 0
@@ -99,8 +108,9 @@
 //                          each with its reason: duplicate, superseded, no-diff or worktree-gone; open: the rest, grouped by task
 //   validate [--file <f>]  validates progress.json against the schema, and ISSUES.json when the plan has one; --file: that
 //                          file only, a progress.json or a register (by its format)
-// _digest (0.20.0): a write whose JSON carries "_digest" is checked against payloadDigest, and refused when they differ
-// (code 1, "payload altered in transit", nothing written); a JSON without it (the pilot, the pane) is accepted as before.
+// _digest (0.20.0): a write whose data carries "_digest" is checked against payloadDigest of the object read, whatever its
+// form, and refused when they differ (code 1, "payload altered in transit", nothing written); data without it (the pilot,
+// the pane) is accepted as before.
 // Exit codes: 0 done; 1 write refused, progress.json and PROGRESS.md unchanged; 2 invalid call.
 //
 // Guarantees: lock plans/<name>/.progress.lock (8 tasks at most in parallel; never removed while its process runs, a writer
@@ -114,6 +124,7 @@ import { join, resolve, relative, dirname, basename, isAbsolute, sep } from 'nod
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
+import { readData } from './payload.mjs'
 
 export const FORMAT = 'orchestre-progress/4'
 // The format of 0.12 to 0.19: read, then converted (convertV3); its issues have no actions
@@ -246,7 +257,8 @@ export const SCHEMA = {
       start: ref('dateOrNull'),
       end: ref('dateOrNull'),
       waiting: arrayOf({ type: 'string', minLength: 1 }),
-      rejections: arrayOf(object(['attempt', 'by', 'gaps'], { attempt: INT1, by: { enum: ['verification', 'evaluation', 'challenge'] }, gaps: ref('texts') })),
+      // count, natures, mutation (1.1.0): what the step of a fix carries instead of the gaps, until the close writes them
+      rejections: arrayOf(object(['attempt', 'by', 'gaps'], { attempt: INT1, by: { enum: ['verification', 'evaluation', 'challenge'] }, gaps: ref('texts'), count: { type: 'integer', minimum: 0 }, natures: ref('texts'), mutation: { type: 'string', minLength: 1 } })),
       flaky: ref('texts'),
       unverifiable: ref('texts'),
       blocker: ref('texts'),
@@ -486,12 +498,14 @@ export const conversionNote = (from, by = null, open = 0) => `progress.json conv
 // ─── Plan: main checkout, configuration, plan-lint, frontmatter, HANDOFF.md ─────────────────────────────────────
 const isPlan = d => existsSync(join(d, 'tasks')) || existsSync(join(d, 'taches'))
 // The main checkout is the first block of « git worktree list --porcelain » (as status.mjs): the progress files always live there
-export function locate(arg) {
+// bare (close-plan and reopen-plan only): a folder with progress.json and without tasks/ (the plan of an integration branch that is
+// not checked out, 1.1.0) is accepted and returned with bare: true; every other verb refuses it, naming the integration branch
+export function locate(arg, { bare = false } = {}) {
   const cwd = process.cwd()
   const here = attempt(() => git(['rev-parse', '--show-toplevel'], cwd).trim())
   if (!here) throw new UsageError('not in a git repository')
   const mainCheckout = real((attempt(() => git(['worktree', 'list', '--porcelain'], cwd)) || '').match(/^worktree (.+)$/m)?.[1] || here)
-  let rel
+  let rel, noTasks = false
   if (arg) {
     const abs = resolve(cwd, arg)
     // Relative to the checkout we are in (worktree included), then to the main checkout; otherwise as is, from the root
@@ -500,7 +514,10 @@ export function locate(arg) {
       if (r != null && !r.startsWith('..') && !isAbsolute(r)) { rel = r; break }
     }
     if (rel == null) rel = relative(mainCheckout, resolve(mainCheckout, arg))
-    if (!isPlan(join(mainCheckout, rel))) throw new UsageError(`plan not found in this checkout: ${arg}`)
+    if (!isPlan(join(mainCheckout, rel))) {
+      if (!existsSync(join(mainCheckout, rel, 'progress.json'))) throw new UsageError(`plan not found in this checkout: ${arg}`)
+      noTasks = true
+    }
   } else {
     const p = join(mainCheckout, 'plans')
     const plans = existsSync(p) ? readdirSync(p).filter(n => isPlan(join(p, n))).sort() : []
@@ -509,6 +526,12 @@ export function locate(arg) {
     rel = join('plans', plans[0])
   }
   const dir = join(mainCheckout, rel), name = basename(dir), relPosix = rel.split(sep).join('/') || '.'
+  if (noTasks) {
+    const cfg = attempt(() => JSON.parse(readFileSync(join(dir, 'orchestre.config.json'), 'utf8'))) || {}
+    const integration = cfg.integration_branch || attempt(() => JSON.parse(readFileSync(join(dir, 'progress.json'), 'utf8')).integration) || `plan/${name}`
+    if (bare) return { root: mainCheckout, dir, rel: relPosix, name, integration, base: cfg.base_branch || null, wait: waitMinutes(cfg), bare: true }
+    throw new UsageError(`plan ${relPosix} has progress.json in this checkout but no tasks/: its tasks live on the integration branch ${integration}; switch to it (git switch ${integration}), or use close-plan or reopen-plan, which need only progress.json`)
+  }
   if (!existsSync(join(dir, 'tasks'))) throw new UsageError(`plan in the French format of orchestre 0.11 and earlier (taches/): migrate it with node "${MIGRATE}" ${relPosix}`)
   const cfg = attempt(() => JSON.parse(readFileSync(join(dir, 'orchestre.config.json'), 'utf8'))) || {}
   const integration = cfg.integration_branch || `plan/${name}`, base = cfg.base_branch || null
@@ -908,6 +931,23 @@ function writeLocked(ctx, change, { runStart = false } = {}, L, handoff) {
   }
 }
 
+// close-plan and reopen-plan on a folder without tasks/ (1.1.0): progress.json alone is read, changed and written, under the lock,
+// without plan-lint, PROGRESS.md or a commit; the change refuses what it refuses on a full plan
+function writeBare(ctx, change) {
+  return underLock(ctx, () => {
+    const doc = load(ctx), at = now()
+    if (!doc) refuse(`${ctx.rel}/progress.json missing: nothing is written`)
+    const J = logger(doc, at)
+    const r = change(doc, {}, { J, at, ctx }) || {}
+    doc.updated = at
+    truncate(doc)
+    const err = validate(doc)
+    if (err.length) refuse(refusedAs('progress.json', err))
+    writeFile(ctx, 'progress.json', JSON.stringify(doc, null, 2) + '\n')
+    return r.message
+  })
+}
+
 // ─── Write commands ─────────────────────────────────────────────────────────────────────────────────────────
 // A run left "in-progress" (session closed without a run end) turned into "interrupted": by run-start, and by apply --run-stopped (0.22.1)
 function interruptRuns(doc, J) {
@@ -918,6 +958,8 @@ function interruptRuns(doc, J) {
 function runStart(doc, E, { L, handoff, J, at, ctx }) {
   // A plan closed by the pilot (0.16.1) is open again as soon as a run starts on it
   if (doc.closed) { delete doc.closed; J('run', null, 'plan open again: a run starts') }
+  // The parts of a close in parts left by an earlier run never reach the plan (1.1.0)
+  discardParts(ctx)
   interruptRuns(doc, J)
   for (const t of doc.tasks.filter(t => t.step)) { J('step', t.id, `${t.id}: step "${t.step}" interrupted with its run`); t.step = null }
   waitsEnd(doc)
@@ -967,9 +1009,11 @@ function step(doc, E, { J, at }) {
   } else {
     t.step = E.step
     if (E.step === 'fix' && E.rejection) {
-      t.rejections.push(E.rejection)
-      if (Number.isInteger(E.rejection.attempt)) t.attempts = Math.max(t.attempts, E.rejection.attempt + 1)
-      J('rejection', t.id, `${t.id}: attempt ${E.rejection.attempt} rejected (${E.rejection.by}): ${(E.rejection.gaps || []).length} gap(s)`)
+      // 1.1.0: count, natures and mutation instead of the gaps, which the close records; the gaps of 1.0.0 are still read
+      const x = E.rejection, gaps = x.gaps ?? []
+      t.rejections.push({ ...x, gaps })
+      if (Number.isInteger(x.attempt)) t.attempts = Math.max(t.attempts, x.attempt + 1)
+      J('rejection', t.id, `${t.id}: attempt ${x.attempt} rejected (${x.by}): ${Number.isInteger(x.count) ? x.count : Array.isArray(gaps) ? gaps.length : 0} gap(s)`)
     }
     if (model || ch) t.model_used = ch ? ch.to : model
     if (ch) J('model', t.id, `${t.id}: ${ch.from ?? '—'} → ${ch.to}${ch.reason ? ` (${ch.reason})` : ''}`)
@@ -1771,7 +1815,7 @@ function triage(arg) {
 // Before 0.20.0 the scribe wrote HANDOFF.md, the tasks created and the amendments by hand, then committed. close does it now,
 // under the lock and on the integration branch only; any refusal puts every file it wrote back as it was.
 
-// Fingerprint of a payload (0.20.0): the JSON the workflow hands to an agent for a progress command carries it in "_digest",
+// Fingerprint of a payload (0.20.0): the data the workflow hands to an agent for a progress command carries it in "_digest",
 // the output of close in "digest". Keys sorted at every level, the field `skip` of the top level left out; FNV-1a on 32 bits,
 // 8 hexadecimal digits. Self-contained: the workflow, which can load no module, carries the same text.
 export function payloadDigest(p, skip = '_digest') {
@@ -1781,13 +1825,61 @@ export function payloadDigest(p, skip = '_digest') {
   for (let i = 0; i < c.length; i++) h = Math.imul(h ^ c.charCodeAt(i), 0x01000193)
   return (h >>> 0).toString(16).padStart(8, '0')
 }
-// A JSON with "_digest" whose fingerprint differs was altered between the workflow and this script: refused, nothing written
+// Data with "_digest" whose fingerprint differs was altered between the workflow and this script: refused, nothing written
 function checkDigest(cmd, E) {
   if (!Object.hasOwn(E, '_digest')) return E
   const computed = payloadDigest(E)
   if (E._digest !== computed) refuse(`${cmd}: payload altered in transit (_digest ${describe(E._digest)}, ${computed} computed): nothing is written`)
   const { _digest, ...rest } = E
   return rest
+}
+
+// ─── close in parts (1.1.0, D3 and D11 of plan v1-1) ─────────────────────────────────────────────────────────────────
+// An agent's copy of a close of about 24,000 characters lost or gained a few words, twice in a row (R2). The workflow sends a
+// close whose command would exceed CLOSE_PART_MAX characters in several close commands, in order, each carrying
+// { task, close, part, parts, text } and its own _digest: close is the _digest of the whole data, text the next slice of its
+// lines. Each part, checked alone, is kept next to progress.json (.progress.part.<task>.<close>.<part>.tmp, outside git as
+// .progress.*.tmp), under the lock; nothing is written to the plan. The part that completes the set joins them, checks the
+// whole against its _digest, then closes as a single command would have. Only the parts of one close are kept: a part of
+// another close, a close in one command and a run-start discard the others, so that parts left by an interrupted run never
+// reach the plan. The same constant as CLOSE_PART_MAX in workflows/run-phase.js (tests/commands.test.mjs checks it).
+export const CLOSE_PART_MAX = 3000
+const PART_FILE = /^\.progress\.part\.([A-Z]+[0-9]+[A-Z]*)\.([0-9a-f]{8})\.([1-9][0-9]*)\.tmp$/
+const partFiles = ctx => (attempt(() => readdirSync(ctx.dir)) || []).map(f => PART_FILE.exec(f)).filter(Boolean).map(([f, task, close, i]) => ({ f, task, close, i: Number(i) }))
+// The parts kept that are not of this close (all of them without one)
+function discardParts(ctx, task = null, close = null) {
+  for (const p of partFiles(ctx)) if (p.task !== task || p.close !== close) attempt(() => unlinkSync(join(ctx.dir, p.f)))
+}
+const isPart = E => Object.hasOwn(E, 'part') || Object.hasOwn(E, 'parts')
+function closePart(ctx, E) {
+  const extra = Object.keys(E).filter(k => !['task', 'close', 'part', 'parts', 'text'].includes(k))
+  if (extra.length) refuse(`close: a part carries task, close, part, parts and text only, not ${extra.join(', ')}`)
+  const { task, close, part, parts, text } = E
+  if (typeof task !== 'string' || !/^[A-Z]+[0-9]+[A-Z]*$/.test(task)) refuse('close: the task of a part must be a task id')
+  if (typeof close !== 'string' || !/^[0-9a-f]{8}$/.test(close)) refuse('close: the close of a part must be the _digest of the whole, 8 hexadecimal digits')
+  if (!Number.isInteger(parts) || parts < 1 || !Number.isInteger(part) || part < 1 || part > parts) refuse('close: part and parts must be integers, 1 ≤ part ≤ parts')
+  if (typeof text !== 'string' || !text) refuse('close: the text of a part must be a non-empty text')
+  if (text.length > CLOSE_PART_MAX) refuse(`close: part ${part} of ${parts} longer than ${CLOSE_PART_MAX} characters`)
+  const got = underLock(ctx, () => {
+    discardParts(ctx, task, close)
+    writeFileSync(join(ctx.dir, `.progress.part.${task}.${close}.${part}.tmp`), text)
+    const have = new Map(partFiles(ctx).filter(p => p.task === task && p.close === close && p.i <= parts).map(p => [p.i, p.f]))
+    const missing = Array.from({ length: parts }, (_, i) => i + 1).filter(i => !have.has(i))
+    if (missing.length) return { missing }
+    const texts = Array.from({ length: parts }, (_, i) => readFileSync(join(ctx.dir, have.get(i + 1)), 'utf8'))
+    discardParts(ctx)
+    return { texts }
+  })
+  const kept = `close of ${task}, part ${part} of ${parts} kept`
+  // The last part with a part still missing: kept, but the close is not done; a missing part sent next completes it
+  if (got.missing) {
+    if (part === parts) refuse(`${kept}, part${got.missing.length > 1 ? 's' : ''} ${got.missing.join(', ')} missing: nothing is written to the plan`)
+    return `progress: ${kept}; nothing is written to the plan before the last part`
+  }
+  let whole
+  try { whole = readData(got.texts.join(''), 'close in parts') } catch (e) { refuse(`close: ${e.message}: nothing is written`) }
+  if (whole._digest !== close) refuse(`close: the parts joined are not the close ${close} (_digest ${describe(whole._digest)}): nothing is written`)
+  return closeAndCommit(ctx, checkDigest('close', whole))
 }
 
 // The main checkout must be on the integration branch: a blocked or failed task of the main checkout leaves it on task/<id>
@@ -2019,8 +2111,12 @@ function closeAndCommit(ctx, E) {
   // An automatic decision whose option cites a path that neither exists nor is owned by a task this close adds is rejected
   // before anything is written: its issue stays open, nothing of its option is applied, a needs-human entry says why
   const decided = given.filter(p => p.auto != null).map(p => ({ p, o: p.options.find(o => String(o.id) === String(p.auto)) }))
+  // The files of a task an amendment amends count as owned, for the decision that amends it: those it already owns and those the
+  // amendment adds (a blocked task amended to cite the files it creates and has not merged)
+  const taskFile = taskFiles(ctx.dir)
+  const ownedByAmended = a => (a && typeof a === 'object' ? [...ownedOf(a), ...ownedOf({ content: taskFile.has(a.id) ? readOrNull(taskFile.get(a.id)) : null })] : [])
   const owners = [...list(E, 'added_tasks'), ...decided.flatMap(({ o }) => actionsOf(o, 'added_tasks'))].flatMap(ownedOf)
-  const inconsistent = decided.flatMap(({ p, o }) => missingPaths(ctx, o, owners).map(path => ({ p, o, path })))
+  const inconsistent = decided.flatMap(({ p, o }) => missingPaths(ctx, o, [...owners, ...actionsOf(o, 'amendments').flatMap(ownedByAmended)]).map(path => ({ p, o, path })))
   const autos = decided.filter(({ p }) => !inconsistent.some(x => x.p === p))
   const issues = given.map(p => (inconsistent.some(x => x.p === p) ? (({ auto, ...rest }) => rest)(p) : p))
   const added = [...list(E, 'added_tasks'), ...autos.flatMap(({ o }) => actionsOf(o, 'added_tasks'))]
@@ -2316,20 +2412,18 @@ function applyOnce(ctx, left, runStopped) {
 }
 
 // ─── Entry ──────────────────────────────────────────────────────────────────────────────────────────────────────
-// The object of --json if given, otherwise standard input
+// The object of --json if given, otherwise standard input: the brace-free form of payload.mjs (1.1.0), or a JSON object
+const EXPECTED = 'data expected on standard input (key/value lines or a JSON object), or a JSON object in --json'
 function input(json) {
   const source = json != null ? '--json' : 'standard input'
-  if (json == null && process.stdin.isTTY) throw new UsageError('JSON object expected on standard input or in --json')
+  if (json == null && process.stdin.isTTY) throw new UsageError(EXPECTED)
   const raw = json != null ? json : attempt(() => readFileSync(0, 'utf8')) || ''
-  if (!raw.trim()) throw new UsageError('JSON object expected on standard input or in --json')
-  let E
-  try { E = JSON.parse(raw) } catch (e) { throw new UsageError(`${source}: invalid JSON (${e.message})`) }
-  if (!E || typeof E !== 'object' || Array.isArray(E)) throw new UsageError(`${source}: a JSON object is expected`)
-  return E
+  if (!raw.trim()) throw new UsageError(EXPECTED)
+  try { return readData(raw, source) } catch (e) { throw new UsageError(e.message) }
 }
 
 const WRITES = { 'run-start': runStart, step, close, ruling, rule, unrule, 'run-end': runEnd, pilot, ack, ticket, reopen, relabel, 'close-plan': closePlan, 'reopen-plan': reopenPlan, release, did, undid }
-const USAGE = 'usage: progress.mjs <run-start|step|close|ruling|rule|unrule|apply|run-end|wait|release|did|undid|pilot|ack|ticket|reopen|relabel|close-plan|reopen-plan|view|status|triage|validate> [<plan-dir>] [--stdout] [--file <progress.json>] [--json <object>] [--run-stopped (apply only)]; for writes, JSON in --json or on standard input'
+const USAGE = 'usage: progress.mjs <run-start|step|close|ruling|rule|unrule|apply|run-end|wait|release|did|undid|pilot|ack|ticket|reopen|relabel|close-plan|reopen-plan|view|status|triage|validate> [<plan-dir>] [--stdout] [--file <progress.json>] [--json <object>] [--run-stopped (apply only)]; for writes, key/value lines or a JSON object on standard input, or a JSON object in --json'
 
 function main() {
   const argv = process.argv.slice(2), cmd = argv[0]
@@ -2402,9 +2496,12 @@ function main() {
   }
   const change = WRITES[cmd]
   if (!change && cmd !== 'wait') throw new UsageError(USAGE)
-  const ctx = locate(arg), E = checkDigest(cmd, input(json))
-  // close writes and commits the plan, and answers in JSON (0.20.0)
-  if (cmd === 'close') { console.log(JSON.stringify(closeAndCommit(ctx, E))); return 0 }
+  const ctx = locate(arg, { bare: cmd === 'close-plan' || cmd === 'reopen-plan' }), E = checkDigest(cmd, input(json))
+  if (ctx.bare) { console.log(`progress: ${writeBare(ctx, change)}`); return 0 }
+  // close writes and commits the plan, and answers in JSON (0.20.0); a part of a close in parts (1.1.0) answers in JSON only
+  // when it completes the set
+  if (cmd === 'close' && isPart(E)) { const out = closePart(ctx, E); console.log(typeof out === 'string' ? out : JSON.stringify(out)); return 0 }
+  if (cmd === 'close') { underLock(ctx, () => discardParts(ctx)); console.log(JSON.stringify(closeAndCommit(ctx, E))); return 0 }
   // wait blocks, then answers in JSON (0.21.0)
   if (cmd === 'wait') { console.log(JSON.stringify(waitFor(ctx, E))); return 0 }
   const r = write(ctx, (doc, tools) => change(doc, E, tools), { runStart: cmd === 'run-start' })

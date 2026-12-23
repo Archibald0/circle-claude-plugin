@@ -36,13 +36,18 @@ export const meta = {
 //   task: tasks-in-progress, ready-not-launched, not-ready (the other tasks and why: dependency, shared resource, open prerequisite,
 //   wait for a ruling) and, for a task launched in a worktree, worktree (running or canOverlap). At each model choice of a fix:
 //   model-choice-call (model/effort the call returned; null with the note "skipped: text-only rejection" when V23 skips the call)
-//   and model-choice-ladder (model/effort the ladder gives, with the one chosen in the note). No decision, prompt or JSON of a step depends on them. With progress, the return also carries "run" (V15),
+//   and model-choice-ladder (model/effort the ladder gives, with the one chosen in the note). Since 1.1.0, not logged as "measures: …": pass-refused,
+//   challenge-survivors, wait, scope-copy-altered and post-merge-check. No decision, prompt or data of a step depends on them. With progress, the return also carries "run" (V15),
 //   the number of the run it opened, read from the line run-start printed that the plan reader copies: /orchestre:run pours
-//   the measures under that number, and pours nothing when the return carries no "run".
-// Harness notes (V18): the worker, the verifier, the evaluator, the challenger and the integrator may add "harness" to their report, a list
+//   the measures under that number, and pours nothing when the return carries no "run". With "run", the return also carries
+//   "pour" (1.1.0): the lines of the batch { run, records, harness } in the brace-free form of progress commands, which the
+//   pilot copies as is into the heredoc of usage.mjs add, instead of writing a JSON object.
+// Harness notes (V18): the worker, the verifier, the evaluator, the challenger, the integrator and, since 1.1.0, the clerk, the plan reader,
+//   the scribe and the replanner may add "harness" to their report, a list
 //   of texts on what the tooling did to them (a command refused or lost, a file missing, a tool that does not answer). The workflow
 //   reads them, writes each to the log ("harness: <task> <step>: …") and returns them per task, in "harness":
-//   { <task>: [{ step, note }] }, only when there is one. Nothing downstream sees them: no prompt, no JSON of progress.mjs, no stop.
+//   { <task>: [{ step, note }] }, only when there is one (a call without a task, the plan reading, the rulings applied during the run
+//   and the run end, files its notes under "run"). Nothing downstream sees them: no prompt, no data of progress.mjs, no stop.
 // rerun: ids of "needs-human" tasks the user restarts, after their decision
 // progress (0.8.0): path of scripts/progress.mjs, sole writer of progress.json and of the PROGRESS.md view (contract orchestre-progress/4
 //   since 0.20.0, which converts a file of orchestre-progress/3, orchestre-suivi/2 or /1).
@@ -51,7 +56,10 @@ export const meta = {
 //   notes the start of its task from the main checkout, before the worker is launched (noteStart).
 //   Close of a task (0.20.0): progress.mjs close writes and commits the plan (HANDOFF.md, tasks, amendments, ISSUES.json,
 //   PROGRESS.md); the clerk runs it, or the scribe after DISCOVERY.md when the task has findings or flaky tests (pClose).
-//   Each JSON carries _digest, and the output of close its digest (payloadDigest).
+//   Each payload carries _digest, and the output of close its digest (payloadDigest).
+//   Short data (1.1.0, D3 and R2 of plan v1-1): an agent shortens or rewords the long texts it copies. The step of a fix carries
+//   no gap text, only their number and natures (fixStep); the close records the gaps. A close whose command would exceed
+//   CLOSE_PART_MAX characters goes in several parts, each checked alone (closeCommands).
 //   Without progress: progress as in 0.6.3, the scribe edits PROGRESS.md, HANDOFF.md and the tasks itself.
 // setup (0.8.0): project commands that bring a working folder up to date (dependencies, generated code), taken from
 //   orchestre.config.json by /orchestre:run; run by each worker after its branch, and by the integrator between the merge
@@ -100,19 +108,79 @@ const PLANARG = /\s/.test(PLAN || '') ? `"${PLAN}"` : PLAN
 const planFile = f => (/\s/.test(PLAN || '') ? `"${PLAN}/${f}"` : `${PLAN}/${f}`)
 // Task title in the merge message, between double quotes: no quote, backtick, dollar or backslash for the shell to read
 const forMessage = x => oneLine(x).replace(/["`]/g, "'").replace(/[$\\]/g, '')
-// The JSON object of a progress command, on standard input, in a heredoc whose delimiter is quoted: nothing in it is read by
-// the shell (' ` $ ( * …). Not in --json '…' (0.18.0, issue #1): the Bash tool of Claude Code decodes the \uXXXX sequences of
-// a command before the shell reads it, so the ' that kept an apostrophe inside the single quotes became a quote again,
-// and a ` a command substitution. The JSON is on one line: none of its lines can be the delimiter.
-// A text that holds a backslash followed by "u" keeps it through that decoding: its "u" is written u, which gives "u"
-// whether the tool decodes it or JSON.parse does (a JSON \u escape, an odd run of backslashes, is left as is).
-const HEREDOC = 'ORCHESTRE_JSON'
-const heredocJson = x => JSON.stringify(x).replace(/\\+u/g, m => ((m.length - 1) % 2 ? m : `${m.slice(0, -1)}\\u0075`))
-// Each JSON carries its fingerprint, "_digest" (0.20.0, see payloadDigest)
-const progressCmd = (cmd, E) => `${PROGRESS_CMD} ${cmd} ${PLANARG} <<'${HEREDOC}'\n${heredocJson({ ...E, _digest: payloadDigest(E) })}\n${HEREDOC}`
-// A progress command in an instruction: a block between ~~~ lines, which no backtick of the JSON can close
+// The data of a progress command, on standard input, in a heredoc whose delimiter is quoted: nothing in it is read by the
+// shell (' ` $ ( * …). Not in --json '…' (0.18.0, issue #1): the Bash tool of Claude Code decodes the \uXXXX sequences of a
+// command before the shell reads it, so the ' that kept an apostrophe inside the single quotes became a quote again, and a
+// ` a command substitution. Brace-free (1.1.0, D2 and R1 of plan v1-1): Claude Code's permission check asks about a command
+// that holds a quote inside a curly brace still open, even in a quoted heredoc, so the JSON of 0.18.0 asked in the manual
+// permission mode although progress.mjs was allowed. The data is written by writePayload, one `<path> <value>` line per value,
+// with no curly brace and no \u whatever it holds; no line can be the delimiter, since each has a value after its path.
+// writePayload is the same text, to the character, as in scripts/payload.mjs, whose readPayload progress.mjs reads it with
+const HEREDOC = 'ORCHESTRE_DATA'
+function writePayload(x) {
+  const NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/
+  const quote = s => {
+    let out = ''
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i], n = s.charCodeAt(i)
+      if (c === '\\') out += s[i + 1] === 'u' ? '\\x5c' : '\\\\'
+      else if (c === '"') out += '\\"'
+      else if (c === '\n') out += '\\n'
+      else if (c === '\t') out += '\\t'
+      else if (c === '\r') out += '\\r'
+      else if (c === '{' || c === '}' || n < 32 || n === 127) out += '\\x' + n.toString(16).padStart(2, '0')
+      else out += c
+    }
+    return '"' + out + '"'
+  }
+  const plain = s => s !== '' && !/[\\{}\x00-\x1f\x7f]/.test(s) && !/^\s|\s$/.test(s) && s[0] !== '"' && !['null', 'true', 'false', '[]', '[:]'].includes(s) && !NUMBER.test(s)
+  const key = k => (/^[A-Za-z_][\w-]*$/.test(k) ? k : quote(k))
+  const lines = []
+  const walk = (path, v) => {
+    if (Array.isArray(v)) {
+      if (!v.length) lines.push(path + ' []')
+      v.forEach((y, i) => walk(path + '.' + i, y))
+    } else if (v !== null && typeof v === 'object') {
+      const ks = Object.keys(v)
+      if (!ks.length) lines.push(path + ' [:]')
+      for (const k of ks) walk(path + '.' + key(k), v[k])
+    } else lines.push(path + ' ' + (typeof v === 'string' ? (plain(v) ? v : quote(v)) : String(v)))
+  }
+  const top = JSON.parse(JSON.stringify(x))
+  for (const k of Object.keys(top)) walk(key(k), top[k])
+  return lines.join('\n')
+}
+// Each payload carries its fingerprint, "_digest" (0.20.0, see payloadDigest)
+const progressCmd = (cmd, E) => `${PROGRESS_CMD} ${cmd} ${PLANARG} <<'${HEREDOC}'\n${writePayload({ ...E, _digest: payloadDigest(E) })}\n${HEREDOC}`
+// Close in parts (1.1.0, D3 and D11 of plan v1-1): a copy of about 24,000 characters lost or gained a few words, twice in a row,
+// and the run stopped; commands of 200 to 300 characters were never altered. A close whose command would exceed CLOSE_PART_MAX
+// characters goes in several close commands, each at most CLOSE_PART_MAX long, in order: { task, close, part, parts, text },
+// close the _digest of the whole data, text the next slice of its lines, each part with its own _digest. progress.mjs checks
+// and keeps each part, writes nothing to the plan until the last one has arrived, then closes as the single command would.
+// The same constant as CLOSE_PART_MAX in scripts/progress.mjs (tests/commands.test.mjs checks it)
+const CLOSE_PART_MAX = 3000
+// What the scribe and the clerk do with the parts, word for word in agents/scribe.md and agents/clerk.md
+const CLOSE_PARTS_RULE = 'Run the parts in order, each as is and once; a part refused for "payload altered in transit" wrote nothing: run that part again, once, as is, and only that one, before the next'
+const closeCommands = E => {
+  const whole = progressCmd('close', E)
+  if (whole.length <= CLOSE_PART_MAX) return [whole]
+  const close = payloadDigest(E), text = writePayload({ ...E, _digest: close }), slices = []
+  const part = (i, n, s) => progressCmd('close', { task: E.task, close, part: i, parts: n, text: s })
+  // Each slice as long as its command allows, measured with 999 parts: the real count is never longer. The real count changes the
+  // _digest of the part, though, and a digest that reads as a number ("12345678", "1234e567") is written between quotes,
+  // 2 characters the measure may not have counted: the margin keeps them under the limit
+  for (let at = 0; at < text.length;) {
+    let lo = 1, hi = text.length - at
+    while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (part(slices.length + 1, 999, text.slice(at, at + mid)).length <= CLOSE_PART_MAX - 2) lo = mid; else hi = mid - 1 }
+    // Never between the two halves of a character outside the BMP (an emoji): each half alone is altered on its way through the shell
+    if (at + lo < text.length && /[\uD800-\uDBFF]/.test(text[at + lo - 1]) && /[\uDC00-\uDFFF]/.test(text[at + lo])) lo--
+    slices.push(text.slice(at, at + lo)); at += lo
+  }
+  return slices.map((s, i) => part(i + 1, slices.length, s))
+}
+// A progress command in an instruction: a block between ~~~ lines, which no backtick of the data can close
 const block = c => `\n~~~sh\n${c}\n~~~\n`
-const runBlock = `run it as is, once, in a single call: the JSON stays on its own line, between the two ${HEREDOC} lines`
+const runBlock = `run it as is, once, in a single call: its data lines stay as they are, between the two ${HEREDOC} lines`
 // Cleaning of the worktrees of earlier attempts, by the clerk at the end of the run: scripts/worktrees.mjs, next to progress.mjs
 const WORKTREES = PROGRESS && PROGRESS.replace(/progress\.mjs$/, 'worktrees.mjs')
 const WTCMD = WORKTREES && (/\s/.test(WORKTREES) ? `node "${WORKTREES}"` : `node ${WORKTREES}`)
@@ -122,7 +190,7 @@ const SETUP = commands(A.setup)
 const SHARED_SETUP = Object.fromEntries(Object.entries(A.shared_setup && typeof A.shared_setup === 'object' && !Array.isArray(A.shared_setup) ? A.shared_setup : {}).map(([r, c]) => [r, commands(c)]).filter(([, c]) => c.length))
 const setupOf = t => [...SETUP, ...(t.resources || []).flatMap(r => SHARED_SETUP[r] || [])]
 // Texts passed to progress: on one line, and cut (command excerpts of 30 lines); HANDOFF.md keeps the whole text.
-// A short command is copied without mistakes; a newline copied as is would break the JSON
+// A short command is copied without mistakes; a text on one line stays on one line of the data
 const oneLine = x => String(x ?? '').replace(/\s+/g, ' ').trim()
 const short = (x, n = 240) => { const s = oneLine(x); return s.length > n ? s.slice(0, n - 1) + '…' : s }
 const shorts = xs => (xs || []).map(x => short(x))
@@ -163,8 +231,8 @@ function scopeDigest(p) {
   for (let i = 0; i < c.length; i++) h = Math.imul(h ^ c.charCodeAt(i), 0x01000193)
   return (h >>> 0).toString(16).padStart(8, '0')
 }
-// Fingerprint of a payload (0.20.0): the same text, to the character, as in scripts/progress.mjs. Each JSON of a progress
-// command handed to an agent carries it in "_digest": the script computes it again and refuses an altered copy ("payload
+// Fingerprint of a payload (0.20.0): the same text, to the character, as in scripts/progress.mjs. Each payload of a
+// progress command handed to an agent carries it in "_digest": the script computes it again and refuses an altered copy ("payload
 // altered in transit", nothing written), and the workflow runs that call again once. The output of close carries it in
 // "digest", which the workflow computes again on the agent's copy. Keys sorted at every level, the field `skip` of the
 // top level left out; FNV-1a on 32 bits, 8 hexadecimal digits.
@@ -183,8 +251,9 @@ const S = (properties, required) => ({ type: 'object', properties, required })
 const str = { type: 'string' }, bool = { type: 'boolean' }, strs = { type: 'array', items: str }
 // Result of the progress command run by the agent (0.8.0); run_start_ok for the first agent of the run, which runs run-start
 const PROGRESS_P = { progress_ok: bool, progress_error: str }
-// harness (V18): optional notes of the worker, the verifier, the evaluator, the challenger and the integrator on what the tooling did to
-// them (a command refused or lost, a file missing, a tool that does not answer); read by noted(), never written in a JSON of progress.mjs
+// harness (V18): optional notes of the worker, the verifier, the evaluator, the challenger, the integrator and (1.1.0) the clerk, the plan reader,
+// the scribe and the replanner on what the tooling did to
+// them (a command refused or lost, a file missing, a tool that does not answer); read by noted(), never written in the data of progress.mjs
 const HARNESS_P = { harness: strs }
 // Output of progress.mjs apply (0.20.0), copied as printed by the plan-reader that opens the run, with its result (apply_ok)
 const nullable = t => ({ type: [t, 'null'] })
@@ -200,7 +269,7 @@ const APPLY_S = S({
   before_run: { type: 'array', items: S({ issue: str, task: str, option: nullable('string'), text: nullable('string') }, ['issue', 'task', 'option', 'text']) },
   message: str, digest: str,
 }, ['applied', 'rejected', 'discarded', 'amended', 'added_tasks', 'commit', 'message', 'digest'])
-const PLAN_S = S({ ok: bool, errors: strs, tasks: { type: 'array', items: S({ id: str, title: str, file: str, phase: { type: 'integer' }, model: str, model_reason: str, effort: str, depends_on: strs, resources: strs, status: str, verification: strs, open_prerequisites: strs, challenge: bool }, ['id', 'file', 'depends_on', 'status', 'verification', 'open_prerequisites']) }, all: { type: 'array', items: S({ id: str, phase: { type: 'integer' }, status: str }, ['id']) }, max_phase: { type: 'integer' }, digest: str, run_start_ok: bool, run_start_output: str, progress_error: str, apply: APPLY_S, apply_ok: bool, apply_error: str }, ['ok', 'tasks', 'all', 'max_phase', 'digest'])
+const PLAN_S = S({ ok: bool, errors: strs, tasks: { type: 'array', items: S({ id: str, title: str, file: str, phase: { type: 'integer' }, model: str, model_reason: str, effort: str, depends_on: strs, resources: strs, status: str, verification: strs, open_prerequisites: strs, challenge: bool }, ['id', 'file', 'depends_on', 'status', 'verification', 'open_prerequisites']) }, all: { type: 'array', items: S({ id: str, phase: { type: 'integer' }, status: str }, ['id']) }, max_phase: { type: 'integer' }, digest: str, run_start_ok: bool, run_start_output: str, progress_error: str, apply: APPLY_S, apply_ok: bool, apply_error: str, ...HARNESS_P }, ['ok', 'tasks', 'all', 'max_phase', 'digest'])
 // PLAN_S: all and max_phase required (plan v1, V15): plan-lint --reader always prints them, and a copy that drops them never matches
 // its digest (a plan reader on haiku dropped `all`, and the digest check stopped 3 of 5 openings of a phase 2).
 // run_start_output (V15): the line run-start printed (`progress: run <n> opened …`), whose number the return carries in "run"
@@ -211,6 +280,8 @@ const REPORT_S = S({
 }, ['status', 'summary', 'branch', 'path'])
 // The worker isolated in a worktree runs no progress command (0.18.2): its report has no result of one to give
 const REPORT_ISOLATED_S = S(Object.fromEntries(Object.entries(REPORT_S.properties).filter(([k]) => !(k in PROGRESS_P))), REPORT_S.required)
+// A fix runs its step command (1.1.0): its report always says whether it passed, so that a failed step is never silent
+const FIX_S = S(REPORT_S.properties, [...REPORT_S.required, 'progress_ok'])
 const RESULT_S = S({ command: str, code: { type: 'integer' }, excerpt: str }, ['command', 'code', 'excerpt'])
 // Output of plan-lint --scope, copied as printed (0.19.0)
 const SCOPE_S = S({ task: str, branch: str, files: strs, outside: strs, tests_removed: strs, skips_added: { type: 'array', items: S({ file: str, line: { type: 'integer' }, marker: str }, ['file', 'line', 'marker']) }, digest: str }, ['task', 'branch', 'files', 'outside', 'tests_removed', 'skips_added', 'digest'])
@@ -225,8 +296,8 @@ const MUTATIONS_MAX = 3
 const MUTATION_S = S({ file: str, line: { type: 'integer' }, change: str, detected: bool, by: str, equivalent: bool, reason: str }, ['file', 'change', 'detected'])
 const CHALLENGE_S = S({ ok: bool, path: str, mutations: { type: 'array', items: MUTATION_S }, detail: str, ...HARNESS_P }, ['ok', 'mutations'])
 const INTEG_S = S({ ok: bool, merged: bool, check_ok: bool, check_skipped: bool, conflict: bool, commit: str, detail: str, worktree_kept: str, ...PROGRESS_P, ...HARNESS_P }, ['ok', 'merged'])
-const SCRIBE_S = S({ ok: bool, commit: str, rejected: { type: 'array', items: S({ id: str, reason: str }, ['id', 'reason']) }, discarded: { type: 'array', items: S({ id: str, reason: str }, ['id', 'reason']) }, ...PROGRESS_P }, ['ok'])
-const CLERK_S = S({ progress_ok: bool, progress_error: str, commit: str, detail: str, worktrees: str }, ['progress_ok'])
+const SCRIBE_S = S({ ok: bool, commit: str, rejected: { type: 'array', items: S({ id: str, reason: str }, ['id', 'reason']) }, discarded: { type: 'array', items: S({ id: str, reason: str }, ['id', 'reason']) }, ...PROGRESS_P, ...HARNESS_P }, ['ok'])
+const CLERK_S = S({ progress_ok: bool, progress_error: str, commit: str, detail: str, worktrees: str, ...HARNESS_P }, ['progress_ok'])
 // Close of a task with progress (0.20.0), by the clerk or the scribe: the output of progress.mjs close, copied as printed, and
 // the paths cited by an auto-decision that neither exist nor belong to a task the close creates. Every field the script prints
 // every time, empty or not, is required (0.22.1): an agent that drops an empty one (waits: []) makes its copy's digest differ
@@ -236,12 +307,12 @@ const REJECTED_S = { type: 'array', items: S({ id: str, issue: nullable('string'
 // waits (0.21.0): each open issue that is not human, its deadline and the tasks not started it holds
 const WAITS_S = { type: 'array', items: S({ issue: str, until: str, holds: strs }, ['issue', 'until', 'holds']) }
 const CLOSE_OUT_S = S({ task: str, status: str, commit: { type: ['string', 'null'] }, rejected: REJECTED_S, discarded: IDREASON_S, issues: strs, pending: strs, waits: WAITS_S, message: str, digest: str }, ['task', 'status', 'commit', 'rejected', 'discarded', 'issues', 'pending', 'waits', 'message', 'digest'])
-const CLOSE_S = S({ progress_ok: bool, progress_error: str, close: CLOSE_OUT_S, missing: strs }, ['progress_ok'])
+const CLOSE_S = S({ progress_ok: bool, progress_error: str, close: CLOSE_OUT_S, missing: strs, ...HARNESS_P }, ['progress_ok'])
 // Wait of a held task (0.21.0), by the clerk: the last output of progress.mjs wait, copied as printed
 const WAIT_OUT_S = S({ task: str, settled: strs, released: strs, timeout: strs, again: bool, digest: str }, ['task', 'settled', 'released', 'timeout', 'again', 'digest'])
-const WAIT_S = S({ progress_ok: bool, progress_error: str, wait: WAIT_OUT_S }, ['progress_ok'])
+const WAIT_S = S({ progress_ok: bool, progress_error: str, wait: WAIT_OUT_S, ...HARNESS_P }, ['progress_ok'])
 // apply during the run (0.21.0), by the clerk: its output, copied as printed
-const APPLY_RUN_S = S({ progress_ok: bool, progress_error: str, apply: APPLY_S }, ['progress_ok'])
+const APPLY_RUN_S = S({ progress_ok: bool, progress_error: str, apply: APPLY_S, ...HARNESS_P }, ['progress_ok'])
 // Choice of a fix's model (0.11.0): haiku, sonnet or opus; fable only comes from a task the user put on it
 // (orchestre.config.json: fable: true, checked by plan-lint), as a floor
 const CHOICE_MODELS = ['haiku', 'sonnet', 'opus']
@@ -260,6 +331,7 @@ const REPLAN_S = S({
   entries: ENTRIES_S,
   added_tasks: TASKS_S,
   reviews: { type: 'array', items: S({ review: str, deviation: str }, ['review']) },
+  ...HARNESS_P,
 }, ['major', 'entries'])
 
 // A single agent at a time in the main checkout (merges, progress)
@@ -334,9 +406,10 @@ const reportProgress = 'Return progress_ok=true if it exits with code 0; otherwi
 // command decides what follows (run start, start of a task in a worktree, close, run end) run again once. The step of a
 // working agent does not: it only spoils the display, and its result goes to progress_failures
 const altered = x => !!x && x.progress_ok !== true && x.run_start_ok !== true && /payload altered in transit/.test(String(x.progress_error || ''))
-const pAgain = `Your first run of the progress command below was refused (payload altered in transit): its JSON line changed on the way, and nothing was written. Run it again, the JSON line copied character for character.
+const pAgain = `Your first run of the progress command below was refused (payload altered in transit): its data lines changed on the way, and nothing was written. Run it again, the data lines copied character for character.
 `
-const pStep = (id, step, extra = {}, report = true) => (PROGRESS ? `Plan progress: your first command, before any other, is the one below; ${runBlock}.${block(progressCmd('step', { task: id, step, ...extra }))}${report ? reportProgress : 'Its result does not count: progress_ok is about the close command, further down.'} It is not part of the work asked: refused or failed, it goes in no other field of your report. Then go on, whatever its result.
+// The rule of the step command lives here, and no longer in the files of the agents that get it (1.1.0, M13 of the prompts audit)
+const pStep = (id, step, extra = {}, report = true) => (PROGRESS ? `Plan progress: your first command, before any other, is the one below; ${runBlock}.${block(progressCmd('step', { task: id, step, ...extra }))}${report ? reportProgress : 'Its result does not count: progress_ok is about the close command, further down.'} It only writes progress.json, outside git, which none of your other rules forbids; never change, fix or rerun it. It is not part of the work asked: refused or failed, it goes in no other field of your report. Then go on, whatever its result.
 ` : '')
 // Start of a task that works in a worktree (0.18.2): the worker step, run by the clerk in the main checkout. Claude Code's
 // isolation guard refuses the progress command to an agent isolated in a worktree (a heredoc that names a script outside it:
@@ -356,27 +429,26 @@ const pBranch = t => `Branch: if no branch \`task/${t.id}\` exists, create it wi
 const pSetup = (t, when, onFailure) => { const c = setupOf(t); return c.length ? `
 Environment setup, ${when}: run one by one, as they are, these project commands: ${c.map(x => '`' + x + '`').join(', ')}. ${onFailure}` : '' }
 // The isolated worker has no step command: the clerk ran it before (pStart)
-const pWorker = (t, isolated, model, wo = []) => `${isolated ? '' : pStep(t.id, 'worker', { isolated: false, model, ...withoutOf(wo) })}Task ${t.id} of the plan ${PLAN}. First read ${t.file}. Then look in ${PLAN}/DISCOVERY.md for the commands, pitfalls and conventions that touch the task's files, and in ${PLAN}/HANDOFF.md for the decisions that cite the task or its files: search them (grep the task id and the paths of its owned_files) rather than reading them whole. A launch prompt that says to read DISCOVERY.md first means this reading, and the decisions given below are not to be read again. Then follow the task's "Launch prompt".
+const pWorker = (t, isolated, model, wo = []) => `${isolated ? '' : pStep(t.id, 'worker', { isolated: false, model, ...withoutOf(wo) })}Task ${t.id} of the plan ${PLAN}. First read ${t.file}. Then search ${PLAN}/DISCOVERY.md and ${PLAN}/HANDOFF.md as your rules say, and follow the task's "Launch prompt".
 ${isolated ? "You are in an isolated worktree: Claude Code's isolation guard only accepts simple commands there (see your rules)." : `You are in the main checkout, on ${INTEG}.`} ${pBranch(t)}${pSetup(t, 'once on your branch, before any other work', 'If one fails, go on, and describe the failure (command and excerpt of its output) in a deviation. If they change tracked files you do not own, do not commit them and describe it in a deviation.')}
 Decisions taken: ${JSON.stringify(runDecisions())}.
-A file your permissions forbid you to read or change (organization or project settings): never get around the ban, by any command or script; describe the expected change in a deviation of type "review", the human will make it before the PR. The type "review" is for that only, and for a verification command that stays refused: a file outside your owned files, a test not run, a doubt, a remark or a choice you made is a deviation of another type.
-Run the task's verification commands before handing back.
-Report: status, summary, branch, last commit, absolute path of the working folder (pwd), changed files, deviations from the plan, findings useful to the following tasks.${pLanguage}`
+A file your permissions forbid you to read or change (organization or project settings): never get around the ban, by any command or script; describe the expected change in a deviation of type "review", the human will make it before the PR.${pLanguage}`
 // Scope check of the task branch (0.19.0), read-only, run from the main checkout, which holds the plan and the branches
 const scopeCmd = (t, r) => `${LINTCMD} ${PLANARG} --scope ${t.id} --branch ${r.branch} --integration ${INTEG}`
-const pVerif = (t, r) => `${pStep(t.id, 'verification')}Verify the task ${t.id}, branch ${r.branch}. First, from the folder you start in (the main checkout), without a \`cd\`: \`${scopeCmd(t, r)}\`. It changes nothing and prints one line of JSON: return it in "scope" exactly as printed, every field and every value, \`digest\` included, character for character; the workflow checks the copy against the digest. It is not a verification command of the task: if it fails or is refused, return no "scope", and cite it neither among the failures nor in "forbidden".
+const pVerif = (t, r) => `${pStep(t.id, 'verification')}Verify the task ${t.id}, branch ${r.branch}. First, from the folder you start in (the main checkout), without a \`cd\`: \`${scopeCmd(t, r)}\`. Return its line of JSON in "scope" as your rules say.
 Then, without changing anything, \`cd "${r.path}" && git status --porcelain --untracked-files=all\`: a file it lists that the task owns (its owned_files, in ${t.file}) is work left uncommitted, which the merge would not take: count it as a failure, with the command \`git status\` and the excerpt "uncommitted: " followed by the files. A file it lists that the task does not own is not a failure: cite it in "uncommitted".
 Then run one by one, without changing anything, each command below, prefixed with \`cd "${r.path}" &&\`:
 ${bullets(t.verification)}
-The failures listed as pre-existing in ${PLAN}/DISCOVERY.md do not count. A command your permissions refuse (organization or project settings): never get around it, by any other command or script, and do not count it as a failure; cite it in "forbidden", as it appears in the list above, without the \`cd\` prefix; the human will run it before the PR. If a test command fails, run it again once only: if it passes, the verification passes, but cite each test that failed then passed in "flaky". To read an exit code, do not pipe the command: add \`; echo "code=$?"\`. Return ok; in "results", for each command, even a successful one, the command, its exit code (that of the second run if there was one) and the excerpt that proves it (summary line, 10 lines at most); in "failures", for each failure that counts, the command and a useful excerpt of its output (30 lines at most). Never run a command that reads real production or personal data (production dump, production database or a copy of it): count it as a failure, with the excerpt "needs-human: real data, an action reserved to the human".${pLanguage}`
+The failures listed as pre-existing in ${PLAN}/DISCOVERY.md do not count. A command your permissions refuse (organization or project settings): never get around it, by any other command or script, and do not count it as a failure; cite it in "forbidden", as it appears in the list above, without the \`cd\` prefix; the human will run it before the PR. Never run a command that reads real production or personal data (production dump, production database or a copy of it): count it as a failure, with the excerpt "needs-human: real data, an action reserved to the human".${pLanguage}`
 // Facts of the scope check passed to the evaluator (0.19.0); without them (copy unfaithful twice), it checks the scope itself
-const pScopeFacts = scope => scope ? `Scope check of this branch by plan-lint --scope, a script whose copy the workflow checked: the files outside owned_files are already checked, do not read the scope yourself. Test files deleted or renamed (tests_removed): ${JSON.stringify(arr(scope.tests_removed))}. Skipped-test markers added (skips_added): ${JSON.stringify(arr(scope.skips_added))}. A test deleted or skipped is a gap, unless the definition of done asks for it. tests_removed lists the paths containing \`test\` or \`spec\` (case-insensitive), which can include files that are not tests (such as \`docs/latest.md\`): such a file is not a gap by itself.`
+const pScopeFacts = scope => scope ? `Scope check of this branch by plan-lint --scope, a script whose copy the workflow checked: the files outside owned_files are already checked, do not read the scope yourself. Test files deleted or renamed (tests_removed): ${JSON.stringify(arr(scope.tests_removed))}. Skipped-test markers added (skips_added): ${JSON.stringify(arr(scope.skips_added))}.`
   : 'The scope check of this branch (plan-lint --scope) could not be read: check yourself, in the diff, that it touches no file outside owned_files, and that it deletes or skips no test, unless the definition of done asks for it.'
-const pProofs = `On a pass, return "proofs": one entry per criterion of the definition of done, with "criterion" (its text), "by" and "ref": \`diff\` and the file:line of the diff, \`test\` and the test file and case, \`command\` and the command exactly as in the results of the verifier above (only a result of code 0 proves), or \`report\` and the passage of the report of an attempt (only for a criterion that asks for report content). A pass without proofs, or with a \`command\` proof that matches no result of code 0, is refused. On a fail whose gaps are all \`[text]\`, also return "proofs" for the criteria you hold, in the same form: the next evaluation is given them, with the rule it then applies, when the report of this attempt names its last commit.`
 // After a text-only rejection (V23): the proofs held on that fail, the commit the fix starts from, and the rule. The gaps are
 // those of the earlier rejections, given just before. The workflow has no file access: the evaluator reads the diff of the fix
 const pHeld = (r, held) => `Your rejection of attempt ${held.attempt} was text-only (all its gaps are \`[text]\`, given above), and you held the other criteria with these proofs: ${JSON.stringify(held.proofs)}. The diff of the fix is \`git diff ${held.commit}..${r.branch}\`, from the last commit an attempt up to ${held.attempt} reported: read it yourself; if \`git merge-base --is-ancestor ${held.commit} ${r.branch}\` exits with a code other than 0, judge everything again. Rule of a text-only rejection: ${TEXT_ONLY_RULE}. To confirm a proof, check that it still holds on the branch and give its current file:line. Either way, a pass returns one proof per criterion.
 `
+// The rules of the evaluation (proofs, earlier gaps, truth of the texts, unverifiable criteria) are those of agents/evaluator.md:
+// the prompt gives the data of the call (1.1.0, M6 of the prompts audit)
 const pEval = (t, r, v, scope, refused = null, challenged = [], earlier = [], held = null) => `${refused ? `Your first evaluation of this attempt of the task ${t.id} returned pass, refused by the workflow: ${refused}. Evaluate again, from the start.
 ` : pStep(t.id, 'evaluation')}Evaluate the task ${t.id}. Read the definition of done in ${t.file}, then the diff \`git diff ${INTEG}...${r.branch}\`.
 Results of the verifier, taken on this branch just before you; they are proof of execution: ${JSON.stringify((v && v.results) || [])}.${v && (v.flaky || []).length ? ` Tests passed only on the second run, counted as passed: ${JSON.stringify(v.flaky)}.` : ''}
@@ -384,7 +456,7 @@ ${pScopeFacts(scope)}
 ${(v && (v.forbidden || []).length) ? `Commands refused to the agents by their permissions, that the human will run before the PR: ${JSON.stringify(v.forbidden)}. A criterion that only they demonstrate is neither a gap nor an unverifiable criterion.
 ` : ''}Report of the worker and of its fixes, the summary of each attempt with its number (attempt 1 is the worker's); it is a deliverable, not a proof: its claims of execution demonstrate nothing. ${JSON.stringify({ summaries: summariesOf(r), changed_files: arr(r.changed_files), findings: r.findings || [], deviations: r.deviations || [] })}
 ${earlier.length ? `Gaps of your earlier rejections of this task, per attempt (see your rules): ${JSON.stringify(earlier.map(x => ({ attempt: x.attempt, gaps: arr(x.gaps).map(oneLine) })))}.
-` : ''}${held ? pHeld(r, held) : ''}For each criterion, look for a proof: file:line of the diff, a test that covers it, or a result of the verifier above. A criterion that asks for report content is met if that content is in the report of one attempt, unless a later attempt contradicts it. PROGRESS.md, HANDOFF.md and DISCOVERY.md are only written at the end of the task, after your evaluation, by the close command that the clerk or the scribe runs (the scribe writes DISCOVERY.md just before it): their state proves nothing, either way. A criterion that no verification command nor the diff can demonstrate in the context of this task, whatever the worker does (for example a behavior in a worktree for a task of the main checkout), is not a gap: cite it in "unverifiable" with the reason. This is rare: a criterion that is merely not proven stays a gap. A file of the diff your permissions forbid you to read (organization or project settings): never get around the ban; it is neither a gap nor an unverifiable criterion: cite it in "unreadable", the human will review it before the PR. A criterion that can only be demonstrated by reading such a file follows the same rule. Also check that the comments, headers, DECISIONS entries and procedures added or changed by the diff tell the truth: they describe what the code really does, and each command of a procedure meant for a human exists in the repository and does what the text says. A false text is a gap.${challenged.length ? ` An earlier attempt was rejected by the challenger, for changes of the code that no verification command detected: ${JSON.stringify(shorts(challenged))}. The worker may answer one that it judges equivalent (the change alters no behavior that any test could observe) by a deviation of its report, instead of a test: weigh its reason against the diff, and accept it only if it holds. A change that a test could observe, with neither a test for it nor a reason that holds, is a gap.` : ''} Verdict fail if a single demonstrable criterion is not demonstrated; then list the precise gaps. ${pProofs} Change nothing.${pLanguage}`
+` : ''}${held ? pHeld(r, held) : ''}A file of the diff your permissions forbid you to read (organization or project settings): never get around the ban; it is neither a gap nor an unverifiable criterion: cite it in "unreadable", the human will review it before the PR. A criterion that can only be demonstrated by reading such a file follows the same rule.${challenged.length ? ` An earlier attempt was rejected by the challenger, for changes of the code that no verification command detected: ${JSON.stringify(shorts(challenged))}. The worker may answer one that it judges equivalent (the change alters no behavior that any test could observe) by a deviation of its report, instead of a test: weigh its reason against the diff, and accept it only if it holds. A change that a test could observe, with neither a test for it nor a reason that holds, is a gap.` : ''} Return the verdict, the gaps and the proofs by your rules. Change nothing.${pLanguage}`
 // The second reading of the scope, by the plan-reader, when the verifier's copy does not match its digest (0.19.0)
 const pScope = (t, r) => `Your instructions read the scope of a task branch, not the plan. Run \`${scopeCmd(t, r)}\`, from the folder you start in (the main checkout), and return its JSON exactly as printed: every field and every value, \`digest\` included, character for character. Leave nothing out, add nothing, rephrase nothing: the workflow checks the copy against the digest.`
 // Challenge of a task (0.22.0), by the challenger isolated in a worktree of its own: every command it is given is a simple one
@@ -397,11 +469,18 @@ ${bullets(cmds.map(c => '`' + c + '`'))}
 4. Then ${MUTATIONS_MAX} mutations at most, one at a time, each on a line the diff adds or changes, where a wrong change would do the most harm: invert a condition, remove a guard, a check or a call, shift a bound or a constant. For each: change that line with your Edit tool; run the commands of point 3 in order, one by one, as they are, and stop at the first one that exits with a code other than 0: the mutation is detected, "by" is that command, and the commands after it are not run (point 3 alone stays whole); then \`git checkout HEAD -- <file>\`, then \`git status --porcelain\`, which must print nothing before the next mutation. A mutation is not detected only when every command exits with 0.${tried.length ? `
 Mutations already tried by the earlier passes of this task (file:line, change, result): do not try them again, pick other lines of the diff.
 ${bullets(tried.map(m => `${m.file}${Number.isInteger(m.line) ? `:${m.line}` : ''}, ${m.change}, ${m.result}`))}` : ''}
-5. Return ok=true, "path" (what \`pwd\` prints) and "mutations": for each mutation tried, "file", "line", "change" (the line before → after), "detected" and "by" (the first command that detected it, nothing if none). A mutation that no test could observe, because it changes no behavior (dead code, a guard another one already makes redundant, a value no path reads), is an equivalent mutant: return it with "equivalent" true and its "reason", the one thing that makes it equivalent. Never use it to dismiss a survivor: a mutation that a test could observe, and that none detected, is not equivalent, and "equivalent" without a "reason" counts as not detected. Never commit, never change a test, and leave the worktree as you found it, without a mutation.${pLanguage}`
-// The gaps in the step of a fix go whole, on one line, never cut (0.22.2, issue #22): the worker has them whole in its prompt
-// too, and a cut text it completed in the heredoc changed the payload, hence its digest, and the step was refused
+5. Return ok=true, "path" (what \`pwd\` prints) and "mutations": for each mutation tried, "file", "line", "change" (the line before → after), "detected" and "by" (the first command that detected it, nothing if none). Equivalent mutants: as your rules say. Never commit, never change a test, and leave the worktree as you found it, without a mutation.${pLanguage}`
+// The step of a fix carries no gap text (1.1.0, D3 and R2 of plan v1-1): agents shortened gaps of 1,700 characters while copying
+// the command, and the step was refused. It carries their number, their natures as the tags give them (one per gap that has one,
+// so that the pane counts them as in 1.0.0) and, for the challenge, the mutation of the first survivor in a field of its own
+// (mutationOf, at most 200 characters, never a cut text: issue #22, a cut text the agent completed broke the digest). The
+// close records the whole gaps, as before
+const fixStep = (rejection, choice, mutation) => ({
+  rejection: { attempt: rejection.attempt, by: rejection.by, count: arr(rejection.gaps).length, natures: arr(rejection.gaps).map(natureOf).filter(Boolean), ...(rejection.by === 'challenge' && mutation ? { mutation } : {}) },
+  model: choice.model, ...(choice.change ? { change: choice.change } : {}),
+})
 const byText = by => (by === 'verification' ? 'the verification' : by === 'challenge' ? 'the challenge' : 'the evaluation')
-const pFix = (t, r, gaps, rejection, choice, earlier = []) => `${pStep(t.id, 'fix', { rejection: rejection && { ...rejection, gaps: (rejection.gaps || []).map(oneLine) }, model: choice.model, ...(choice.change ? { change: choice.change } : {}) })}Fix of the task ${t.id}. This is fix ${rejection.attempt} out of ${MAXFIX} allowed. ${rejection.attempt < MAXFIX ? `If this one is rejected too, ${MAXFIX - rejection.attempt} more ${MAXFIX - rejection.attempt === 1 ? 'fix remains' : 'fixes remain'}; after the last one, a task still rejected is blocked and waits for a human.` : 'It is the last one: if it is rejected too, the task is blocked and waits for a human.'} Work in ${r.path}, on the branch ${r.branch}: prefix each command with \`cd "${r.path}" &&\` and edit the files by their absolute path under that folder. Read ${t.file} again. In ${PLAN}/DISCOVERY.md and ${PLAN}/HANDOFF.md, search as your rules say (the task id, the paths of its owned_files, what the gaps name) rather than reading them whole.
+const pFix = (t, r, gaps, rejection, choice, earlier = [], mutation = null) => `${pStep(t.id, 'fix', fixStep(rejection, choice, mutation))}Fix of the task ${t.id}. This is fix ${rejection.attempt} out of ${MAXFIX} allowed. ${rejection.attempt < MAXFIX ? `If this one is rejected too, ${MAXFIX - rejection.attempt} more ${MAXFIX - rejection.attempt === 1 ? 'fix remains' : 'fixes remain'}; after the last one, a task still rejected is blocked and waits for a human.` : 'It is the last one: if it is rejected too, the task is blocked and waits for a human.'} Work in ${r.path}, on the branch ${r.branch}: prefix each command with \`cd "${r.path}" &&\` and edit the files by their absolute path under that folder. Read ${t.file} again. In ${PLAN}/DISCOVERY.md and ${PLAN}/HANDOFF.md, search as your rules say (the task id, the paths of its owned_files, what the gaps name) rather than reading them whole.
 Gaps to fix:
 ${bullets(gaps)}${earlier.length ? `
 Gaps of the earlier rejections of this task, each answered by the fix that followed it (see your rules):
@@ -415,34 +494,34 @@ Findings of earlier attempts: ${JSON.stringify(r.findings)}. Return in your repo
 const pMerge = (t, r, isolated, check) => `${pStep(t.id, 'merge')}Merge the task ${t.id} in the main checkout: \`git switch ${INTEG}\`, then \`git merge --no-ff ${r.branch} -m "task ${t.id}: ${forMessage(t.title)}"\`.
 On a conflict: \`git merge --abort\`, then return ok=false, merged=false, conflict=true and the files involved.
 Otherwise, return merged=true.${isolated ? '' : `
-Then compare the tree of ${INTEG} with the verified branch: \`git diff --quiet ${r.branch} HEAD\` (add \`; echo "code=$?"\`). Code 0: the merged tree is the one the verifier just checked in this same folder; run neither the setup nor the check below, and return check_skipped=true, check_ok=true and ok=true. Any other code: go on below, without check_skipped.`}${pSetup(t, `on ${INTEG}, after the merge and before the check`, 'If one fails, do not run the check: return check_ok=false, with "setup:" followed by the command and an excerpt of its output in detail. After them, `git status --porcelain` must be empty: a setup changes no tracked file and leaves no file that is not ignored; otherwise, do not run the check and return check_ok=false, with "setup: changed files" and their list in detail.')}
-Then run on ${INTEG} this check command, without a pipe (add \`; echo "code=$?"\`): ${check}. Return check_ok according to its exit code, a useful excerpt in detail on a failure, and ok=true only if the merge and the check succeeded.${isolated ? `
+Then compare the tree of ${INTEG} with the verified branch: \`git diff --name-only ${r.branch} HEAD\`. No output: the merged tree is the one the verifier just checked in this same folder; run neither the setup nor the check below, and return check_skipped=true, check_ok=true and ok=true. If it prints a file or fails: go on below, without check_skipped.`}${pSetup(t, `on ${INTEG}, after the merge and before the check`, 'If one fails, do not run the check: return check_ok=false, with "setup:" followed by the command and an excerpt of its output in detail. After them, `git status --porcelain` must be empty: a setup changes no tracked file and leaves no file that is not ignored; otherwise, do not run the check and return check_ok=false, with "setup: changed files" and their list in detail.')}
+Then run on ${INTEG} this check command, without a pipe: ${check}. Return check_ok according to its exit code, a useful excerpt in detail on a failure, and ok=true only if the merge and the check succeeded.${isolated ? `
 Then remove the worktree, never by force: \`git worktree unlock "${r.path}"\` (ignore the error), then \`git worktree remove "${r.path}"\`. If git refuses (modified or untracked files: work that was not committed), leave the worktree as it is, never with --force nor by deleting its folder, and return the first line of git's message in worktree_kept; the merge and the check keep their result. Keep the branch.` : ''}${pLanguage}`
 // Choice of the model of the next fix (0.11.0), and of its effort (0.25.0): the attempt's rejection, the earlier rejections, their
 // models and their efforts
 const pChoice = (t, rejection, before, previous) => `Choice of the model and the effort of fix ${rejection.attempt} of the task ${t.id} (${t.file}). Model planned by the plan: ${t.model}${t.model_reason ? ` ("${oneLine(t.model_reason)}")` : ''}; it is a floor: the fix will never run on a weaker model. Effort planned by the plan: ${t.effort ? t.effort : `none, so ${taskEffort(t)}`}; it is a floor too: the fix will never run at a lower effort. Attempt ${rejection.attempt}, on ${before.model} at effort ${before.effort}, was rejected by ${rejection.by === 'challenge' ? 'the challenge (changes of its code that no verification command detected)' : byText(rejection.by)}. Gaps: ${JSON.stringify(rejection.gaps)}.${previous.length ? ` Attempts rejected before it: ${JSON.stringify(previous)}.` : ''}
-Return model (haiku, sonnet or opus), effort (low, medium, high or xhigh, never max) and reason, on one line, by your rules on the model and effort of a fix: the effort before the model; haiku for a mechanical gap (text, format, renaming, configuration), sonnet for an implementation gap, opus for a gap of architecture, ambiguous, that touches several modules, or that comes back after a fix on the same model. You may read the task file. Rate no deviation, prepare no issue and change nothing.${pLanguage}`
-const pReplan = (t, r, status, gaps, unverifiable, sensitive = [], candidates = []) => `Replanning after ${t.id} (status: ${status}, phase ${PHASE}${LAST ? ', last phase of the plan' : ''}, mode ${MODE}). Task: ${t.file}; its code is on the branch ${r.branch}${status === 'merged' ? `, merged into ${INTEG} (main checkout)` : `, in ${r.path}`}. Deviations reported: ${JSON.stringify(r.deviations || [])}. Gaps: ${JSON.stringify(gaps)}. Criteria unverifiable in the context of the task: ${JSON.stringify(unverifiable || [])}.${sensitive.length ? ` Sensitive deviations (data, database, prod, secret), major automatically: return an issue for each, except for a deviation that only concerns a file forbidden to the agents (see below): ${JSON.stringify(sensitive)}.` : ''}
+Return model (haiku, sonnet or opus), effort (low, medium, high or xhigh, never max) and reason, on one line, by your rules on the model and effort of a fix. You may read the task file. Rate no deviation, prepare no issue and change nothing.${pLanguage}`
+const pReplan = (t, r, status, gaps, unverifiable, sensitive = [], candidates = []) => `Replanning after ${t.id} (status: ${status}, phase ${PHASE}${LAST ? ', last phase of the plan' : ''}, mode ${MODE}). Task: ${t.file}; its code is on the branch ${r.branch}${status === 'merged' ? `, merged into ${INTEG} (main checkout)` : `, in ${r.path}`}. Deviations reported: ${JSON.stringify(r.deviations || [])}. Gaps: ${JSON.stringify(gaps)}. Criteria unverifiable in the context of the task: ${JSON.stringify(unverifiable || [])}.${sensitive.length ? ` Sensitive deviations (data, database, prod, secret), major automatically: return an issue for each, except for a deviation that only concerns a file forbidden to the agents (a review, by your rules): ${JSON.stringify(sensitive)}.` : ''}
 Find, rather than reading whole files: in ${PLAN}/PROGRESS.md, the tasks not launched (status todo, added, blocked or needs-human) and, among them, in ${PLAN}/tasks/, those that own the files at stake (search the paths the deviations and the gaps cite in their owned_files) or depend on ${t.id}; in ${PLAN}/HANDOFF.md, the decisions that touch the deviation (search ${t.id} and the files and names it cites); in ${PLAN}/PREREQUISITES.md, if it exists, the prerequisites an option may need. Read a file or a task whole only when what you found asks for it. Rate each deviation minor or major according to your grid and return one entry per deviation, except for those you return in "reviews".
-For each major deviation and each unverifiable criterion, return an issue in "issues": title, context, 2 or 3 options of which a single one is recommended. Each option carries its actions: HANDOFF entries, tasks to add (phase ${PHASE} or later, never a past phase; an added task cites in "prerequisites" the prerequisites of PREREQUISITES.md it needs), amendments of tasks not yet started, other than ${t.id} (criteria, owned files, verification commands or dependencies to add, never anything to remove). Before adding a task, prefer amending a task not yet started that owns the files concerned, then one added task for all the findings of this answer on the same files; a separate task only for a reason of the splitting rule (parallel, contract, risk, size). For a task already merged, propose a task to add rather than an amendment. An option only cites tasks and files that already exist or that it creates itself. No option has an agent read, restore or copy real production or personal data: that action belongs to the human. Recommend the safest option for security and data: one more test or guard rather than an accepted risk.${MODE === 'auto' ? ' Autonomous mode: the recommended option will be applied as is, without a human review before the PR.' : ''}${LAST ? ' Last phase: only propose a task for an issue that protects the deployment, security or data; for the others, an entry of type "ticket" (to open after the PR), without a task.' : ''}
-A file the agents may not read or write (organization or project settings), and that the human only has to review or change before the PR, is never an issue nor an entry: return it in "reviews", with in "review" the file and what the human must review or change in it, and in "deviation" the description, copied as is, of the reported deviation it replaces, if that deviation only concerns this file and is not of type needs-human. A deviation that also concerns something else stays a deviation. If a human action is needed before going on (a secret missing to run the tests, for example), it is a human need, not a review.${candidates.length ? `
-Reviews asked by the worker, to sort: ${JSON.stringify(candidates)}. A review interrupts the human before the PR: keep one, in "reviews" ("deviation": its text copied as is; "review": what the human must do, in one or two sentences), only if the human must do it themselves before the PR and no agent can: a file or a command forbidden to the agents, or a manual action outside the repository (a service, a variable, an access) without which the merged work does not run. Every other one is an ordinary deviation: rate it and return its entry, with an issue if it is major; a minor one stays in HANDOFF.md and asks nothing of the human. Two that say the same thing, or one that HANDOFF.md already carries as a review: once.` : ''} Mark "human" an issue no agent can settle (access, secret, production, real data, product choice), an issue about an open prerequisite of PREREQUISITES.md (decision deferred by the user, manual action), a deviation of type needs-human, or an environment or tooling problem whose cause is not demonstrated by a command output cited above. Change nothing.${pLanguage}`
+For each major deviation and each unverifiable criterion, return an issue in "issues" by your rules: added tasks in phase ${PHASE} or later, amendments only to tasks not yet started other than ${t.id}. No option has an agent read, restore or copy real production or personal data: that action belongs to the human.${candidates.length ? `
+Reviews asked by the worker, to sort: ${JSON.stringify(candidates)}. Sort them by your rules.` : ''} Mark "human" an issue no agent can settle (access, secret, production, real data, product choice), an issue about an open prerequisite of PREREQUISITES.md (decision deferred by the user, manual action), a deviation of type needs-human, or an environment or tooling problem whose cause is not demonstrated by a command output cited above. Change nothing.${pLanguage}`
 
 // Instructions for the scribe of a run without progress (0.6.3): created tasks, amendments, check by plan-lint, report. With
 // progress (0.20.0), no agent gets them any more: close applies the actions of an issue settled automatically, apply those of a
 // user's ruling
 const pUpdates = (id, updates) => `${updates.tasks.length ? `
-- New tasks: create them in ${PLAN}/tasks/ with the content given, as is, and add their row to PROGRESS.md, status "added": ${JSON.stringify(updates.tasks)}` : ''}${updates.amendments.length ? `
+- New tasks: create each as ${PLAN}/tasks/<id>-<short title>.md with the content given, as is, and add their row to PROGRESS.md, status "added": ${JSON.stringify(updates.tasks)}` : ''}${updates.amendments.length ? `
 - Amendments, for tasks not yet started: in the frontmatter of each task concerned, append the items listed to the end of the matching list (definition_of_done, owned_files, verification, depends_on), without removing or rewording anything, then note "amendment · major · <id>: <reason>" under "## ${id}" in HANDOFF.md. Do not amend a task missing from the plan: return it in "rejected". A task "merged" or "cancelled" in PROGRESS.md can no longer be amended: note "blind-spot · major · amendment not applied to <id>: <reason>" under "## ${id}" in HANDOFF.md and return it in "discarded", not in "rejected". Amendments: ${JSON.stringify(updates.amendments)}` : ''}${updates.discarded.length ? `
 - Amendments not applied, because the task concerned has already started or finished: note each under "## ${id}" in HANDOFF.md, as "blind-spot · major · amendment not applied to <id>: <reason>": ${JSON.stringify(updates.discarded)}` : ''}${(updates.auto || []).length ? `
-- Decisions taken automatically in this update: ${JSON.stringify(updates.auto)}. For each file path they cite, check that it exists in the repository (\`test -e <path>\`) or that a task created here owns it; otherwise, note "needs-human · major · inconsistent auto-decision: <path> does not exist and no task creates it" under "## ${id}" in HANDOFF.md and return the decision in "rejected".` : ''}${updates.tasks.length || updates.amendments.length ? `
+- Decisions taken automatically in this update: ${JSON.stringify(updates.auto)}. For each file path they cite, check that it exists in the repository (\`ls -d <path>\`) or that a task created or amended here owns it (its owned_files, those an amendment adds included); otherwise, note "needs-human · major · inconsistent auto-decision: <path> does not exist and no task creates it" under "## ${id}" in HANDOFF.md and return the decision in "rejected".` : ''}${updates.tasks.length || updates.amendments.length ? `
 - Then run \`${LINTCMD} ${PLANARG} --integration ${INTEG}${BASE}\`. Any error that concerns a task created or amended here: put that task back in its original state (\`git checkout HEAD -- <file>\` for an amended file; for a created task, remove its file and its row of PROGRESS.md).
 - Each task created or amended that you could not apply, or that you put back in its original state: note "needs-human · major · <id> not applied: <reason>" under "## ${id}" in HANDOFF.md, and return it in "rejected".` : ''}
 Return ok=true once the commit is done, with its hash, "rejected" (empty if everything is applied) and "discarded" (empty if no amendment concerned a merged or cancelled task).${pLanguage}`
 // Close of a task without progress (orchestre without progress.mjs): the scribe writes every file itself, as in 0.6.3
-const pScribe = (t, status, attempts, r, updates, gaps, { flaky = [], rejections = [], unverifiable = [] } = {}) => `In the main checkout, start with \`git switch ${INTEG}\`. Update the progress of the plan ${PLAN}, then commit these files only, and the tasks created or amended, with the message "progress(${t.id}): ${status}".
-- PROGRESS.md: row ${t.id} → status "${status}", attempts ${attempts}, branch ${r ? r.branch : '—'}; actual tokens: "see /workflows".
-- HANDOFF.md: under "## ${t.id}", add these entries, word for word: ${JSON.stringify(updates.entries)}${gaps.length ? `, and this blocker: ${JSON.stringify(gaps)}` : ''}.${(rejections || []).length ? `
+// The rules of that mode are given here and in pUpdates, no longer in agents/scribe.md (1.1.0, M20 of the prompts audit)
+const pScribe = (t, status, attempts, r, updates, gaps, { flaky = [], rejections = [], unverifiable = [] } = {}) => `In the main checkout, start with \`git switch ${INTEG}\`. Update the progress of the plan ${PLAN}, then commit these files only, and the tasks created or amended, with the message "progress(${t.id}): ${status}"; any added mention (Co-Authored-By…) goes after a blank line of the commit message, never in its title.
+- PROGRESS.md: row ${t.id} → status "${status}", attempts ${attempts}, branch ${r ? r.branch : '—'}; actual tokens: "see /workflows". Change no other cell.
+- HANDOFF.md: under "## ${t.id}", add these entries, word for word: ${JSON.stringify(updates.entries)}${gaps.length ? `, and this blocker: ${JSON.stringify(gaps)}` : ''}. Each entry is a line "<type> · <severity> · <description>"; a review, ticket or blind-spot entry already there word for word under the same heading is not added again.${(rejections || []).length ? `
 - HANDOFF.md, still under "## ${t.id}": an entry "rejection · minor · attempt <n>, <by>: <gaps separated by semicolons>" for each of these attempts rejected then fixed: ${JSON.stringify(rejections)}` : ''}${unverifiable.length ? `
 - HANDOFF.md, still under "## ${t.id}": an entry "blind-spot · minor · criterion unverifiable in the context of the task: <criterion and reason>" for each of these: ${JSON.stringify(unverifiable)}` : ''}
 - DISCOVERY.md: integrate these findings without duplicates, in the right section: ${JSON.stringify((r && r.findings) || [])}.${(flaky || []).length ? `
@@ -452,13 +531,17 @@ const pScribe = (t, status, attempts, r, updates, gaps, { flaky = [], rejections
 // alone (haiku); otherwise the scribe first files them in DISCOVERY.md. Neither writes HANDOFF.md, a task nor an amendment.
 // The agent copies the output of close back; the workflow checks the copy against its digest
 const pClose = (t, status, E, { scribe, findings, flaky, auto }, again) => {
+  const cmds = closeCommands(E), writes = `It writes HANDOFF.md, the tasks created, the amendments, ISSUES.json and PROGRESS.md, runs plan-lint, and commits them${scribe ? ' with DISCOVERY.md' : ''}, with the message "progress(${t.id}): ${status}".`
+  const output = 'it prints one line of JSON: return it in "close" exactly as printed, every field and every value, `digest` included, character for character, and progress_ok=true; the workflow checks the copy against the digest.'
   const steps = [
     `\`git switch ${INTEG}\`. If it fails, run nothing else: return progress_ok=false and the first line of its error in progress_error.`,
     ...(scribe ? [`${planFile('DISCOVERY.md')}: integrate these findings without duplicates, each in its section: ${JSON.stringify(findings)}.${flaky.length ? ` Flaky tests (passed on the second run): add them to the section "Pitfalls and fixes": ${JSON.stringify(flaky)}.` : ''} Do not commit it: the close command does.`] : []),
-    ...(auto.length ? [`Decisions taken automatically in this close: ${JSON.stringify(auto)}. For each file path they cite, check that it exists in the repository (\`test -e <path>\`) or that a task created by this close owns it (owned_files in the content of the JSON below). Return in "missing" each path that does neither; otherwise leave "missing" empty.`] : []),
-    `The command below; ${runBlock}. It writes HANDOFF.md, the tasks created, the amendments, ISSUES.json and PROGRESS.md, runs plan-lint, and commits them${scribe ? ' with DISCOVERY.md' : ''}, with the message "progress(${t.id}): ${status}".${block(progressCmd('close', E))}If it exits with code 0, it prints one line of JSON: return it in "close" exactly as printed, every field and every value, \`digest\` included, character for character, and progress_ok=true; the workflow checks the copy against the digest. Otherwise, progress_ok=false, the first line of its error in progress_error, and no "close".`,
+    ...(auto.length ? [`Decisions taken automatically in this close: ${JSON.stringify(auto)}. For each file path they cite, check that it exists in the repository (\`ls -d <path>\`) or that a task created or amended by this close owns it (the owned_files of its file in the plan, those an amendment adds, and those in the content of the data below). Return in "missing" each path that does neither; otherwise leave "missing" empty.`] : []),
+    cmds.length === 1
+      ? `The command below; ${runBlock}. ${writes}${block(cmds[0])}If it exits with code 0, ${output} Otherwise, progress_ok=false, the first line of its error in progress_error, and no "close".`
+      : `The ${cmds.length} commands below: one close in ${cmds.length} parts, each command in a single call, its data lines as they are, between the two ${HEREDOC} lines. ${CLOSE_PARTS_RULE}. Each part is checked alone and kept, and nothing is written to the plan before the last one; then the close runs: ${writes} Each part but the last prints one line \`progress: close of ${t.id}, part <i> of ${cmds.length} kept …\`; when the last one exits with code 0, ${output} If a part is refused again, or refused for another reason, stop there, without running the parts after it: progress_ok=false, the first line of its error in progress_error, and no "close".${cmds.map(block).join('')}`,
   ]
-  return `${again ? pAgain : scribe ? pStep(t.id, 'progress', {}, false) : ''}Close of the task ${t.id} of the plan ${PLAN}, in the main checkout, in this order:
+  return `${again ? pAgain : scribe ? pStep(t.id, 'progress', {}, false) : ''}Close of the task ${t.id} of the plan ${PLAN}, in the main checkout, the switch first and the close command last:
 ${steps.map((x, i) => `${i + 1}. ${x}`).join('\n')}
 Never write HANDOFF.md, PROGRESS.md, a task or an amendment yourself, and make no commit: the close command does. Run nothing else.${scribe ? pLanguage : ''}`
 }
@@ -475,7 +558,7 @@ const pReader = (opens, again, retry = false) => `${retry ? pAgain : ''}${opens 
 // in progress.json: the workflow keeps no clock), 100 seconds at most per run, then answers again=true. The clerk runs it again
 // in the same call, outside the exclusive queue: the wait takes no lock, the rest of the phase goes on. t.stopping (mode
 // deviation): the run waits, on behalf of the task whose close raised the issues
-const pWait = (t, ids, again = false) => `${again ? pAgain : ''}${t.stopping ? `Wait of the run of the plan ${PLAN} (mode deviation): the issues ${ids.join(', ')}, raised at the close of ${t.id}, stop it unless the user rules on them first.` : `Wait of the task ${t.id} of the plan ${PLAN}: it is ready to start, but the user's ruling on ${ids.join(', ')} may amend it.`} From the main checkout, run the command below, as is, in a single call each time: the JSON stays on its own line, between the two ${HEREDOC} lines.${block(progressCmd('wait', { task: t.id, issues: ids }))}It blocks until each issue is settled, released or past its deadline, 100 seconds at most per run, then prints one line of JSON. While that line says "again":true, run the same command again, unchanged, without a timeout of your own. Once it says "again":false, return that last line in "wait" exactly as printed, every field and every value, \`digest\` included, character for character, and progress_ok=true; the workflow checks the copy against the digest. If a run exits with a code other than 0, stop there: progress_ok=false, the first line of its error in progress_error, and no "wait". Run nothing else and change no file.`
+const pWait = (t, ids, again = false) => `${again ? pAgain : ''}${t.stopping ? `Wait of the run of the plan ${PLAN} (mode deviation): the issues ${ids.join(', ')}, raised at the close of ${t.id}, stop it unless the user rules on them first.` : `Wait of the task ${t.id} of the plan ${PLAN}: it is ready to start, but the user's ruling on ${ids.join(', ')} may amend it.`} From the main checkout, run the command below, as is, in a single call each time: its data lines stay as they are, between the two ${HEREDOC} lines.${block(progressCmd('wait', { task: t.id, issues: ids }))}It blocks until each issue is settled, released or past its deadline, 100 seconds at most per run, then prints one line of JSON. While that line says "again":true, run the same command again, unchanged, without a timeout of your own. Once it says "again":false, return that last line in "wait" exactly as printed, every field and every value, \`digest\` included, character for character, and progress_ok=true; the workflow checks the copy against the digest. If a run exits with a code other than 0, stop there: progress_ok=false, the first line of its error in progress_error, and no "wait". Run nothing else and change no file.`
 // The rulings recorded during the run (pending in the output of a close, settled in the output of a wait): the clerk runs apply in
 // the main checkout, which holds the lock of the main checkout meanwhile, as a worker of the main checkout does, and in the
 // exclusive queue
@@ -500,22 +583,22 @@ const progressSummary = v => ({
   discarded_amendments: (v.discarded_amendments || []).filter(e => e.task != null).map(e => ({ task: e.task, id: e.id, reason: short(e.reason) })),
   added_tasks: (v.added_tasks || []).map(x => ({ ...x, ...(parents.has(x.id) ? { added_by: parents.get(x.id) } : {}) })), deferred: v.deferred || [], not_started: v.not_started || [], waiting: v.waiting || [], waiting_on_prerequisites: v.waiting_on_prerequisites || [],
 })
-const pClerk = (v, again = false) => `${again ? pAgain : ''}End of the run: phase ${PHASE} of the plan ${PLAN}, status "${v.status}". In the main checkout, in this order:
+const pClerk = (v, again = false) => `${again ? pAgain : ''}End of the run: phase ${PHASE} of the plan ${PLAN}, status "${v.status}". In the main checkout, steps 1 to 3 in this order:
 1. \`git switch ${INTEG}\`.
 2. The command below; ${runBlock}.${block(progressCmd('run-end', progressSummary(v)))}${reportProgress}
-3. \`git diff --quiet HEAD -- ${planFile('PROGRESS.md')}\`: if it exits with code 1, PROGRESS.md changed: \`git commit -m "progress: end of the run of phase ${PHASE}" -- ${planFile('PROGRESS.md')}\`, which only commits that file, and return its hash in commit. Otherwise, no commit.
+3. \`git diff --name-only HEAD -- ${planFile('PROGRESS.md')}\`: if it prints the file, PROGRESS.md changed: \`git commit -m "progress: end of the run of phase ${PHASE}" -- ${planFile('PROGRESS.md')}\`, which only commits that file, and return its hash in commit. Otherwise, no commit.
 4. \`${WTCMD} clean ${PLANARG}\`: it removes the clean worktrees the plan's tasks left behind (branches kept). Return its output, or its error message, in worktrees.
 If step 1 fails, run step 2 anyway, skip steps 3 and 4 and say why in detail. If the commit fails, say why in detail. Otherwise, leave detail empty. Run nothing else and change no other file.`
 
 // Run state
 let stop = null
 // Measures of the run (0.27.0, plan v1 V12): counted, never timed (the workflow has no clock), returned in "measures" and written
-// to the log, outside the JSON of the steps that progress.mjs writes. Each entry is a record of kind "workflow" of
+// to the log, outside the data of the steps that progress.mjs writes. Each entry is a record of kind "workflow" of
 // scripts/usage.mjs, ready to pour; the pilot adds the run number (see /orchestre:run). They change no decision.
 const measures = []
 const measure = (m, extra = {}) => { measures.push({ kind: 'workflow', measure: m, value: null, ...extra }); return measures[measures.length - 1] }
 // Harness notes (V18): what the agents say the tooling did to them, per task, [{ step, note }]. noted() reads the field of a report
-// and gives the report back as it is: the notes go to the return ("harness") and the log only, no prompt, no JSON of progress.mjs
+// and gives the report back as it is: the notes go to the return ("harness" and "pour") and the log only, no prompt, no data of progress.mjs
 // and no decision uses them (scenario HN1 compares every prompt with and without notes)
 const harness = new Map()
 const noted = (t, step, x) => {
@@ -526,6 +609,8 @@ const noted = (t, step, x) => {
   }
   return x
 }
+// The calls without a task (plan reading, rulings applied during the run, run end) file their notes under "run" (1.1.0)
+const RUN = { id: 'run' }
 const harnessOf = () => (harness.size ? { harness: Object.fromEntries(harness) } : {})
 const withEffort = (model, effort) => `${short(String(model), 30)}/${short(String(effort), 30)}`
 const issues = [], added = [], results = [], autoDecisions = [], deferred = [], discardedRun = [], rulingsApplied = []
@@ -640,7 +725,7 @@ async function finish(v) {
     // A clerk that throws must not lose the summary: issues and actions live only in the return value
     // Called outside ask: after the circuit breaker too, since run-end clears the steps of the interrupted tasks
     let g = null
-    const end = again => agent(pClerk(v, again), { label: 'run end · progress', agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: CLERK_S })
+    const end = again => agent(pClerk(v, again), { label: 'run end · progress', agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: CLERK_S }).then(x => noted(RUN, 'clerk:run-end', x))
     try {
       g = await end(false)
       if (altered(g)) { log('run end: run-end refused, payload altered in transit; run again'); g = await end(true) }
@@ -653,8 +738,10 @@ async function finish(v) {
     }
   }
   // measures (0.27.0): after the clerk, which never gets them: they are no part of what progress.mjs writes. run (V15): the
-  // number of the run opened, when the plan reader copied it; without it, the pilot pours nothing
-  return PROGRESS ? { ...v, ...(runNumber != null ? { run: runNumber } : {}), measures, ...harnessOf(), progress_failures: progressFailures, ...(worktrees ? { worktrees } : {}) } : { ...v, measures, ...harnessOf() }
+  // number of the run opened, when the plan reader copied it; without it, the pilot pours nothing. pour (1.1.0): the batch
+  // { run, records, harness } the pilot pours, already in the brace-free form, one line per item, for it to copy as is
+  const pour = runNumber != null ? { pour: writePayload({ run: runNumber, records: measures, ...harnessOf() }).split('\n') } : {}
+  return PROGRESS ? { ...v, ...(runNumber != null ? { run: runNumber } : {}), measures, ...harnessOf(), ...pour, progress_failures: progressFailures, ...(worktrees ? { worktrees } : {}) } : { ...v, measures, ...harnessOf() }
 }
 // Run start refused by the script (lock, unreadable PROGRESS.md or progress.json…): every following write would fail, nothing starts
 const notOpened = x => {
@@ -680,9 +767,9 @@ const noteApplied = (ap, opening = false) => {
 phase('Plan reading')
 // With progress, the plan reader opens the run, then applies the user's rulings (apply), then reads the plan: one call (0.20.0)
 const readerOpens = !!PROGRESS
-const readPlan = (opens, again, retry = false) => ask(pReader(opens, again, retry), { label: again ? 'plan-reader · second reading' : 'plan-reader', agentType: AG('plan-reader'), model: 'haiku', effort: EFFORT['plan-reader'], schema: opens ? requireFields(PLAN_S, 'run_start_ok', 'run_start_output', 'apply_ok') : PLAN_S })
+const readPlan = (opens, again, retry = false) => ask(pReader(opens, again, retry), { label: again ? 'plan-reader · second reading' : 'plan-reader', agentType: AG('plan-reader'), model: 'haiku', effort: EFFORT['plan-reader'], schema: opens ? requireFields(PLAN_S, 'run_start_ok', 'run_start_output', 'apply_ok') : PLAN_S }).then(x => noted(RUN, 'reader', x))
 let plan = await readPlan(readerOpens, false)
-// run-start refused, its JSON altered on the way (0.20.0): nothing was written, the plan reader runs again once
+// run-start refused, its data altered on the way (0.20.0): nothing was written, the plan reader runs again once
 if (readerOpens && altered(plan)) { log('plan-reader: run-start refused, payload altered in transit; run again'); plan = await readPlan(true, false, true) }
 if (readerOpens && plan) {
   if (plan.run_start_ok !== true) return notOpened(plan)
@@ -805,9 +892,10 @@ async function closeWithProgress(t, final, attempts, r, gaps, updates, { flaky, 
   }
   const scribe = findings.length > 0 || flaky.length > 0
   const opts = { label: `${t.id} · progress`, ...(scribe ? { agentType: AG('scribe'), model: 'sonnet', effort: EFFORT.scribe } : { agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk }), schema: CLOSE_S }
-  const call = again => exclusive(() => ask(pClose(t, final, E, { scribe, findings, flaky, auto: updates.auto }, again), opts))
+  const call = again => exclusive(() => ask(pClose(t, final, E, { scribe, findings, flaky, auto: updates.auto }, again), opts)).then(x => noted(t, 'progress', x))
   let s = await call(false)
-  if (altered(s)) { log(`${t.id}: close refused, payload altered in transit; run again`); s = await call(true) }
+  // In parts (1.1.0), the agent already ran the altered part again, alone: refused again, it stops, as an altered close run twice
+  if (altered(s) && closeCommands(E).length === 1) { log(`${t.id}: close refused, payload altered in transit; run again`); s = await call(true) }
   noteProgress(t.id, 'close', s)
   if (!s) return stopOn(humanIssue(t.id, `Progress of ${t.id} not committed`, `${scribe ? 'Scribe' : 'Clerk'} without an answer.`))
   if (s.progress_ok !== true) {
@@ -864,8 +952,8 @@ async function closeTask(t, status, attempts, r, gaps = [], trace = {}) {
   const asked = [...new Set(askedReviewsOf(r))]
   const replan = !!(r && (deviations.length || asked.length || status !== 'merged' || unverifiable.length))
   if (replan) {
-    const rp = await ask(pReplan(t, { ...r, deviations }, status, gaps, unverifiable, sensitive, asked), { label: `${t.id} · replanning`, agentType: AG('replanner'), model: 'opus', effort: EFFORT.replanner, schema: REPLAN_S })
-      .catch(err => { if (err === INTERRUPT) unclosed([]); throw err })
+    const rp = noted(t, 'replanning', await ask(pReplan(t, { ...r, deviations }, status, gaps, unverifiable, sensitive, asked), { label: `${t.id} · replanning`, agentType: AG('replanner'), model: 'opus', effort: EFFORT.replanner, schema: REPLAN_S })
+      .catch(err => { if (err === INTERRUPT) unclosed([]); throw err }))
     if (rp) {
       // Forbidden file reported as an ordinary deviation: the replanner reclassifies it as a review, which is neither an issue nor a sensitive deviation
       reclassified = new Set((rp.reviews || []).map(x => x.deviation).filter(Boolean))
@@ -913,7 +1001,7 @@ async function closeTask(t, status, attempts, r, gaps = [], trace = {}) {
   }
   if (PROGRESS) await closeWithProgress(t, final, attempts, r, gaps, updates, { flaky, rejections, unverifiable, allReviews, replan }).catch(interruptedClose)
   else {
-    const s = await exclusive(() => ask(pScribe(t, final, attempts, r, updates, gaps, { flaky, rejections, unverifiable }), { label: `${t.id} · progress`, agentType: AG('scribe'), model: 'sonnet', effort: EFFORT.scribe, schema: SCRIBE_S })).catch(interruptedClose)
+    const s = await exclusive(() => ask(pScribe(t, final, attempts, r, updates, gaps, { flaky, rejections, unverifiable }), { label: `${t.id} · progress`, agentType: AG('scribe'), model: 'sonnet', effort: EFFORT.scribe, schema: SCRIBE_S })).then(x => noted(t, 'progress', x)).catch(interruptedClose)
     if (s) discardedRun.push(...(s.discarded || []).map(e => ({ task: t.id, ...e })))
     if (!s || !s.ok) stopOn(humanIssue(t.id, `Progress of ${t.id} not committed`, s ? 'The scribe could not commit.' : 'Scribe without an answer.'))
     else if ((s.rejected || []).length) stopOn(humanIssue(t.id, `Progress of ${t.id}: tasks, amendments or decisions rejected`, JSON.stringify(s.rejected)))
@@ -975,12 +1063,12 @@ async function byClerk(t, step, what, call) {
   // The circuit breaker is not a failure of the clerk: the task stops there
   try {
     g = await call(false)
-    // The step refused, its JSON altered on the way (0.20.0): nothing was written, the clerk runs again once
+    // The step refused, its data altered on the way (0.20.0): nothing was written, the clerk runs again once
     if (altered(g)) { log(`${t.id}: ${what} refused, payload altered in transit; run again`); g = await call(true) }
   } catch (err) { if (err === INTERRUPT) throw err; g = { progress_ok: false, progress_error: `clerk failed: ${String(err)}` } }
   noteProgress(t.id, step, g || { progress_ok: false, progress_error: 'clerk without an answer' })
 }
-const noteStart = (t, model) => byClerk(t, 'worker', 'start', again => ask(pStart(t, model, again, startsWithout.get(t.id)), { label: `${t.id} · start`, agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: CLERK_S }))
+const noteStart = (t, model) => byClerk(t, 'worker', 'start', again => ask(pStart(t, model, again, startsWithout.get(t.id)), { label: `${t.id} · start`, agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: CLERK_S }).then(x => noted(t, 'clerk:start', x)))
 
 // Challenge of a task marked challenge: true (0.22.0, D9), after a successful evaluation. Returns the gaps: one per mutation
 // that no verification command detected, among the first MUTATIONS_MAX; a mutation of a test file is not counted, the
@@ -990,6 +1078,9 @@ const noteStart = (t, model) => byClerk(t, 'worker', 'start', again => ask(pStar
 // without a reason, it is a survivor. The mutations of every pass are kept in trace.tried, and given to the next pass
 const TEST_PATH = /test|spec/i
 const where = m => `${m.file}${Number.isInteger(m.line) ? `:${m.line}` : ''}`
+// The mutation in the step of a fix (1.1.0): its place and its change when they fit in 200 characters, its place alone otherwise,
+// nothing when even that is longer; never cut
+const mutationOf = m => [`${where(m)}, ${oneLine(m.change)}`, where(m)].find(d => d.length <= 200) || null
 const equivalentOf = m => m.detected === false && m.equivalent === true && typeof m.reason === 'string' && oneLine(m.reason) !== ''
 // The record of the challenge passes (1.0.0, EV4 of plan v1): a pass whose mutations were all detected left no trace in the
 // plan, so a later review could not know what was tried. The close writes one decision · minor entry under the task's section,
@@ -1000,7 +1091,7 @@ const challengeRecord = (t, trace) => {
   return counted.length ? [{ type: 'decision', severity: 'minor', description: `challenge of ${t.id}, mutations tried: ${counted.map(m => `${where(m)}, ${m.change}, ${m.result}`).join('; ')}` }] : []
 }
 async function challenge(t, r, trace) {
-  await byClerk(t, 'challenge', 'challenge step', again => ask(pChallengeStep(t, again), { label: `${t.id} · challenge · start`, agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: CLERK_S }))
+  await byClerk(t, 'challenge', 'challenge step', again => ask(pChallengeStep(t, again), { label: `${t.id} · challenge · start`, agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: CLERK_S }).then(x => noted(t, 'clerk:challenge', x)))
   const cmds = (t.verification || []).filter(c => !trace.forbidden.includes(c))
   const c = noted(t, 'challenge', await ask(pChallenge(t, r, cmds, trace.tried), { label: `${t.id} · challenge`, agentType: AG('challenger'), model: 'sonnet', effort: EFFORT.challenger, schema: CHALLENGE_S, isolation: 'worktree' }))
   if (!c || c.ok !== true || !Array.isArray(c.mutations)) {
@@ -1018,6 +1109,10 @@ async function challenge(t, r, trace) {
   // A pass that counted no mutation (an empty list, or only mutations of test files) challenged nothing: a blind spot, no rejection
   if (tried.length === onTests.length) trace.challengeBlind = `challenge of ${t.id}: no mutation tried`
   log(`${t.id}: challenge, ${tried.length} mutation(s) tried, ${survivors.length} not detected`)
+  // The survivors by the rank of their mutation in the pass, from 1
+  trace.passes = (trace.passes || 0) + 1
+  measure('challenge-survivors', { task: t.id, step: `pass ${trace.passes}`, value: survivors.length, unit: 'mutations', note: `${tried.length} tried${survivors.length ? `, not detected: ${survivors.map(m => tried.indexOf(m) + 1).join(', ')}` : ''}` })
+  trace.mutation = survivors.length ? mutationOf(survivors[0]) : null
   return survivors.map(m => `mutation not detected by any verification command: ${where(m)}, ${oneLine(m.change)}`)
 }
 
@@ -1027,9 +1122,10 @@ async function challenge(t, r, trace) {
 // start. A wait that fails, or whose copy does not match its digest, leaves the task to start without its rulings, as in 0.20
 const waitOut = (x, t) => (x && typeof x === 'object' && x.task === t.id && ['settled', 'released', 'timeout'].every(k => Array.isArray(x[k])) && typeof x.again === 'boolean' && typeof x.digest === 'string' && x.digest === payloadDigest(x, 'digest') ? x : null)
 // The calls of a wait: { out } once it is over, { why } when it failed, null on the circuit breaker
+let waits = 0
 async function waitRuns(t, ids) {
-  const call = again => ask(pWait(t, ids, again), { label: `${t.id} · wait`, agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: WAIT_S })
-  let out = null, why = null
+  const call = again => ask(pWait(t, ids, again), { label: `${t.id} · wait`, agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: WAIT_S }).then(x => { calls++; return noted(t, 'clerk:wait', x) })
+  let out = null, why = null, calls = 0
   try {
     for (;;) {
       let w = await call(false)
@@ -1042,6 +1138,7 @@ async function waitRuns(t, ids) {
       if (!out.again) break
     }
   } catch (err) { if (err === INTERRUPT) return null; out = null; why = `clerk failed: ${String(err)}` }
+  measure('wait', { task: t.id, step: `wait ${++waits}`, value: calls, unit: 'calls', note: out ? ['settled', 'released', 'timeout'].filter(k => out[k].length).map(k => `${k}: ${out[k].join(', ')}`).join('; ') || null : short(why, 200) })
   return { out, why }
 }
 async function waitFor(t) {
@@ -1084,7 +1181,7 @@ async function runApply() {
   const ruledBefore = new Map(ruledFor)
   ruledFor.clear()
   let a
-  try { a = await exclusive(() => ask(pApplyRun(), { label: 'rulings · apply', agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: APPLY_RUN_S })) } catch (err) { a = err === INTERRUPT ? INTERRUPT : { progress_ok: false, progress_error: `clerk failed: ${String(err)}` } }
+  try { a = await exclusive(() => ask(pApplyRun(), { label: 'rulings · apply', agentType: AG('clerk'), model: 'haiku', effort: EFFORT.clerk, schema: APPLY_RUN_S })).then(x => noted(RUN, 'clerk:apply', x)) } catch (err) { a = err === INTERRUPT ? INTERRUPT : { progress_ok: false, progress_error: `clerk failed: ${String(err)}` } }
   if (a === INTERRUPT) return
   noteProgress(null, 'apply', a || { progress_ok: false, progress_error: 'clerk without an answer' })
   if (!a || a.progress_ok !== true) return stopOn(humanIssue(by, 'Rulings not applied during the run', `progress.mjs apply ${a ? `failed: ${a.progress_error || 'result not reported'}` : 'without an answer (clerk)'}. Nothing of it is written; the rulings stay recorded: the next run applies them.`))
@@ -1157,6 +1254,7 @@ async function runTask(t, isolated) {
       trace.scopeUnread = null
       if (v && !scope && v.ok && !unknown.length) {
         log(`${t.id}: copy of plan-lint --scope that does not match its digest; second reading`)
+        measure('scope-copy-altered', { task: t.id, step: `attempt ${attempts}`, value: 1, unit: 'copies' })
         scope = scopeOf(await ask(pScope(t, r), { label: `${t.id} · scope · second reading`, agentType: AG('plan-reader'), model: 'haiku', effort: EFFORT['plan-reader'], schema: SCOPE_S }), t, r)
         if (!scope) {
           trace.scopeUnread = `scope of ${t.id} not checked: two copies of plan-lint --scope that do not match its digest (verifier, plan-reader); the files outside owned_files and the tests removed or skipped were left to the evaluator, from the diff`
@@ -1184,6 +1282,7 @@ async function runTask(t, isolated) {
         let invalid = null
         if (refusal) {
           log(`${t.id}: pass refused, ${refusal}; evaluation sent back`)
+          measure('pass-refused', { task: t.id, step: `attempt ${attempts}`, value: short(refusal, 300) })
           const again = noted(t, 'evaluation', await ask(pEval(t, r, facts, scope, refusal, challenged, earlier, held), { label: `${t.id} · evaluation · proofs`, agentType: AG('evaluator'), model: 'opus', effort: EFFORT.evaluator, schema: EVAL_S }))
           invalid = again && proofsRefused(again, v, r.path)
           e = invalid ? null : again
@@ -1212,9 +1311,9 @@ async function runTask(t, isolated) {
       if (textOnly(attemptRejection) && !held) log(`${t.id}: text-only rejection of attempt ${attempts}, ${proofsHeld.length ? 'no commit in its report to start the diff of the fix from' : 'no proofs held'}: the next evaluation judges everything again`)
       const choice = await chooseModel(t, attemptRejection, models, efforts, rejectedBefore)
       // Every choice to the log, model change or not: a choice raised to the floor, equal to the previous attempt, has no other trace.
-      // The effort of the fix only goes there (0.25.0): the JSON of its step keeps the keys of 0.24.0
+      // The effort of the fix only goes there (0.25.0): the data of its step carries none (fixStep)
       log(`${t.id}: fix ${attempts} on ${choice.model}${choice.change ? ` (instead of ${choice.change.from})` : ''}, effort ${choice.effort}: ${choice.reason}`)
-      const c = noted(t, `fix ${attempts}`, await ask(pFix(t, r, gaps, attemptRejection, choice, rejectedBefore), { label: `${t.id} · fix ${attempts}`, agentType: AG('worker'), model: choice.model, schema: REPORT_S, effort: choice.effort }))
+      const c = noted(t, `fix ${attempts}`, await ask(pFix(t, r, gaps, attemptRejection, choice, rejectedBefore, by === 'challenge' ? trace.mutation : null), { label: `${t.id} · fix ${attempts}`, agentType: AG('worker'), model: choice.model, schema: PROGRESS ? FIX_S : REPORT_S, effort: choice.effort }))
       noteProgress(t.id, 'fix', c)
       models.push(choice.model); efforts.push(choice.effort)
       attempts++
@@ -1241,6 +1340,7 @@ async function runTask(t, isolated) {
     // Check skipped (0.19.0): only for a task of the main checkout, whose merged tree is the one its verifier checked in the
     // same folder. In a worktree, the folder is not the verifier's: a skipped check there is a check not done
     const skipped = i.check_skipped === true, notRun = skipped && isolated
+    measure('post-merge-check', { task: t.id, value: skipped ? 'skipped' : (i.check_ok ?? i.ok) ? 'passed' : 'failed' })
     if (notRun || !(i.check_ok ?? i.ok)) {
       // Merge done but check failed or not run: the task stays merged and the run stops for a human
       const detail = notRun ? `post-merge check not run on ${INTEG} (${check}): skipped by the integrator for a task in a worktree, whose folder is not the verifier's` : `${setupOf(t).length ? 'setup or ' : ''}post-merge check failed on ${INTEG} (${check}): ${i.detail || 'failure'}`

@@ -441,6 +441,22 @@ Checked by /orchestre:ready on 2026-11-03: not ready.
     }
   })
 
+  test('real_data (1.1.0): a list of names of 3 characters or more; a verification of a task still to do, or a setup command, that names one is an error', () => {
+    const d = plan('real', { T01: task('T01') })
+    const withData = c => { writeFileSync(join(root, d, 'orchestre.config.json'), JSON.stringify(c)); return lint(d, '--json') }
+    for (const ok of [[], ['db.prod.example.com', 'customers.csv']]) assert.deepEqual(withData({ real_data: ok }).json.errors, [], JSON.stringify(ok))
+    for (const bad of ['db.prod', null, [3], [''], ['ab'], {}]) {
+      const r = withData({ real_data: bad })
+      assert.equal(r.code, 1, JSON.stringify(bad))
+      assert.deepEqual(r.json.errors, [`orchestre.config.json: "real_data" must be a list of names of at least 3 characters (a host, a database, a dump file), not ${JSON.stringify(bad)}`])
+    }
+    const r = withData({ real_data: ['DB.prod'], setup: ['npm ci', 'seed --from db.PROD'], shared_setup: {} })
+    assert.deepEqual(r.json.errors, ['orchestre.config.json: setup: `seed --from db.PROD` names "DB.prod" of "real_data": the guard would refuse it during the run'])
+    const e = plan('real-task', { T01: task('T01').replace(/verification:\n/, 'verification:\n  - "dump-check customers.csv"\n') })
+    writeFileSync(join(root, e, 'orchestre.config.json'), JSON.stringify({ real_data: ['customers.csv'] }))
+    assert.deepEqual(lint(e, '--json').json.errors, ['T01: `dump-check customers.csv` names "customers.csv" of "real_data": the guard would refuse it during the run'])
+  })
+
   test('token estimate: "1.0M", "0.5 M" and "1,2 M" of 0.11 read alike', () => {
     const d = plan('tok', { T01: task('T01'), T02: task('T02').replace('token_estimate: 1.0M', 'token_estimate: 0.5 M'), T03: task('T03').replace('token_estimate: 1.0M', 'token_estimate: "1,2 M"') })
     assert.deepEqual(lint(d, '--json').json.tasks.map(t => t.token_estimate), [1, 0.5, 1.2])

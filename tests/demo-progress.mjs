@@ -35,6 +35,8 @@ const entry = async text => {
 // ─── The toy repository: 5 tasks over 2 phases ──────────────────────────────────────────────────────────────────────
 // The same tasks as /progress demo, models included (0.11.0)
 const { TASKS, REJECTION, CHANGE } = await import('../plugins/orchestre/hooks/demo.mjs')
+// The rejection in the step of its fix (1.1.0), the same as the FIX_REJECTION of demo.mjs
+const FIX_REJECTION = { attempt: REJECTION.attempt, by: REJECTION.by, count: REJECTION.gaps.length, natures: ['code'] }
 const frontmatter = t => `---\nid: ${t.id}\ntitle: ${t.title}\nphase: ${t.phase}\nmodel: ${t.model}\nmodel_reason: demonstration\ndepends_on: [${t.dep.join(', ')}]\nowned_files:\n  - src/${t.id}.txt\nresources: []\ntoken_estimate: 0.4M\nverification:\n  - "test -f src/${t.id}.txt"\ndefinition_of_done:\n  - "src/${t.id}.txt exists"\n---\n\nDemonstration task of the orchestre progress: nothing is done, the demo writes the progress itself.\n`
 
 function createRepo() {
@@ -77,7 +79,7 @@ const RUN1 = [
   ['T01 and T02 start, each in its worktree', () => { worker('T01', true); worker('T02', true) }],
   ['T01 in verification', () => progress('step', { task: 'T01', step: 'verification' })],
   ['T02 in verification, T01 in evaluation', () => { progress('step', { task: 'T02', step: 'verification' }); progress('step', { task: 'T01', step: 'evaluation' }) }],
-  ['T02 rejected by the evaluation: fix on opus, which the replanner chose', () => progress('step', { task: 'T02', step: 'fix', rejection: REJECTION, model: 'opus', change: CHANGE })],
+  ['T02 rejected by the evaluation: fix on opus, which the replanner chose', () => progress('step', { task: 'T02', step: 'fix', rejection: FIX_REJECTION, model: 'opus', change: CHANGE })],
   ['T01 in merge', () => progress('step', { task: 'T01', step: 'merge' })],
   ['T01 merged, with a review before the PR', () => { merge('T01'); progress('close', { task: 'T01', status: 'merged', attempts: 1, branch: 'task/T01', reviews: ['.env.example: add DEMO_URL'] }) }],
   ['T03 starts; T02 in verification (attempt 2)', () => { worker('T03', true); progress('step', { task: 'T02', step: 'verification' }) }],

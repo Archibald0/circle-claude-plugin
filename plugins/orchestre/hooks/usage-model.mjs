@@ -5,9 +5,10 @@
 //
 // Tie of an agent to its task and its step (trial R2 of plan v1): no event names them. An agent is tied once, by the first
 // of these that gives them:
-// - the command `progress.mjs step <plan> <<'ORCHESTRE_JSON'` (or `--json`) in its prompt (turn.start text) or in the first
-//   of its Bash calls (tool.call) that carries one, whose JSON gives task and step: the agents of the main checkout. It takes
-//   priority: it replaces a tie made by a prompt text. A step whose JSON carries `isolated: true` ties nothing: it is the
+// - the command `progress.mjs step <plan> <<'ORCHESTRE_DATA'` (or the `<<'ORCHESTRE_JSON'` of 1.0.0, or `--json`) in its
+//   prompt (turn.start text) or in the first of its Bash calls (tool.call) that carries one, whose data gives task and step:
+//   the agents of the main checkout. It takes priority: it replaces a tie made by a prompt text. A step whose data carries
+//   `isolated: true` ties nothing: it is the
 //   step of the worker of a task in a worktree, run by the clerk that notes its start (pStart of workflows/run-phase.js),
 //   and that clerk stays untied;
 // - else, on turn.start only, the opening words of a prompt at the start of a line (the harness frame before it, its lines
@@ -33,19 +34,33 @@ export const COUNTS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens
 
 // byPrompt: the agents tied by a prompt text, that a step command may still tie again; since: the time of the first request
 // counted (a run that ended before it gets none of the pilot's requests)
-export const newCounter = () => ({ pending: [], first: {}, ties: {}, byPrompt: {}, pilotModel: null, since: null })
+export const newCounter = () => ({ pending: [], first: {}, ties: {}, byPrompt: {}, who: {}, pilotModel: null, since: null })
 
 // The task and the step a text gives in a `progress.mjs step` command (heredoc of the workflow, or --json), null otherwise,
-// and null for the step of an isolated worker that its start clerk runs (`isolated: true`)
+// and null for the step of an isolated worker that its start clerk runs (`isolated: true`). Two forms of the heredoc: the
+// brace-free lines of 1.1.0 (`task T01`, `step worker`, `isolated true`, see scripts/payload.mjs), and the JSON line of 0.18.0
+// to 1.0.0 (ORCHESTRE_JSON), which a session may still show. In the prompt of an agent, the lines of the command are indented
+const DATA = /progress\.mjs["']?\s+step\s+(?:"[^"\n]*"|\S+)\s+<<\s*-?\s*['"]?ORCHESTRE_DATA['"]?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*ORCHESTRE_DATA[ \t]*(?:\r?\n|$)/
 const HEREDOC = /progress\.mjs["']?\s+step\s+\S+\s+<<\s*-?\s*['"]?ORCHESTRE_JSON['"]?[ \t]*\r?\n\s*(\{[^\n]*\})/
 const OPTION = /progress\.mjs["']?\s+step\s+\S+\s+--json\s+'(\{[^']*\})'/
+// A value of the brace-free form: a text as it is, or between double quotes (an id holds no escape); true, false, null
+const value = v => (v === 'true' ? true : v === 'false' ? false : v === 'null' ? null : /^".*"$/.test(v) ? v.slice(1, -1) : v)
+const tied = E => (typeof E?.task === 'string' && E.task && typeof E?.step === 'string' && E.step && E.isolated !== true ? { task: E.task, step: E.step } : null)
 export function tieOf(text) {
   if (typeof text !== 'string' || !text.includes('progress.mjs')) return null
+  const d = text.match(DATA)
+  if (d) {
+    const E = {}
+    for (const line of d[1].split('\n')) {
+      const m = line.trim().match(/^(task|step|isolated)[ \t]+(.+)$/)
+      if (m && !(m[1] in E)) E[m[1]] = value(m[2].trim())
+    }
+    return tied(E)
+  }
   const m = text.match(HEREDOC) || text.match(OPTION)
   if (!m) return null
   try {
-    const E = JSON.parse(m[1])
-    return typeof E?.task === 'string' && E.task && typeof E?.step === 'string' && E.step && E.isolated !== true ? { task: E.task, step: E.step } : null
+    return tied(JSON.parse(m[1]))
   } catch {
     return null
   }
@@ -79,6 +94,17 @@ export function noteTie(counter, agentId, text, prompt = false) {
   return !!guess
 }
 
+// Who an agent is (1.1.0): its role (the type it was spawned as, `orchestre:worker`) and the agent that launched it (null: the pilot
+// session or its workflow), which the event agent.spawn gives, and the effort of its last request. An agent spawned before the
+// mod was loaded, or on an engine without the event, keeps a null role and parent
+export function noteWho(counter, agentId, { role, parent, effort } = {}) {
+  if (!agentId) return
+  const w = (counter.who[agentId] ??= { role: null, parent: null, effort: null })
+  if (typeof role === 'string' && role) w.role = role
+  if (typeof parent === 'string' && parent) w.parent = parent
+  if (typeof effort === 'string' ? effort : typeof effort === 'number') w.effort = String(effort)
+}
+
 // One request: t the time it answered, agentId absent for the pilot, model the one that answered, usage its four counts
 export function count(counter, { t, agentId = null, model, usage }) {
   if (!usage || typeof usage !== 'object') return false
@@ -103,6 +129,9 @@ export function runOf(runs, t, agent, since = null) {
   return ended.length ? ended.sort((a, b) => b.end - a.end || b.number - a.number)[0].number : null
 }
 
+// The role, the parent and the effort of an agent, for its line of a batch; none for the pilot
+const whoOf = (counter, agent) => { const w = agent ? counter.who[agent] : null; return agent ? { role: w?.role ?? null, parent: w?.parent ?? null, effort: w?.effort ?? null } : {} }
+
 // The batches to pour now, one record per run: the pending requests summed by agent and model. An agent's request that no
 // run claims yet stays pending while it is less than GRACE_MS old; the rest is dropped. Empties what it pours.
 export function batches(counter, runs, now) {
@@ -115,7 +144,7 @@ export function batches(counter, runs, now) {
     byRun.set(run, lines)
     const key = `${p.agent ?? ''}\u0000${p.model}`
     const tie = p.agent ? counter.ties[p.agent] : null
-    const s = lines.get(key) ?? { agent: p.agent, task: tie?.task ?? null, step: tie?.step ?? null, model: p.model, requests: 0, ...Object.fromEntries(COUNTS.map(k => [k, 0])) }
+    const s = lines.get(key) ?? { agent: p.agent, task: tie?.task ?? null, step: tie?.step ?? null, ...whoOf(counter, p.agent), model: p.model, requests: 0, ...Object.fromEntries(COUNTS.map(k => [k, 0])) }
     s.requests++
     for (const k of COUNTS) s[k] += p[k]
     lines.set(key, s)

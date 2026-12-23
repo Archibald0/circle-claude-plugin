@@ -3,9 +3,16 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join, resolve, dirname } from 'node:path'
+import { pathToFileURL } from 'node:url'
 const SRC = process.argv[2]
 const src = fs.readFileSync(SRC, 'utf8')
 for (const bad of ['Date.now', 'Math.random', 'new Date(', 'require(', 'import ']) assert.ok(!src.includes(bad), `forbidden: ${bad}`)
+// The reader of the brace-free form of progress commands (1.1.0), which progress.mjs imports; the workflow carries its writer
+const { readPayload, writePayload } = await import(pathToFileURL(join(resolve(dirname(SRC), '..'), 'scripts', 'payload.mjs')).href)
+// The progress commands parse() met, by subcommand (and step), for the scenario that checks every builder was played
+const seenCommands = new Set()
+// Every prompt the workflow sent to an agent in the scenarios, for the check of the version stories (VS1)
+const seenPrompts = []
 const body = src.replace(/^export const meta = /m, 'const meta = ')
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const run = new AsyncFunction('args', 'agent', 'phase', 'log', body)
@@ -28,7 +35,19 @@ const PROOFS = [{ criterion: 'every criterion of the definition of done', by: 'd
 // progress_ok=true without a "close" key gets a faithful copy of the output of close, from the input of its instruction and
 // the commit, rejected and discarded of its answer
 const payloadDigest = new Function(src.match(/\nfunction payloadDigest\(p, skip = '_digest'\) \{\n[\s\S]*?\n\}/)[0] + '\nreturn payloadDigest')()
-const closeIn = prompt => { const c = progressCommands(prompt).map(parse).find(x => x.cmd === 'close'); return c && c.E }
+const closeIn = prompt => joinedClose(progressCommands(prompt).map(parse))
+// The data of the close among the parsed commands of an instruction: the close command, or the close in parts (1.1.0) joined,
+// each part in order and the whole checked against its _digest, as progress.mjs joins them
+function joinedClose(parsed) {
+  const cs = parsed.filter(x => x.cmd === 'close')
+  if (!cs.length) return undefined
+  if (!('part' in cs[0].E)) { assert.equal(cs.length, 1, 'one close command, or parts'); return cs[0].E }
+  const n = cs[0].E.parts
+  assert.deepEqual(cs.map(x => [x.E.task, x.E.close, x.E.part, x.E.parts]), cs.map((x, i) => [cs[0].E.task, cs[0].E.close, i + 1, n]), 'the parts of one close, in order')
+  const { _digest, ...E } = readPayload(cs.map(x => x.E.text).join(''))
+  assert.equal(_digest, cs[0].E.close); assert.equal(_digest, payloadDigest(E))
+  return E
+}
 const sealClose = (E, a) => { const o = { task: E.task, status: E.status, commit: a.commit ?? 'p1', rejected: a.rejected || [], discarded: a.discarded || [], issues: [], pending: [], message: `${E.task} ${E.status}` }; return { ...o, digest: payloadDigest(o, 'digest') } }
 // Likewise (0.20.0): a plan-reader that opens the run (run_start_ok=true) with neither an "apply" nor an "apply_ok" key gets a
 // faithful output of apply without a ruling, when its instruction has the apply command
@@ -36,7 +55,7 @@ const sealApply = o => ({ ...o, digest: payloadDigest(o, 'digest') })
 const NO_RULING = sealApply({ applied: [], rejected: [], discarded: [], amended: [], added_tasks: [], commit: null, message: 'no ruling to apply' })
 const applyCmdIn = prompt => (String(prompt).match(/~~~sh\n(node "?[^\n"]*progress\.mjs"? apply [^\n]*)\n~~~/) || [])[1] || null
 // The line progress.mjs run-start prints, for the first run of the plan, with the phase and the mode of the instruction
-const RUN_START_LINE = prompt => { const m = String(prompt).match(/"phase":(\d+),"mode":"(\w+)"/); return `progress: run 1 opened (phase ${m ? m[1] : 1}, mode ${m ? m[2] : 'phase'})` }
+const RUN_START_LINE = prompt => { const m = String(prompt).match(/\nphase (\d+)\nmode (\w+)\n/); return `progress: run 1 opened (phase ${m ? m[1] : 1}, mode ${m ? m[2] : 'phase'})` }
 const sealed = (k, a, prompt) => {
   if (!a || typeof a !== 'object') return a
   if (k.startsWith('plan-reader')) {
@@ -71,7 +90,7 @@ let last = null
 async function scenario(name, q, args = {}) {
   const calls = [], logs = [], unexpected = [], cut = []
   const agent = async (prompt, opts = {}) => {
-    calls.push({ prompt, opts })
+    calls.push({ prompt, opts }); seenPrompts.push({ label: opts.label, prompt })
     const k = opts.label
     cut.push(...cutPayloads(prompt).map(v => `${k}: ${v}`))
     if (!(k in q) || !q[k].length) { unexpected.push(k); throw new Error(`[${name}] unexpected call: ${k}`) }
@@ -178,7 +197,7 @@ await test('E: autonomous, recommended option taken automatically (amendment, ad
   assert.equal(res.status, 'rerun')
   assert.deepEqual(res.auto_decisions, [{ task: 'T00', title: 'UpdateUserSchema contract', option: 'A', description: 'Keep optional and test rule (d)' }])
   const rp = byLabel(calls, 'T00 · replanning')[0]
-  assert.equal(rp.opts.model, 'opus'); assert.ok(rp.prompt.includes('Autonomous mode') && rp.prompt.includes(', merged into plan/p'))
+  assert.equal(rp.opts.model, 'opus'); assert.ok(rp.prompt.includes(', mode auto).') && rp.prompt.includes(', merged into plan/p'))
   const sc = byLabel(calls, 'T00 · progress')[0].prompt
   for (const x of ['option A taken automatically (autonomous mode)', '"id":"T00C"', 'phase: 1', 'pnpm test:rule-d', 'amendment · major', 'plan-lint.mjs plans/p --integration plan/p', 'document the contract', 'contract widened', 'git checkout HEAD --'])
     assert.ok(sc.includes(x), 'scribe: ' + x)
@@ -364,8 +383,8 @@ await test('S2b: cited task of another phase, known to plan-lint → applied, fi
   const { res, calls, q } = await scenario('S2b', { 'plan-reader': [pl], ...t00(DEVIATION), 'T00 · replanning': [rp], 'T00 · progress': [SOK], ...t01() }, { mode: 'auto' })
   assert.equal(res.auto_decisions.length, 1); assert.equal(res.status, 'finished')
   const sc = byLabel(calls, 'T00 · progress')[0].prompt
-  assert.ok(sc.includes('test -e') && sc.includes('T07 will reread docs/DEPLOY.md'), 'scribe: check of the files cited by the auto-decision')
-  assert.ok(!byLabel(calls, 'T00 · replanning')[0].prompt.includes('Last phase'), 'not the last phase')
+  assert.ok(sc.includes('ls -d') && sc.includes('T07 will reread docs/DEPLOY.md'), 'scribe: check of the files cited by the auto-decision')
+  assert.ok(!byLabel(calls, 'T00 · replanning')[0].prompt.includes('last phase of the plan'), 'not the last phase')
   drained('S2b', q)
 })
 await test('S3: blocked task with a human issue → status needs-human', async () => {
@@ -387,13 +406,13 @@ await test("S3c: rerun on the user's decision", async () => {
 await test('S4: last phase → convergence instruction (tickets)', async () => {
   const { calls, q } = await scenario('S4', { 'plan-reader': [{ ...plan(T00), all: [{ id: 'T00', phase: 1 }], max_phase: 1 }], ...t00(DEVIATION), 'T00 · replanning': [NOTHING], 'T00 · progress': [SOK] })
   const rp = byLabel(calls, 'T00 · replanning')[0].prompt
-  assert.ok(rp.includes('last phase of the plan') && rp.includes('"ticket"'))
+  assert.ok(rp.includes(', last phase of the plan, mode phase)'))
   drained('S4', q)
 })
 await test('S5: real data (verifier) and truth of the texts (evaluator)', async () => {
   const { calls, q } = await scenario('S5', { 'plan-reader': [plan(T00)], ...t00(), 'T00 · progress': [SOK] })
   assert.ok(byLabel(calls, 'T00 · verification')[0].prompt.includes('real data, an action reserved'))
-  assert.ok(byLabel(calls, 'T00 · evaluation')[0].prompt.includes('tell the truth'))
+  assert.ok(byLabel(calls, 'T00 · evaluation')[0].prompt.includes('Return the verdict, the gaps and the proofs by your rules.'))
   drained('S5', q)
 })
 await test('S6: quality first — evaluator and replanner on opus, verifier and scribe on sonnet', async () => {
@@ -503,10 +522,10 @@ await test('R4: prerequisites done (empty list) → the task starts normally', a
   assert.equal(res.status, 'finished'); assert.deepEqual(res.waiting_on_prerequisites, [])
   drained('R4', q)
 })
-await test('R5: the replanner reads PREREQUISITES.md; an issue about an open prerequisite is human; an added task cites its prerequisites', async () => {
+await test('R5: the replanner reads PREREQUISITES.md; an issue about an open prerequisite is human; an added task cites its prerequisites (by the rules of the replanner since 1.1.0, M9 of the prompts audit)', async () => {
   const { calls, q } = await scenario('R5', { 'plan-reader': [plan(T00)], ...t00(DEVIATION), 'T00 · replanning': [NOTHING], 'T00 · progress': [SOK] })
   const rp = byLabel(calls, 'T00 · replanning')[0].prompt
-  for (const x of ['plans/p/PREREQUISITES.md', 'an issue about an open prerequisite of PREREQUISITES.md', 'cites in "prerequisites"']) assert.ok(rp.includes(x), 'replan: ' + x)
+  for (const x of ['plans/p/PREREQUISITES.md', 'an issue about an open prerequisite of PREREQUISITES.md', 'return an issue in "issues" by your rules: added tasks in phase 1 or later']) assert.ok(rp.includes(x), 'replan: ' + x)
   drained('R5', q)
 })
 // ——— v0.6.2: files forbidden to the agents → reviews before the PR, without a stop ———
@@ -551,7 +570,8 @@ await test('U3: ordinary deviation + review → the replanner rates the deviatio
   const { res, calls, q } = await scenario('U3', { 'plan-reader': [plan(T00)], ...t00(MIX), 'T00 · replanning': [KEEP('reread .env.example')], 'T00 · progress': [SOK] })
   const rp = byLabel(calls, 'T00 · replanning')[0].prompt
   assert.ok(rp.includes('isSuperAdmin') && rp.includes('to sort: ["reread .env.example"]') && !rp.includes('Sensitive deviations'), 'replan: the deviation apart from the review to sort')
-  assert.ok(rp.includes('is never an issue nor an entry: return it in "reviews"') && byLabel(calls, 'T00 · replanning')[0].opts.schema.properties.reviews, 'replan: instruction and schema')
+  // The rule of a forbidden file is the replanner's (M9 of the prompts audit, 1.1.0): the prompt sorts the reviews by it
+  assert.ok(rp.includes('to sort: ["reread .env.example"]. Sort them by your rules.') && byLabel(calls, 'T00 · replanning')[0].opts.schema.properties.reviews, 'replan: instruction and schema')
   assert.equal(res.status, 'finished'); assert.equal(res.reviews.length, 1)
   drained('U3', q)
 })
@@ -602,7 +622,7 @@ await test('U7: verification command refused by the permissions → neither a fa
   assert.ok(ve.prompt.includes('"forbidden"') && ve.prompt.includes('never get around it') && ve.opts.schema.properties.forbidden, 'verifier: instruction and schema')
   assert.ok(byLabel(calls, 'T00 · evaluation')[0].prompt.includes(FORBID), 'evaluator: refused command reported')
   const mg = byLabel(calls, 'T00 · merge')[0].prompt
-  assert.ok(mg.includes('check command, without a pipe (add `; echo "code=$?"`): sh scripts/e2e-local.sh'), 'check: first allowed command')
+  assert.ok(mg.includes('check command, without a pipe: sh scripts/e2e-local.sh.'), 'check: first allowed command')
   assert.deepEqual(res.reviews.map(x => x.review), ["command `" + FORBID + "` refused to the agents: to run by the human before the PR"])
   drained('U7', q)
 })
@@ -687,15 +707,19 @@ const AP = { progress: PROG }
 const withProgress = x => ({ ...x, progress_ok: true })
 const planOpened = (...ts) => ({ ...plan(...ts), run_start_ok: true })
 const COK = { progress_ok: true, commit: 'g1', detail: '' }
-// Progress commands of an instruction (0.18.0): a block between ~~~ lines, the JSON object on its own line in a heredoc
-// whose delimiter is quoted (a declaration, hoisted: sealed uses it from the first scenarios on)
-function progressCommands(prompt) { return [...prompt.matchAll(/~~~sh\n(node "?[^\n"]*progress\.mjs"? [^\n]*<<'ORCHESTRE_JSON'\n[^\n]*\nORCHESTRE_JSON)\n~~~/g)].map(m => m[1]) }
-// Each JSON carries its "_digest" (0.20.0), which must match: parse checks it and gives the object without it
+// Progress commands of an instruction (0.18.0): a block between ~~~ lines, the data in a heredoc whose delimiter is quoted,
+// in the brace-free form since 1.1.0, one line per value (a declaration, hoisted: sealed uses it from the first scenarios on)
+function progressCommands(prompt) { return [...prompt.matchAll(/~~~sh\n(node "?[^\n"]*progress\.mjs"? [^\n]*<<'ORCHESTRE_DATA'\n[\s\S]*?\nORCHESTRE_DATA)\n~~~/g)].map(m => m[1]) }
+// Each payload carries its "_digest" (0.20.0), which must match: parse checks it and gives the object without it. No command
+// holds a curly brace (1.1.0, D2 of plan v1-1: Claude Code's permission check asks about a quote inside a curly brace still
+// open), whatever its texts: parse checks it on every progress command of every scenario. seenCommands: the builders met
 function parse(c) {
-  const m = c.match(/progress\.mjs"? (\S+) ("[^"]*"|\S+) <<'ORCHESTRE_JSON'\n([^\n]*)\nORCHESTRE_JSON$/)
+  const m = c.match(/progress\.mjs"? (\S+) ("[^"]*"|\S+) <<'ORCHESTRE_DATA'\n([\s\S]*)\nORCHESTRE_DATA$/)
   assert.ok(m, 'malformed progress command: ' + c)
-  const { _digest, ...E } = JSON.parse(m[3])
+  assert.ok(!c.includes('{'), `${m[1]}: a curly brace in a progress command: ${c}`)
+  const { _digest, ...E } = readPayload(m[3])
   assert.equal(_digest, payloadDigest(E), `${m[1]}: _digest missing or wrong`)
+  seenCommands.add(m[1] === 'step' ? `step ${E.step}${E.isolated === true ? ' isolated' : ''}` : m[1] === 'close' && 'part' in E ? 'close part' : m[1])
   return { cmd: m[1], plan: m[2], E }
 }
 // A text of a progress payload cut by "…" while the same prompt gives it longer (0.22.2, issue #22): the agent that copies the
@@ -754,7 +778,7 @@ await test('V1: progress — the plan reader opens the run, each agent first run
   const [re] = progressOf(calls, 'run end · progress')
   assert.deepEqual([re.cmd, re.E.status, re.E.not_started, re.E.open_issues], ['run-end', 'finished', [], []])
   assert.deepEqual(re.E.tasks, [{ id: 'T00', status: 'merged', attempts: 1, branch: 'task/T00' }], 'summary without the workers\' summaries')
-  for (const x of ['1. `git switch plan/p`', '`git diff --quiet HEAD -- plans/p/PROGRESS.md`', '`git commit -m "progress: end of the run of phase 1" -- plans/p/PROGRESS.md`']) assert.ok(clerk[0].prompt.includes(x), 'clerk: ' + x)
+  for (const x of ['1. `git switch plan/p`', '`git diff --name-only HEAD -- plans/p/PROGRESS.md`', '`git commit -m "progress: end of the run of phase 1" -- plans/p/PROGRESS.md`']) assert.ok(clerk[0].prompt.includes(x), 'clerk: ' + x)
   assert.ok(!clerk[0].prompt.includes('git add'), 'the clerk only commits PROGRESS.md')
   assert.deepEqual([byLabel(calls, 'plan-reader')[0].opts.schema.required, byLabel(calls, 'T00 · progress')[0].opts.schema.required, byLabel(calls, 'T00 · worker')[0].opts.schema.required], [['ok', 'tasks', 'all', 'max_phase', 'digest', 'run_start_ok', 'run_start_output', 'apply_ok'], ['progress_ok'], ['status', 'summary', 'branch', 'path']], 'result required only where it decides what follows')
   drained('V1', q)
@@ -769,9 +793,10 @@ await test('V2: progress — fix and its rejection, escaped text; full close in 
   assert.equal(LONG_ONE.length, 444)
   assert.equal(res.status, 'rerun'); assert.deepEqual(res.progress_failures, [])
   const fix = byLabel(calls, 'T00 · fix 1')[0].prompt
-  assert.deepEqual(progressOf(calls, 'T00 · fix 1'), [{ cmd: 'step', plan: 'plans/p', E: { task: 'T00', step: 'fix', rejection: { attempt: 1, by: 'evaluation', gaps: [M, LONG_ONE] }, model: 'sonnet' } }], 'long text on one line and whole, never cut (0.22.2, issue #22)')
+  // 1.1.0 (D3 of plan v1-1): the step of a fix carries the number and the natures of the gaps, never their text
+  assert.deepEqual(progressOf(calls, 'T00 · fix 1'), [{ cmd: 'step', plan: 'plans/p', E: { task: 'T00', step: 'fix', rejection: { attempt: 1, by: 'evaluation', count: 2, natures: ['text', 'code'] }, model: 'sonnet' } }], 'the step of a fix without its gaps')
   assert.ok(fix.includes(LONG), 'the fix worker gets the whole gap')
-  assert.ok(progressCommands(fix).every(c => c.split('\n').length === 3), 'the JSON on one line, between the command and the delimiter')
+  assert.ok(progressCommands(fix).every(c => !c.includes('npm test') && !c.includes('--force')), 'no gap text in the data of the step')
   assert.ok(fix.includes("the option's `--force` costs $5") && !fix.includes('\\u0027'), 'apostrophe, backtick and dollar as they are, in the quoted heredoc')
   const D = { task: 'T00', title: 'UpdateUserSchema contract', option: 'A', description: 'Keep optional and test rule (d)' }
   // 0.20.0: the whole close goes to close: the replanner's entries, the rejection uncut, the decided issue whole with auto (close
@@ -784,7 +809,7 @@ await test('V2: progress — fix and its rejection, escaped text; full close in 
       { ...A, added_tasks: [{ id: 'T00C', title: 'Rule d test', phase: 1, content: '---\nid: T00C\nphase: 1\nmodel: sonnet\n---\n' }] }, B] }],
     replanning: true })
   const sc = byLabel(calls, 'T00 · progress')[0].prompt
-  assert.ok(sc.includes('Decisions taken automatically in this close: ["UpdateUserSchema contract: Keep optional and test rule (d)"]') && sc.includes('(`test -e <path>`)') && sc.includes('Return in "missing" each path'))
+  assert.ok(sc.includes('Decisions taken automatically in this close: ["UpdateUserSchema contract: Keep optional and test rule (d)"]') && sc.includes('(`ls -d <path>`)') && sc.includes('Return in "missing" each path'))
   assert.ok(!sc.includes('plan-lint.mjs') && !sc.includes('- HANDOFF.md') && !sc.includes('New tasks: create them'), 'neither plan-lint, nor HANDOFF.md, nor a task for the scribe')
   assert.deepEqual(progressOf(calls, 'T01 · progress')[1].E, { task: 'T01', status: 'merged', attempts: 1, branch: 'task/T01' }, 'nothing of T00 in the close of T01')
   const re = progressOf(calls, 'run end · progress')[0].E
@@ -803,7 +828,7 @@ await test('V3: progress — parallel tasks → worker step with isolated=true, 
   assert.deepEqual(progressOf(calls, 'plan-reader')[0].E, { phase: 1, mode: 'phase', parallelism: 4, max_fixes: 2, max_auto_decisions: 0 })
   assert.deepEqual(res.progress_failures, [])
   for (const id of ['T02', 'T03']) assert.deepEqual(progressOf(calls, `${id} · start`), [{ cmd: 'step', plan: 'plans/p', E: { task: id, step: 'worker', isolated: true, model: 'sonnet' } }])
-  assert.ok(byLabel(calls, 'T02 · start')[0].prompt.includes(`~~~sh\nnode "${PROG_SPACE}" step plans/p <<'ORCHESTRE_JSON'\n`))
+  assert.ok(byLabel(calls, 'T02 · start')[0].prompt.includes(`~~~sh\nnode "${PROG_SPACE}" step plans/p <<'ORCHESTRE_DATA'\ntask T02\nstep worker\nisolated true\n`))
   drained('V3', q)
 })
 await test('V4: progress — issues of the close passed whole, with their actions (0.20.0); run-end gets them without; the stop issue goes to the clerk', async () => {
@@ -953,7 +978,7 @@ async function play(name, D, q, args = {}) {
   const launched = [], unexpected = [], calls = [], cut = []
   const agent = async (prompt, opts = {}) => {
     const k = opts.label
-    calls.push({ label: k, prompt })
+    calls.push({ label: k, prompt }); seenPrompts.push({ label: k, prompt })
     cut.push(...cutPayloads(prompt).map(v => `${k}: ${v}`))
     if (!(k in q) || !q[k].length) { unexpected.push(k); throw new Error(`[${name}] unexpected call: ${k}`) }
     const v0 = q[k].shift(), cs = progressCommands(prompt), firstRun = launched.length
@@ -966,13 +991,19 @@ async function play(name, D, q, args = {}) {
     const tamper = v0 && typeof v0 === 'object' && 'tamper' in v0 ? v0.tamper : c => c
     // An agent isolated in a worktree is refused its progress commands by Claude Code's isolation guard (0.18.2): none is launched
     // wait (0.21.0): run again while it answers again, as the clerk does; ORCHESTRE_WAIT_SECONDS keeps each run short
-    const codes = cs.map(c => {
-      if (opts.isolation === 'worktree') { launched.push({ label: k, code: 1, out: '', err: GUARD }); return 1 }
+    // A close in parts (1.1.0), by the rule of scribe.md and clerk.md: a part refused for an altered payload runs again, once,
+    // alone; refused again, or refused for another reason, the agent stops there, without the parts after it
+    const codes = []
+    for (const c of cs) {
+      if (opts.isolation === 'worktree') { launched.push({ label: k, code: 1, out: '', err: GUARD }); codes.push(1); continue }
       const once = () => { const r = spawnSync('sh', ['-c', bashTool(tamper(c))], { cwd: D.root, encoding: 'utf8', env: { ...process.env, ORCHESTRE_WAIT_SECONDS: '2' } }); launched.push({ label: k, code: r.status, out: r.stdout.trim(), err: r.stderr.trim() }); return r }
       let r = once()
       while (r.status === 0 && /progress\.mjs"? wait /.test(c) && JSON.parse(r.stdout).again) r = once()
-      return r.status
-    })
+      const part = /progress\.mjs"? close /.test(c) && /\nparts \d+\n/.test(c)
+      if (part && r.status !== 0 && /payload altered in transit/.test(r.stderr)) r = once()
+      codes.push(r.status)
+      if (part && r.status !== 0) break
+    }
     // The output of close or of wait, copied as printed (0.20.0, 0.21.0), and the first line of the error of the last command
     const lastRun = launched[launched.length - 1]
     const outputOf = cmd => (cs.length && new RegExp(`progress\\.mjs"? ${cmd} `).test(cs[cs.length - 1]) && codes[codes.length - 1] === 0 ? JSON.parse(lastRun.out) : null)
@@ -1042,7 +1073,7 @@ await test('V11b (issue #1): real progress.mjs through the Bash tool that decode
   BASH_TOOL.decodes = true
   try {
     // The texts of the issue: French free text, code names in Markdown, a variable, an issue title
-    const GAP = "[code] l'hôte de `bodyStrippedPathPrefixes` ignore $bodyStrippedPathPrefixes (phase 3), *.ts, et le texte \\u0027 tel quel"
+    const GAP = "[code] l'hôte de `bodyStrippedPathPrefixes` ignore $bodyStrippedPathPrefixes (phase 3), *.ts, et le texte \\u0027 tel quel, {\"run\": 3} et \\\\u0041"
     const REVIEW = "relire `src/l'hôte.ts` d'un œil (phase 3), $HOME"
     const BLOCKER = "d'un `run-end` qui casse : $(echo boom) (phase 3), *"
     const { res, launched } = await play('V11b', D, {
@@ -1061,10 +1092,19 @@ await test('V11b (issue #1): real progress.mjs through the Bash tool that decode
     const E = { task: 'T01', status: 'cancelled', reason: "l'hôte `x` $y" }
     const old = `"${process.execPath}" "${PROGRESS_SCRIPT}" pilot plans/p --json '${JSON.stringify(E).replace(/'/g, '\\u0027').replace(/`/g, '\\u0060').replace(/\$/g, '\\u0024')}'`
     assert.notEqual(spawnSync('sh', ['-c', bashTool(old)], { cwd: D.root, encoding: 'utf8' }).status, 0, 'the 0.17 form breaks under the decoding')
-    const now = `"${process.execPath}" "${PROGRESS_SCRIPT}" pilot plans/p <<'ORCHESTRE_JSON'\n${JSON.stringify(E)}\nORCHESTRE_JSON`
-    const r = spawnSync('sh', ['-c', bashTool(now)], { cwd: D.root, encoding: 'utf8' })
+    const json = `"${process.execPath}" "${PROGRESS_SCRIPT}" pilot plans/p <<'ORCHESTRE_JSON'\n${JSON.stringify(E)}\nORCHESTRE_JSON`
+    const r = spawnSync('sh', ['-c', bashTool(json)], { cwd: D.root, encoding: 'utf8' })
     assert.equal(r.status, 0, r.stderr)
     assert.ok(D.doc().log.some(e => e.kind === 'pilot' && e.text.includes("l'hôte `x` $y")))
+    // The brace-free form of 1.1.0 keeps the guarantee: a text that holds \u sequences, backslashes and curly braces reaches
+    // progress.json as written, through the same decoding, and the command holds neither a curly brace nor a \u
+    const TRICKY = "d'un {\"run\": 3} \\u0027 \\\\u0041 \\x7b `x` $y"
+    const F = { task: 'T00', status: 'cancelled', reason: TRICKY }
+    const now = `"${process.execPath}" "${PROGRESS_SCRIPT}" pilot plans/p <<'ORCHESTRE_DATA'\n${writePayload(F)}\nORCHESTRE_DATA`
+    assert.ok(!now.includes('{') && !/\\u/.test(now) && bashTool(now) === now, now)
+    const r2 = spawnSync('sh', ['-c', bashTool(now)], { cwd: D.root, encoding: 'utf8' })
+    assert.equal(r2.status, 0, r2.stderr)
+    assert.ok(D.doc().log.some(e => e.kind === 'pilot' && e.text.endsWith(`— ${TRICKY}`)), JSON.stringify(D.doc().log.slice(-2)))
   } finally { BASH_TOOL.decodes = false; fs.rmSync(D.root, { recursive: true, force: true }) }
 })
 await test('V12: real progress.mjs — exception of a task: run-end closes it as failed and regenerates PROGRESS.md, which the clerk will commit', async () => {
@@ -1247,14 +1287,16 @@ await test('M2: after each rejected attempt, the replanner chooses the model and
   // The options of 0.24.0, with the effort in the schema of the answer (0.25.0), never max
   assert.deepEqual([c1.opts.agentType, c1.opts.model, c1.opts.effort, c1.opts.schema.required, c1.opts.schema.properties.model.enum, c1.opts.schema.properties.effort.enum], ['orchestre:replanner', 'opus', 'low', ['model', 'effort', 'reason'], ['haiku', 'sonnet', 'opus'], ['low', 'medium', 'high', 'xhigh']])
   assert.deepEqual(Object.keys(c1.opts).sort(), ['agentType', 'effort', 'label', 'model', 'schema'])
-  for (const x of ['Model planned by the plan: sonnet ("routine implementation")', 'floor', 'Effort planned by the plan: none, so high; it is a floor too', 'Attempt 1, on sonnet at effort high, was rejected by the evaluation', JSON.stringify([A1]), 'plans/p/tasks/T05.md', 'effort (low, medium, high or xhigh, never max)', 'the effort before the model']) assert.ok(c1.prompt.includes(x), 'choice 1: ' + x)
+  for (const x of ['Model planned by the plan: sonnet ("routine implementation")', 'floor', 'Effort planned by the plan: none, so high; it is a floor too', 'Attempt 1, on sonnet at effort high, was rejected by the evaluation', JSON.stringify([A1]), 'plans/p/tasks/T05.md', 'effort (low, medium, high or xhigh, never max)', 'by your rules on the model and effort of a fix.']) assert.ok(c1.prompt.includes(x), 'choice 1: ' + x)
+  // The effort before the model is the replanner's rule, which the prompt cites (M10 of the prompts audit, 1.1.0)
+  assert.ok(!c1.prompt.includes('the effort before the model'), 'choice 1: the rule cited, not repeated')
   assert.ok(!c1.prompt.includes('Attempts rejected before it') && !c1.prompt.includes('progress.mjs'), 'choice 1: no history, no progress command')
   assert.ok(c2.prompt.includes('Attempt 2, on opus at effort xhigh') && c2.prompt.includes(`Attempts rejected before it: ${JSON.stringify([{ attempt: 1, model: 'sonnet', effort: 'high', by: 'evaluation', gaps: [A1] }])}`), 'choice 2: earlier rejections, their models and their efforts')
   assert.ok(idx(calls, 'T05 · model choice 1') > idx(calls, 'T05 · evaluation') && idx(calls, 'T05 · model choice 1') < idx(calls, 'T05 · fix 1'))
   assert.deepEqual(['T05 · fix 1', 'T05 · fix 2'].map(l => byLabel(calls, l)[0].opts.model), ['opus', 'sonnet'], 'opus, then sonnet: the haiku choice is raised to the floor')
   // The effort chosen, xhigh; then low, raised to the task's effort: high, the task having none
   assert.deepEqual(['T05 · fix 1', 'T05 · fix 2'].map(l => byLabel(calls, l)[0].opts.effort), ['xhigh', 'high'])
-  assert.deepEqual(steps(calls, 'T05 · fix 1')[0], { task: 'T05', step: 'fix', rejection: { attempt: 1, by: 'evaluation', gaps: [A1] }, model: 'opus', change: { from: 'sonnet', to: 'opus', reason: "gap in the module's architecture" } })
+  assert.deepEqual(steps(calls, 'T05 · fix 1')[0], { task: 'T05', step: 'fix', rejection: { attempt: 1, by: 'evaluation', count: 1, natures: ['code'] }, model: 'opus', change: { from: 'sonnet', to: 'opus', reason: "gap in the module's architecture" } })
   assert.deepEqual(steps(calls, 'T05 · fix 2')[0].change, { from: 'opus', to: 'sonnet', reason: "text typo; raised to the task's model (sonnet)" })
   assert.ok(logs.includes("T05: fix 1 on opus (instead of sonnet), effort xhigh: gap in the module's architecture"), logs.join('\n'))
   assert.ok(logs.includes("T05: effort low of the model choice raised to the task's effort (high)"), logs.join('\n'))
@@ -1497,7 +1539,7 @@ await test('W9: shell — plan path with a space quoted in the plan-lint and cle
   assert.equal(res.status, 'finished')
   assert.ok(byLabel(calls, 'plan-reader')[0].prompt.includes('`node /plug/scripts/plan-lint.mjs "plans/my plan" --reader --phase 1 --integration plan/p`'))
   const g = byLabel(calls, 'run end · progress')[0].prompt
-  assert.ok(g.includes('`git diff --quiet HEAD -- "plans/my plan/PROGRESS.md"`') && g.includes('-- "plans/my plan/PROGRESS.md"`, which only commits'))
+  assert.ok(g.includes('`git diff --name-only HEAD -- "plans/my plan/PROGRESS.md"`') && g.includes('-- "plans/my plan/PROGRESS.md"`, which only commits'))
   assert.ok(g.includes('worktrees.mjs clean "plans/my plan"`'))
   const m = byLabel(calls, 'T00 · merge')[0].prompt
   assert.ok(m.includes(`-m "task T00: Add '--json' 'flag' for HOME  paths"\``), m.split('\n')[0])
@@ -1517,7 +1559,7 @@ await test('W10: blank lint → error; language cut at 40 characters; a forbidde
     'T00 · evaluation': [withProgress({ verdict: 'pass' })], 'T00 · merge': [withProgress(MOK)], 'T00 · progress': [withProgress(SOK)], 'run end · progress': [COK] }, AP)
   assert.equal(f.res.status, 'finished')
   assert.deepEqual(f.res.reviews, [{ task: 'T00', review: 'command `node scripts/progress.mjs --check` refused to the agents: to run by the human before the PR' }])
-  assert.ok(byLabel(f.calls, 'T00 · merge')[0].prompt.includes('this check command, without a pipe (add `; echo "code=$?"`): sh scripts/e2e-local.sh.'))
+  assert.ok(byLabel(f.calls, 'T00 · merge')[0].prompt.includes('this check command, without a pipe: sh scripts/e2e-local.sh.'))
   drained('W10 forbidden', f.q)
 })
 await test('W11: a worktree is never removed by force (0.18.0) — kept by git, a review; uncommitted work seen by the verifier', async () => {
@@ -1658,7 +1700,7 @@ await test('X1: progress — a task in a worktree: the clerk notes its start bef
     for (const x of ['git ', 'worktrees.mjs', 'run-end']) assert.ok(!st.prompt.includes(x), `${id} · start: no "${x}"`)
     assert.ok(st.prompt.includes('Your only command is the one below') && st.prompt.includes('Run nothing else and change no file'))
     assert.deepEqual([w.opts.agentType, w.opts.isolation, w.opts.model], ['orchestre:isolated-worker', 'worktree', model])
-    assert.ok(w.prompt.startsWith(`Task ${id} of the plan plans/p.`) && !w.prompt.includes('progress.mjs') && !w.prompt.includes('ORCHESTRE_JSON'), id + ': the isolated worker carries no progress command')
+    assert.ok(w.prompt.startsWith(`Task ${id} of the plan plans/p.`) && !w.prompt.includes('progress.mjs') && !w.prompt.includes('ORCHESTRE_DATA'), id + ': the isolated worker carries no progress command')
     assert.ok(!('progress_ok' in w.opts.schema.properties) && !('progress_error' in w.opts.schema.properties) && 'deviations' in w.opts.schema.properties, id + ': no progress result in the report of the isolated worker')
     assert.deepEqual(w.opts.schema.required, ['status', 'summary', 'branch', 'path'])
   }
@@ -1848,7 +1890,7 @@ await test('Z1: post-merge check skipped (0.19.0) — a task of the main checkou
   assert.equal(res.stop_issue, undefined); assert.deepEqual(res.open_issues, [])
   const m = byLabel(calls, 'T00 · merge')[0]
   assert.ok(m.opts.schema.properties.check_skipped, 'integrator: check_skipped in the schema')
-  const at = m.prompt.indexOf('`git diff --quiet task/T00 HEAD`')
+  const at = m.prompt.indexOf('`git diff --name-only task/T00 HEAD`')
   assert.ok(at > m.prompt.indexOf('return merged=true') && at < m.prompt.indexOf('this check command'), 'comparison after the merge, before the check')
   assert.ok(m.prompt.includes('run neither the setup nor the check below, and return check_skipped=true, check_ok=true and ok=true'))
   assert.ok(logs.includes(`T00: ${SKIP}`), logs.join('\n'))
@@ -1871,7 +1913,7 @@ await test('Z2: post-merge check of a task in a worktree — never offered to sk
   for (const id of ['T02', 'T03']) {
     const mg = byLabel(calls, `${id} · merge`)[0].prompt
     assert.ok(mg.includes(`git worktree remove "/wt/${id}"`), `${id}: in a worktree`)
-    assert.ok(!mg.includes('git diff --quiet') && !mg.includes('check_skipped'), `${id}: no offer to skip the check`)
+    assert.ok(!mg.includes('git diff --name-only') && !mg.includes('check_skipped'), `${id}: no offer to skip the check`)
   }
   assert.equal(res.status, 'awaiting-ruling'); assert.equal(res.tasks.find(t => t.id === 'T02').status, 'merged')
   assert.equal(res.stop_issue.title, 'Post-merge check failed after T02'); assert.equal(res.stop_issue.human, true)
@@ -1895,7 +1937,7 @@ await test('SC1: scope — a file changed outside owned_files is rejected by the
   assert.ok(idx(calls, 'T00 · fix 1') < idx(calls, 'T00 · evaluation') && byLabel(calls, 'T00 · fix 1')[0].prompt.includes(OUT_GAP))
   const vf = byLabel(calls, 'T00 · verification')[0]
   assert.ok(vf.prompt.includes(`First, from the folder you start in (the main checkout), without a \`cd\`: \`${SCOPE_CMD}\`.`), vf.prompt.slice(0, 400))
-  assert.ok(vf.prompt.includes('return it in "scope" exactly as printed') && vf.prompt.includes('cite it neither among the failures nor in "forbidden"'))
+  assert.ok(vf.prompt.includes('Return its line of JSON in "scope" as your rules say.'))
   assert.ok(vf.prompt.indexOf('--scope') < vf.prompt.indexOf('git status --porcelain'), 'the scope first, then the status')
   assert.deepEqual(vf.opts.schema.properties.scope.required, ['task', 'branch', 'files', 'outside', 'tests_removed', 'skips_added', 'digest'])
   assert.equal(idx(calls, 'T00 · scope · second reading'), -1, 'a faithful copy is read once')
@@ -1942,17 +1984,18 @@ await test('SC2: scope — a copy that does not match its digest is read again b
   // The verification fails anyway: no second reading, no blind spot
   const e = await scenario('SC2 failed', { 'plan-reader': [plan(T00)], 'T00 · worker': [report(0)], 'T00 · verification': [{ ok: false, results: [], failures: [{ command: 'sh scripts/typecheck.sh' }], scope: COPY }], 'T00 · replanning': [NOTHING], 'T00 · progress': [SOK] }, { max_fixes: 0 })
   assert.deepEqual(e.res.tasks[0].blocker, ['sh scripts/typecheck.sh: failure'])
-  assert.ok(!byLabel(e.calls, 'T00 · progress')[0].prompt.includes('blind-spot'))
+  // pScribe names blind-spot entries in its rule of duplicates (M20 of the prompts audit, 1.1.0): the entry is what must be absent
+  assert.ok(!byLabel(e.calls, 'T00 · progress')[0].prompt.includes('"type":"blind-spot"') && !byLabel(e.calls, 'T00 · progress')[0].prompt.includes('scope of T00 not checked'))
   drained('SC2 failed', e.q)
 })
-await test('SC3: scope — tests_removed and skips_added are passed in the evaluator\'s instruction, with the rule and the path heuristic; the evaluator does not read the scope itself', async () => {
+await test('SC3: scope — tests_removed and skips_added are passed in the evaluator\'s instruction; the rule and the path heuristic are its rules (M6 of the prompts audit, 1.1.0); the evaluator does not read the scope itself', async () => {
   const S = scopeFor('T00', 'task/T00', { files: ['docs/latest.md', 'src/a.ts', 'tests/a.test.mjs', 'tests/b.test.mjs'], tests_removed: ['docs/latest.md', 'tests/a.test.mjs'], skips_added: [{ file: 'tests/b.test.mjs', line: 4, marker: '.skip(' }] })
   const { res, calls, q } = await scenario('SC3', { 'plan-reader': [plan(T00)], ...t00(), 'T00 · verification': [{ ...ok(1), scope: S }], 'T00 · progress': [SOK] })
   assert.equal(res.tasks[0].status, 'merged', 'the workflow rejects nothing for a removed test: the evaluator judges')
   const ev = byLabel(calls, 'T00 · evaluation')[0].prompt
   for (const x of ['Test files deleted or renamed (tests_removed): ["docs/latest.md","tests/a.test.mjs"]', 'Skipped-test markers added (skips_added): [{"file":"tests/b.test.mjs","line":4,"marker":".skip("}]',
-    'A test deleted or skipped is a gap, unless the definition of done asks for it.', 'the files outside owned_files are already checked, do not read the scope yourself',
-    'tests_removed lists the paths containing `test` or `spec` (case-insensitive), which can include files that are not tests (such as `docs/latest.md`): such a file is not a gap by itself.']) assert.ok(ev.includes(x), x)
+    'the files outside owned_files are already checked, do not read the scope yourself']) assert.ok(ev.includes(x), x)
+  for (const x of ['A test deleted or skipped is a gap', 'such a file is not a gap by itself']) assert.ok(!ev.includes(x), 'a rule of evaluator.md repeated: ' + x)
   assert.ok(!ev.includes(UNREAD))
   drained('SC3', q)
 })
@@ -1966,8 +2009,10 @@ await test('SC4: proofs — a pass without proofs is sent back once with the rea
   assert.deepEqual(progressCommands(back.prompt), [], 'no second step command')
   assert.deepEqual([back.opts.agentType, back.opts.model, back.opts.schema.properties.proofs.items.properties.by.enum], ['orchestre:evaluator', 'opus', ['diff', 'test', 'command', 'report']])
   assert.ok(a.logs.includes('T00: pass refused, pass without proofs; evaluation sent back'), a.logs.join('\n'))
+  assert.deepEqual(a.res.measures.filter(x => ['pass-refused', 'post-merge-check'].includes(x.measure)).map(x => [x.measure, x.task, x.step ?? null, x.value]), [['pass-refused', 'T00', 'attempt 1', 'pass without proofs'], ['post-merge-check', 'T00', null, 'passed']])
   const first = byLabel(a.calls, 'T00 · evaluation')[0].prompt
-  assert.ok(first.includes('On a pass, return "proofs": one entry per criterion of the definition of done, with "criterion" (its text), "by" and "ref"'))
+  // The contract of the proofs is the evaluator's rule, which its prompt cites (M6 of the prompts audit, 1.1.0)
+  assert.ok(first.includes('Return the verdict, the gaps and the proofs by your rules.') && !first.includes('On a pass, return'))
   drained('SC4 sent back', a.q)
   // Invalid twice: treated as an evaluation without an answer → rejected attempt, fix
   const b = await scenario('SC4 twice', { 'plan-reader': [plan(T00)], ...t00(), 'T00 · evaluation': [{ verdict: 'pass', proofs: undefined }, { verdict: 'pass' }], 'T00 · evaluation · proofs': [{ verdict: 'pass', proofs: [] }], 'T00 · verification': [ok(1), ok(2)], 'T00 · fix 1': [report(1)], 'T00 · progress': [SOK] })
@@ -2130,7 +2175,7 @@ await test('SC7: scope — a blind spot of attempt 1 (scope unread twice) does n
   assert.deepEqual([res.status, res.tasks[0].status, res.tasks[0].attempts], ['finished', 'merged', 2])
   assert.ok(byLabel(calls, 'T00 · evaluation')[0].prompt.includes(UNREAD) && !byLabel(calls, 'T00 · evaluation')[1].prompt.includes(UNREAD), 'attempt 1 without the facts, attempt 2 with them')
   const sc = byLabel(calls, 'T00 · progress')[0].prompt
-  assert.ok(!sc.includes('blind-spot') && !sc.includes('scope of T00 not checked'), 'no blind spot of the scope once attempt 2 read it')
+  assert.ok(!sc.includes('"type":"blind-spot"') && !sc.includes('scope of T00 not checked'), 'no blind spot of the scope once attempt 2 read it')
   drained('SC7', q)
 })
 
@@ -2146,9 +2191,9 @@ await test('CL1: close — without a finding nor a flaky test, one single haiku 
   assert.ok(!calls.some(c => c.opts.agentType === 'orchestre:scribe'), 'no scribe')
   assert.deepEqual(progressOf(calls, 'T00 · progress'), [{ cmd: 'close', plan: 'plans/p', E: { task: 'T00', status: 'merged', attempts: 1, branch: 'task/T00' } }])
   const p = cs[0].prompt
-  assert.ok(p.startsWith('Close of the task T00 of the plan plans/p, in the main checkout, in this order:\n1. `git switch plan/p`. If it fails, run nothing else'), p.slice(0, 200))
+  assert.ok(p.startsWith('Close of the task T00 of the plan plans/p, in the main checkout, the switch first and the close command last:\n1. `git switch plan/p`. If it fails, run nothing else'), p.slice(0, 200))
   assert.ok(p.indexOf('`git switch plan/p`') < p.indexOf('progress.mjs close'), 'the switch before close')
-  assert.ok(!p.includes('DISCOVERY.md:') && !p.includes('Language:') && !p.includes('test -e'), 'nothing to write, no free text, no auto-decision')
+  assert.ok(!p.includes('DISCOVERY.md:') && !p.includes('Language:') && !p.includes('ls -d'), 'nothing to write, no free text, no auto-decision')
   assert.ok(p.includes('Never write HANDOFF.md, PROGRESS.md, a task or an amendment yourself, and make no commit: the close command does.'))
   assert.ok(p.includes('return it in "close" exactly as printed, every field and every value, `digest` included'))
   drained('CL1', q)
@@ -2178,7 +2223,7 @@ await test('CL2: close — a finding or a flaky test: one single call, the scrib
   }
 })
 await test('CL3: real progress.mjs — a close altered on the way is refused, nothing written: run again once, faithful, it passes; altered twice, a human stop, as a failed scribe', async () => {
-  const alter = c => c.replace('"attempts":1', '"attempts":3')
+  const alter = c => c.replace('\nattempts 1\n', '\nattempts 3\n')
   for (const twice of [false, true]) {
     const D = toyRepo(), name = twice ? 'CL3 twice' : 'CL3 once'
     try {
@@ -2207,6 +2252,137 @@ await test('CL3: real progress.mjs — a close altered on the way is refused, no
   assert.deepEqual(progressOf(calls, 'T00 · progress', 1), progressOf(calls, 'T00 · progress', 0).filter(x => x.cmd === 'close'), 'the same close, without the step again')
   drained('CL3 prompt', q)
 })
+// Close in parts (1.1.0, D3 and D11 of plan v1-1): an issue whose options each add a task, the task files padded to `size`
+// characters; the replanner raises it, the close carries it whole with the content of each task
+const PART_MAX = Number(src.match(/\nconst CLOSE_PART_MAX = (\d+)\n/)[1])
+const bigIssue = (size, ids = ['A', 'B', 'C']) => ({ title: 'Draft of the form', context: 'the form loses its draft between two visits', options: ids.map((x, i) => {
+  const id = `T00${x}`, head = taskText(id, ['T00']), line = 'Context: the form keeps its "draft" between two visits, {state} and `x` as they are.\n'
+  return { id: x, description: `Option ${x}: a task ${id}`, impact: 'one more task', recommended: i === 0, added_tasks: [{ id, title: `Draft ${x}`, phase: 1, content: head + line.repeat(Math.max(0, Math.ceil((size - head.length) / line.length))) }] }
+}) })
+const playedOf = (calls, label) => progressCommands(calls.find(c => c.label === label).prompt).map(parse)
+const partsOf = (calls, label) => playedOf(calls, label).filter(x => x.cmd === 'close')
+const datesOut = t => String(t).replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)/g, '<date>')
+await test('CP1: real progress.mjs — a close of about 30,000 characters (an issue with three options, each adding a task file of 8 KB) goes in parts, each command under the limit with its own digest; each part is kept, the last one closes; the result equals the close of the same data in one command', async () => {
+  const D = toyRepo(), D2 = toyRepo()
+  try {
+    const RP = { major: true, entries: [{ type: 'deviation', severity: 'major', description: 'the draft is lost' }], issues: [bigIssue(8192)] }
+    const { res, calls, launched } = await play('CP1', D, { 'plan-reader': [plan(T0)], 'T00 · worker': [report(0, { deviations: DEVIATION })], 'T00 · verification': [ok(1)], 'T00 · evaluation': [{ verdict: 'pass' }], 'T00 · merge': [MOK],
+      'T00 · replanning': [RP], 'T00 · progress': [SOK], 'run end · progress': [{ commit: '', detail: '' }] })
+    const prompt = calls.find(c => c.label === 'T00 · progress').prompt, cmds = progressCommands(prompt).filter(c => /progress\.mjs"? close /.test(c)), parts = partsOf(calls, 'T00 · progress')
+    const E = joinedClose(parts)
+    assert.equal(PART_MAX, 3000, 'D11: at most 3,000 characters')
+    assert.ok(writePayload(E).length > 27000 && cmds.length >= 10, `${writePayload(E).length} characters in ${cmds.length} commands`)
+    assert.ok(cmds.every(c => c.length <= PART_MAX), cmds.map(c => c.length).join(', '))
+    assert.deepEqual(parts.map(x => [x.E.part, x.E.parts]), parts.map((_, i) => [i + 1, parts.length]))
+    assert.ok(prompt.includes(`The ${cmds.length} commands below: one close in ${cmds.length} parts`) && prompt.includes('Run the parts in order, each as is and once; a part refused for "payload altered in transit" wrote nothing: run that part again, once, as is, and only that one, before the next.'), 'the instruction of the parts')
+    // Each part but the last is kept; the last closes
+    const ran = launched.filter(l => l.label === 'T00 · progress' && /^progress: close of T00|^\{/.test(l.out))
+    assert.deepEqual(ran.map(l => l.code), cmds.map(() => 0))
+    assert.ok(ran.slice(0, -1).every((l, i) => l.out === `progress: close of T00, part ${i + 1} of ${cmds.length} kept; nothing is written to the plan before the last part`), ran.map(l => l.out.slice(0, 80)).join('\n'))
+    const out = JSON.parse(ran[ran.length - 1].out)
+    assert.deepEqual([res.progress_failures, out.task, out.status, out.issues], [[], 'T00', 'merged', ['T00-1']])
+    assert.deepEqual(fs.readdirSync(join(D.root, 'plans', 'p')).filter(x => x.startsWith('.progress.part.')), [], 'no part left')
+    // The same data in one command, on a twin repository opened by the same run-start
+    script(D2, 'run-start', playedOf(calls, 'plan-reader')[0].E)
+    const single = JSON.parse(script(D2, 'close', E))
+    const same = o => { const { commit, message, digest, ...rest } = o; return JSON.parse(datesOut(JSON.stringify(rest))) }
+    assert.deepEqual(same(out), same(single))
+    const files = (X, c) => X.git('show', '--name-only', '--format=', c).trim().split('\n').sort()
+    assert.deepEqual(files(D, out.commit), files(D2, single.commit))
+    for (const x of files(D, out.commit)) assert.equal(datesOut(D.git('show', `${out.commit}:${x}`)), datesOut(D2.git('show', `${single.commit}:${x}`)), x)
+  } finally { for (const X of [D, D2]) fs.rmSync(X.root, { recursive: true, force: true }) }
+})
+await test('CP2: real progress.mjs — the second of three parts altered once is refused alone and run again alone, the parts already kept stay, nothing is written before the last part; altered twice, the parts after it are not run, nothing is written, a human stop as for an altered close (CL3)', async () => {
+  for (const twice of [false, true]) {
+    const D = toyRepo(), name = twice ? 'CP2 twice' : 'CP2 once', before = []
+    let altered = 0
+    // The second part altered (once or twice); before each run of the third, what the plan holds
+    const tamper = c => {
+      if (/\npart 2\n/.test(c) && altered < (twice ? 2 : 1)) { altered++; return c.replace(/\ntext "?./, m => m.slice(0, -1) + (m.endsWith('x') ? 'y' : 'x')) }
+      if (/\npart 3\n/.test(c)) before.push({ handoff: fs.readFileSync(join(D.root, 'plans', 'p', 'HANDOFF.md'), 'utf8').includes('## T00'), commits: D.git('log', '--format=%s').split('\n').filter(x => x.startsWith('progress(T00)')).length, row: D.row('T00'), issues: fs.existsSync(join(D.root, 'plans', 'p', 'ISSUES.json')) })
+      return c
+    }
+    try {
+      const RP = { major: true, entries: [{ type: 'deviation', severity: 'major', description: 'the draft is lost' }], issues: [bigIssue(5000, ['A'])] }
+      const Q = { 'plan-reader': [plan(T0)], 'T00 · worker': [report(0, { deviations: DEVIATION })], 'T00 · verification': [ok(1)], 'T00 · evaluation': [{ verdict: 'pass' }], 'T00 · merge': [MOK],
+        'T00 · replanning': [RP], 'T00 · progress': [{ tamper, answer: SOK }], 'run end · progress': [{ commit: '', detail: '' }] }
+      const { res, calls, launched } = await play(name, D, Q)
+      assert.equal(partsOf(calls, 'T00 · progress').length, 3, 'three parts')
+      // The scribe's step first (T0 has findings), then the parts: 1, 2 refused, 2 again, then 3, or the stop
+      const runs = launched.filter(l => l.label === 'T00 · progress').slice(1)
+      assert.deepEqual(runs.map(l => l.code), twice ? [0, 1, 1] : [0, 1, 0, 0], name)
+      assert.match(runs[1].err, /^progress: close: payload altered in transit \(_digest "[0-9a-f]{8}", [0-9a-f]{8} computed\): nothing is written$/)
+      assert.equal(calls.filter(c => c.label === 'T00 · progress').length, 1, 'the workflow does not call the close again: the agent ran the part again')
+      const commits = D.git('log', '--format=%s').split('\n').filter(x => x.startsWith('progress(T00)'))
+      if (!twice) {
+        assert.deepEqual([before.length, before[0].handoff, before[0].commits, before[0].issues, /\| merged \|/.test(before[0].row)], [1, false, 0, false, false], 'nothing written before the last part')
+        assert.deepEqual([res.progress_failures, commits], [[], ['progress(T00): merged']])
+        assert.ok(fs.readFileSync(join(D.root, 'plans', 'p', 'HANDOFF.md'), 'utf8').includes('## T00') && fs.existsSync(join(D.root, 'plans', 'p', 'ISSUES.json')), 'the close written')
+      } else {
+        assert.deepEqual(before, [], 'the third part is not run')
+        assert.deepEqual([res.status, res.stop_issue.title, res.stop_issue.human, commits], ['awaiting-ruling', 'Progress of T00 not committed', true, []])
+        assert.ok(res.stop_issue.context.startsWith('close refused twice: progress: close: payload altered in transit'), res.stop_issue.context)
+        assert.ok(!fs.readFileSync(join(D.root, 'plans', 'p', 'HANDOFF.md'), 'utf8').includes('## T00') && !fs.existsSync(join(D.root, 'plans', 'p', 'ISSUES.json')), 'nothing written')
+      }
+      drained(name, Q)
+    } finally { fs.rmSync(D.root, { recursive: true, force: true }) }
+  }
+})
+// The builders of the close commands taken from the workflow source, with a fixed script path: the length of a command, and so
+// where the slices are cut, depends on the path of progress.mjs, so CP1 meets a quoted digest in some checkouts only
+const source = re => src.match(re)[0]
+const closeCommandsOf = new Function('payloadDigest', [`const PROGRESS_CMD = 'node /opt/orchestre/scripts/progress.mjs', PLANARG = 'plans/p', CLOSE_PART_MAX = ${PART_MAX}`,
+  source(/\nconst HEREDOC = .*/), source(/\nfunction writePayload\(x\) \{\n[\s\S]*?\n\}/), source(/\nconst progressCmd = .*/), source(/\nconst closeCommands = E => \{\n[\s\S]*?\n\}/), 'return closeCommands'].join('\n'))(payloadDigest)
+await test('CP3: close in parts — a part whose _digest reads as a number, written between quotes, stays within the limit, over a fixed series of closes; each part is as long as the limit allows, whatever the digits of its number', () => {
+  let quotedFull = 0
+  for (let k = 0; k < 100; k++) {
+    const E = { task: 'T00', status: 'merged', entries: [{ type: 'debt', severity: 'minor', description: `close ${k} of the series: ${'the form loses its draft. '.repeat(1100)}` }] }
+    const cmds = closeCommandsOf(E)
+    assert.ok(cmds.length >= 10, `close ${k}: ${cmds.length} commands`)
+    assert.ok(cmds.every(c => c.length <= PART_MAX), `close ${k}: ${cmds.map(c => c.length).join(', ')}`)
+    assert.deepEqual(joinedClose(cmds.map(parse)), E, `close ${k}`)
+    // Only a full part (not the last) can exceed the limit, and only with 10 parts or more: the real count, shorter than the 999 of
+    // the measure by 1 character, no longer makes room for the 2 quotes
+    quotedFull += cmds.slice(0, -1).filter(c => /\n_digest "/.test(c)).length
+  }
+  assert.ok(quotedFull > 0, 'no full part with a quoted _digest in the series')
+  // From 100 parts the real count is as long as the 999 of the measure: the 2 quotes add to the measured length in full, and a
+  // margin of 1 gives 3001 characters. The command exactly at the limit shows that these closes meet that worst case
+  const lengths = []
+  let longest = 0
+  for (let k = 0; k < 4; k++) {
+    const E = { task: 'T00', status: 'merged', entries: [{ type: 'debt', severity: 'minor', description: `close ${k} of 100 parts or more: ${'the-form-loses-its-draft.'.repeat(12000)}` }] }
+    const cmds = closeCommandsOf(E)
+    assert.ok(cmds.length > 100, `${cmds.length} commands`)
+    assert.ok(cmds.every(c => c.length <= PART_MAX), `close ${k} of 100 parts or more: ${cmds.map(c => c.length).join(', ')}`)
+    assert.deepEqual(joinedClose(cmds.map(parse)), E, `close ${k} of 100 parts or more`)
+    longest = Math.max(longest, ...cmds.map(c => c.length))
+    // The last part aside, which holds what is left
+    cmds.slice(0, -1).forEach((c, i) => (lengths[i] ||= []).push(c.length - (/\n_digest "/.test(c) ? 2 : 0)))
+  }
+  assert.equal(longest, PART_MAX, 'the longest command of the closes of 100 parts or more')
+  // Any digest can be quoted, so every part keeps room for the 2 quotes, and takes the rest: without them, the longest at each
+  // number is 2 under the limit. A part measured with another number than its own is 1 off where the number gains a digit (9 and
+  // 10, 99 and 100). A quoted digest at the measure shortens a slice by 2 at most
+  lengths.forEach((ls, i) => {
+    assert.equal(Math.max(...ls), PART_MAX - 2, `part ${i + 1}, quotes of the _digest aside: ${ls.join(', ')}`)
+    assert.ok(Math.min(...ls) >= PART_MAX - 4, `part ${i + 1}, quotes of the _digest aside: ${ls.join(', ')}`)
+  })
+  // A close goes whole up to the limit, and in parts from the next character
+  const sizes = Array.from({ length: 300 }, (_, n) => closeCommandsOf({ task: 'T00', status: 'merged', blocker: 'x'.repeat(2700 + n) }))
+  assert.ok(sizes.flat().every(c => c.length <= PART_MAX), 'a close around the limit')
+  assert.equal(Math.max(...sizes.filter(c => c.length === 1).map(c => c[0].length)), PART_MAX, 'the longest close in one command')
+  assert.ok(sizes.at(-1).length > 1, 'a close over the limit goes in parts')
+})
+await test('CP4: close in parts — a text made of emoji is never cut between the two halves of one, whatever the offset; the parts give the close back', () => {
+  for (let k = 0; k < 4; k++) {
+    const E = { task: 'T00', status: 'merged', entries: [{ type: 'debt', severity: 'minor', description: `${'x'.repeat(k)}${'\u{1F600}'.repeat(9000)}` }] }
+    const cmds = closeCommandsOf(E)
+    assert.ok(cmds.length > 5 && cmds.every(c => c.length <= PART_MAX), `${cmds.length} commands`)
+    for (const c of cmds) assert.equal(Buffer.from(c, 'utf8').toString('utf8'), c, `offset ${k}: half a character in a part`)
+    assert.deepEqual(joinedClose(cmds.map(parse)), E, `offset ${k}`)
+  }
+})
 await test('CL4: close — its output is read back through its digest: an altered copy, or the copy of another close, stops for a human; a faithful one gives rejected and discarded', async () => {
   const out = (x = {}) => { const o = { task: 'T00', status: 'merged', commit: 'p1', rejected: [], discarded: [], issues: [], pending: [], message: 'T00 merged', ...x }; return { ...o, digest: payloadDigest(o, 'digest') } }
   for (const [name, close] of [['CL4 altered', { ...out({ rejected: [{ id: 'T00C', reason: 'r' }] }), rejected: [] }], ['CL4 other task', out({ task: 'T01' })], ['CL4 other status', out({ status: 'blocked' })], ['CL4 none', undefined]]) {
@@ -2225,6 +2401,8 @@ await test('CL5: close — a path cited by an auto-decision that neither exists 
   assert.deepEqual([res.status, res.stop_issue.title], ['awaiting-ruling', 'Progress of T00: tasks, amendments or decisions rejected'])
   assert.deepEqual(JSON.parse(res.stop_issue.context), [{ id: 'src/rule-d.ts', reason: 'cited by an auto-decision: it does not exist and no task created by this close owns it' }])
   assert.ok(byLabel(calls, 'T00 · progress')[0].prompt.includes('Return in "missing" each path that does neither'))
+  // 1.1.0: the files of a task the close amends count as owned (those it owns, those the amendment adds), as progress.mjs close counts them
+  assert.ok(byLabel(calls, 'T00 · progress')[0].prompt.includes('or that a task created or amended by this close owns it (the owned_files of its file in the plan, those an amendment adds'))
   drained('CL5', q)
 })
 await test('CL6: digests — run start, start of a task in a worktree and run end refused for an altered payload run again once; the step of a working agent does not', async () => {
@@ -2281,7 +2459,7 @@ await test('RB1: without a ruling, no agent call more than in 0.19 — the plan 
   assert.equal(res.status, 'finished'); assert.deepEqual(res.rulings_applied, [])
   assert.deepEqual(calls.map(c => c.opts.label), L0, 'the calls of 0.19 without a ruling')
   const lp = byLabel(calls, 'plan-reader')[0].prompt
-  const at = [lp.indexOf("progress.mjs run-start plans/p <<'ORCHESTRE_JSON'"), lp.indexOf(`~~~sh\n${APPLY_CMD}\n~~~`), lp.indexOf('Then run `node /plug/scripts/plan-lint.mjs plans/p --reader')]
+  const at = [lp.indexOf("progress.mjs run-start plans/p <<'ORCHESTRE_DATA'"), lp.indexOf(`~~~sh\n${APPLY_CMD}\n~~~`), lp.indexOf('Then run `node /plug/scripts/plan-lint.mjs plans/p --reader')]
   assert.ok(at.every(i => i > 0) && at[0] < at[1] && at[1] < at[2], 'run-start, then apply, then plan-lint: ' + at)
   assert.ok(lp.includes('return it in "apply" exactly as printed') && lp.includes('stop there without running plan-lint: apply_ok=false'))
   assert.ok(!('rulings_applied' in progressOf(calls, 'run end · progress')[0].E), 'run-end keeps what apply noted in the run')
@@ -2474,12 +2652,14 @@ await test('CL8: real progress.mjs, autonomous — one close of T00 carries an a
     assert.deepEqual(register(D).issues.map(p => [p.title, p.status, p.ruling && p.ruling.author]), [[AUTO.title, 'settled', 'auto']])
   } finally { fs.rmSync(D.root, { recursive: true, force: true }) }
 })
-await test('CL9: real progress.mjs, autonomous — the decided option gives T01 an owned file that neither exists nor belongs to a task the close creates: close rejects the decision by itself, the issue stays open, a human stop', async () => {
+await test('CL9: real progress.mjs, autonomous — the decided option cites for T01 a file that neither exists nor belongs to T01 or to a task the close creates: close rejects the decision by itself, the issue stays open, a human stop', async () => {
   const D = toyRepo()
   try {
     const MISSING = 'src/schema/user.ts'
+    // A cited path counts only when its first folder exists in the checkout: an empty one, which git does not see
+    fs.mkdirSync(join(D.root, 'src'), { recursive: true })
     const AUTO = { title: 'Schema owner', context: 'c', options: [
-      { id: 'A', description: 'T01 owns the schema', recommended: true, entries: [{ type: 'debt', severity: 'minor', description: 'document the schema' }], amendments: [{ id: 'T01', owned_files: [MISSING], verification: ['pnpm test:schema'], reason: 'owns the schema' }] },
+      { id: 'A', description: 'T01 owns the schema', recommended: true, entries: [{ type: 'debt', severity: 'minor', description: 'document the schema' }], amendments: [{ id: 'T01', verification: ['pnpm test:schema', '`' + MISSING + '` is read by the schema test'], reason: 'cites the schema' }] },
       { id: 'B', description: 'Leave it', recommended: false }] }
     const P = join(D.root, 'plans', 'p'), t01 = fs.readFileSync(join(P, 'tasks', 'T01-x.md'), 'utf8'), head = D.git('rev-parse', 'HEAD').trim()
     // The clerk (no finding) reports no "missing": the check of the agent was skipped, close's own check holds
@@ -2505,6 +2685,38 @@ await test('CL9: real progress.mjs, autonomous — the decided option gives T01 
     assert.deepEqual(D.git('log', '--format=%s', `${head}..HEAD`).trim().split('\n'), ['progress(T00): merged'])
   } finally { fs.rmSync(D.root, { recursive: true, force: true }) }
 })
+await test('CL9B: real progress.mjs, autonomous — the decided option amends T01 to add an owned file that does not exist yet (V09 of plan v1): the files of the amended task count as owned, close accepts the decision and writes the amendment', async () => {
+  const D = toyRepo()
+  try {
+    const FILE = 'src/schema/user.ts'
+    fs.mkdirSync(join(D.root, 'src'), { recursive: true })
+    const AUTO = { title: 'Schema owner', context: 'c', options: [
+      { id: 'A', description: 'T01 owns the schema', recommended: true, amendments: [{ id: 'T01', owned_files: [FILE], verification: ['`' + FILE + '` is read by the schema test'], reason: 'owns the schema' }] },
+      { id: 'B', description: 'Leave it', recommended: false }] }
+    const P = join(D.root, 'plans', 'p')
+    const { launched } = await play('CL9B', D, {
+      'plan-reader': [onlyT0()], 'T00 · worker': [report(0, { findings: [], deviations: DEVIATION })], 'T00 · verification': [ok(1)], 'T00 · evaluation': [{ verdict: 'pass' }], 'T00 · merge': [MOK],
+      'T00 · replanning': [{ major: true, entries: [], issues: [AUTO] }], 'T00 · progress': [SOK], 'run end · progress': [{ commit: '', detail: '' }] }, { mode: 'auto' })
+    assert.deepEqual(launched.filter(l => l.code !== 0), [])
+    assert.deepEqual(closeOf(launched).rejected, [])
+    assert.ok(fs.readFileSync(join(P, 'tasks', 'T01-x.md'), 'utf8').includes(FILE), 'the amendment is written in the task')
+  } finally { fs.rmSync(D.root, { recursive: true, force: true }) }
+})
+await test('CL9C: real progress.mjs, autonomous — the other option amends T01 to own the file the decided one cites: it does not count, the decision is refused and T01 is unchanged', async () => {
+  const D = toyRepo()
+  try {
+    const FILE = 'src/schema/user.ts', P = join(D.root, 'plans', 'p'), t01 = fs.readFileSync(join(P, 'tasks', 'T01-x.md'), 'utf8')
+    fs.mkdirSync(join(D.root, 'src'), { recursive: true })
+    const AUTO = { title: 'Schema owner', context: 'c', options: [
+      { id: 'A', description: 'T01 checks the schema', recommended: true, amendments: [{ id: 'T01', verification: ['`' + FILE + '` is read by the schema test'], reason: 'checks the schema' }] },
+      { id: 'B', description: 'T01 owns the schema', recommended: false, amendments: [{ id: 'T01', owned_files: [FILE], reason: 'owns the schema' }] }] }
+    const { launched } = await play('CL9C', D, {
+      'plan-reader': [onlyT0()], 'T00 · worker': [report(0, { findings: [], deviations: DEVIATION })], 'T00 · verification': [ok(1)], 'T00 · evaluation': [{ verdict: 'pass' }], 'T00 · merge': [MOK],
+      'T00 · replanning': [{ major: true, entries: [], issues: [AUTO] }], 'T00 · progress': [SOK], 'run end · progress': [{ commit: '', detail: '' }] }, { mode: 'auto' })
+    assert.deepEqual(closeOf(launched).rejected.map(x => x.id), [FILE])
+    assert.equal(fs.readFileSync(join(P, 'tasks', 'T01-x.md'), 'utf8'), t01)
+  } finally { fs.rmSync(D.root, { recursive: true, force: true }) }
+})
 await test('CL11: real progress.mjs, autonomous — the close of CL8 refused twice: its context lists every HANDOFF line the accepted close writes; the automatic decision is not taken, its issue open in open_issues and progress.json', async () => {
   const GAP = 'the guard of rule (d) has no test', UV = 'rule (d) in a worktree: not provable from the main checkout', FLAKY = 'journal.spec.ts:53'
   const R = { type: 'review', description: '.env.example: add MR_MAX' }
@@ -2512,7 +2724,7 @@ await test('CL11: real progress.mjs, autonomous — the close of CL8 refused twi
     { id: 'A', description: 'Keep optional and test rule (d)', recommended: true, entries: [{ type: 'debt', severity: 'minor', description: 'document the contract' }], amendments: [{ id: 'T01', verification: ['pnpm test:rule-d'], reason: 'security rule without a test' }] },
     { id: 'B', description: 'Make the field required', recommended: false }] }
   const RP = { major: true, entries: [{ type: 'deviation', severity: 'major', description: 'contract widened' }], issues: [AUTO], reviews: [{ deviation: R.description, review: R.description }] }
-  const alter = c => c.replace('"status":"merged"', '"status":"failed"')
+  const alter = c => c.replace('\nstatus merged\n', '\nstatus failed\n')
   const run = async (name, progress) => {
     const D = toyRepo()
     const out = await play(name, D, {
@@ -2549,7 +2761,7 @@ await test('CL11: real progress.mjs, autonomous — the close of CL8 refused twi
       'T00 · replanning': [NOTHING], 'T00 · progress': progress, 'run end · progress': [{ commit: '', detail: '' }] })
     return { D, ...out }
   }
-  const toBlocked = c => c.replace('"status":"failed"', '"status":"blocked"')
+  const toBlocked = c => c.replace('\nstatus failed\n', '\nstatus blocked\n')
   const FA = await failing('CL11 failed, accepted', [SOK]), FB = await failing('CL11 failed, refused', [{ tamper: toBlocked, answer: SOK }, { tamper: toBlocked, answer: SOK }])
   try {
     const written = section(FA.D, 'T00'), ctx = FB.res.stop_issue.context
@@ -2954,7 +3166,7 @@ await test('WD6: real progress.mjs, mode deviation — the user rules during the
 await test('R9: real progress.mjs — the run end refused once (payload altered in transit) is run once more by the clerk: the run end is written, the run no longer in progress', async () => {
   const D = toyRepo()
   try {
-    const alter = c => c.replace('"deferred":[]', '"deferred":["T09"]')
+    const alter = c => c.replace('\ndeferred []\n', '\ndeferred.0 T09\n')
     const { res, launched, calls } = await play('R9', D, { 'plan-reader': [plan(T0)], 'T00 · worker': [report(0)], 'T00 · verification': [ok(1)], 'T00 · evaluation': [{ verdict: 'pass' }], 'T00 · merge': [MOK], 'T00 · progress': [SOK],
       'run end · progress': [{ tamper: alter, answer: { commit: '', detail: '' } }, { commit: '', detail: '' }] })
     const ends = launched.filter(l => l.label === 'run end · progress' && /^progress: run/.test(l.out || l.err))
@@ -3090,7 +3302,7 @@ const C0 = { ...T00, resources: [], challenge: true }
 const MUT = (file, line, detected, change = 'if (ok) → if (!ok)') => ({ file, line, change, detected, ...(detected ? { by: 'sh scripts/typecheck.sh' } : {}) })
 const SURVIVOR = 'mutation not detected by any verification command: src/a.ts:12, if (ok) → if (!ok)'
 const challenged = (passes, extra = {}) => ({ 'plan-reader': [planOpened(C0)], 'T00 · worker': [withProgress(report(0))], 'T00 · challenge · start': passes.map(() => COK), 'T00 · challenge': passes, 'T00 · merge': [withProgress(MOK)], 'T00 · progress': [withProgress(SOK)], 'run end · progress': [COK], ...extra })
-const closeE = (calls, id = 'T00') => progressOf(calls, `${id} · progress`).find(c => c.cmd === 'close').E
+const closeE = (calls, id = 'T00') => joinedClose(progressOf(calls, `${id} · progress`))
 // The record of the challenge passes (V30): one decision · minor entry under the task's section, the counted mutations of every pass
 const RECORD = (list, id = 'T00') => ({ type: 'decision', severity: 'minor', description: `challenge of ${id}, mutations tried: ${list}` })
 await test('CH1: challenger — a task without the key challenge, or with challenge: false, gets no challenger call; its run is that of 0.21', async () => {
@@ -3117,7 +3329,7 @@ await test('CH2: challenger — a surviving mutation rejects the attempt (by: ch
   for (const c of byLabel(calls, 'T00 · challenge')) {
     assert.deepEqual([c.opts.agentType, c.opts.model, c.opts.isolation, c.opts.schema.required], ['orchestre:challenger', 'sonnet', 'worktree', ['ok', 'mutations']])
     for (const x of ['`git switch --detach task/T00`', 'never the branch itself', '3 mutations at most, one at a time', 'never a test', '`sh scripts/typecheck.sh`', '`sh scripts/e2e-local.sh`', '`git checkout HEAD -- <file>`', '`git status --porcelain`', 'plans/p/tasks/T00.md']) assert.ok(c.prompt.includes(x), 'challenger: ' + x)
-    assert.ok(!c.prompt.includes('progress.mjs') && !c.prompt.includes('ORCHESTRE_JSON') && !c.prompt.includes('cd "'), 'challenger: no progress command, no cd')
+    assert.ok(!c.prompt.includes('progress.mjs') && !c.prompt.includes('ORCHESTRE_DATA') && !c.prompt.includes('cd "'), 'challenger: no progress command, no cd')
   }
   // Its step, noted by the clerk from the main checkout before each pass
   for (const i of [0, 1]) assert.deepEqual(progressOf(calls, 'T00 · challenge · start', i), [{ cmd: 'step', plan: 'plans/p', E: { task: 'T00', step: 'challenge' } }])
@@ -3125,7 +3337,8 @@ await test('CH2: challenger — a surviving mutation rejects the attempt (by: ch
   assert.ok(idx(calls, 'T00 · challenge · start') < idx(calls, 'T00 · challenge'))
   // The fix: the rejection by the challenge in its step, and what to do of it
   const fx = byLabel(calls, 'T00 · fix 1')[0]
-  assert.deepEqual(progressOf(calls, 'T00 · fix 1')[0].E.rejection, { attempt: 1, by: 'challenge', gaps: [SURVIVOR] })
+  // 1.1.0: the mutation in a field of its own, as the pane shows it; no gap text, the close records it
+  assert.deepEqual(progressOf(calls, 'T00 · fix 1')[0].E.rejection, { attempt: 1, by: 'challenge', count: 1, natures: [], mutation: 'src/a.ts:12, if (ok) → if (!ok)' })
   assert.ok(fx.prompt.includes(`- ${SURVIVOR}`) && fx.prompt.includes('These gaps come from the challenger') && fx.prompt.includes('Add to the task\'s tests the case that fails under that change'))
   assert.deepEqual(closeE(calls).rejections, [{ attempt: 1, by: 'challenge', gaps: [SURVIVOR] }])
   assert.ok(logs.includes('T00: challenge, mutations of a test file not counted: tests/a.test.ts') && logs.includes('T00: challenge, 3 mutation(s) tried, 1 not detected') && logs.includes('T00: challenge, 2 mutation(s) tried, 0 not detected'), JSON.stringify(logs))
@@ -3253,7 +3466,8 @@ await test('CH5: challenger — an equivalent mutation (equivalent: true and a r
   const [c1, c2] = byLabel(calls, 'T00 · challenge').map(c => c.prompt)
   assert.ok(!c1.includes('already tried'), 'the first pass has no list')
   for (const x of ['Mutations already tried by the earlier passes of this task (file:line, change, result): do not try them again', '- src/a.ts:12, if (ok) → if (!ok), not detected', '- src/a.ts:20, if (ok) → if (!ok), detected by sh scripts/typecheck.sh', '- tests/a.test.ts:3, if (ok) → if (!ok), not detected']) assert.ok(c2.includes(x), 'second pass: ' + x)
-  assert.ok(c2.includes('"equivalent" true and its "reason"'))
+  // An equivalent mutant is the challenger's rule, which its prompt cites (M11 of the prompts audit, 1.1.0)
+  assert.ok(c2.includes(' Equivalent mutants: as your rules say.') && !c2.includes('"equivalent" true'))
   assert.deepEqual(givenCommands(c2), givenCommands(c1), 'the list adds no command')
   assert.ok(logs.includes('T00: challenge, 2 mutation(s) tried, 0 not detected'), JSON.stringify(logs))
   drained('CH5 deviation', q)
@@ -3323,9 +3537,9 @@ await test('CL12: close — the schema requires every field the script prints, w
 })
 // ——— 0.24.0: the fix loop — what the fix and the evaluator receive, the nature of the gaps ———
 const one = x => x.replace(/\s+/g, ' ').trim()
-// The JSON line of the progress command of a call, as the agent gets it: every key, _digest included
-const rawStep = (calls, l) => JSON.parse(progressCommands(byLabel(calls, l)[0].prompt)[0].split('\n')[1])
-await test('FL1: two rejections in a row — each evaluation gets the summary of every attempt and the gaps of its earlier rejections; each fix the summaries, the changed files and the earlier gaps; the step keeps the keys of 0.23.0', async () => {
+// The data of the progress command of a call, as the agent gets it: every key, _digest included
+const rawStep = (calls, l) => readPayload(progressCommands(byLabel(calls, l)[0].prompt)[0].split('\n').slice(1, -1).join('\n'))
+await test('FL1: two rejections in a row — each evaluation gets the summary of every attempt and the gaps of its earlier rejections; each fix the summaries, the changed files and the earlier gaps; the step carries the number and the natures of the gaps (1.1.0)', async () => {
   const S = ['worker: parser added', 'fix 1: test of the empty input', 'fix 2: empty input handled']
   const G1 = '[test] no test of the empty input', G2 = '[text] the header says "streams"\n  while the parser buffers', G3 = '[code] the empty input still throws'
   const { res, calls, logs, q } = await scenario('FL1', {
@@ -3346,7 +3560,8 @@ await test('FL1: two rejections in a row — each evaluation gets the summary of
   assert.ok(!ev[0].includes('Gaps of your earlier rejections') && !ev[0].includes(G1), 'evaluation 1: no earlier gap')
   assert.ok(ev[1].includes(earlier(1) + '.') && !ev[1].includes(G3), 'evaluation 2: the gaps of rejection 1')
   assert.ok(ev[2].includes(earlier(2) + '.'), 'evaluation 3: the gaps of rejections 1 and 2')
-  assert.ok(ev.every(e => e.includes('is in the report of one attempt, unless a later attempt contradicts it')))
+  // A criterion met by the report of one attempt: the evaluator's rule since 1.1.0 (M6 of the prompts audit), not repeated in the prompt
+  assert.ok(ev.every(e => !e.includes('is in the report of one attempt') && e.includes('Report of the worker and of its fixes, the summary of each attempt with its number')))
   // The fixes: the summaries and the changed files of the earlier attempts; at fix 2, the gaps of rejection 1, whole, one line each
   const [f1, f2] = ['T05 · fix 1', 'T05 · fix 2'].map(l => byLabel(calls, l)[0].prompt)
   assert.ok(f1.includes(`Summaries of the earlier attempts (attempt 1 is the worker's): ${summaries(1)}.`) && f1.includes('Files changed by the earlier attempts: ["src/parser.ts"].'), 'fix 1: the summary and the files of the worker')
@@ -3358,13 +3573,36 @@ await test('FL1: two rejections in a row — each evaluation gets the summary of
   const [j1, j2] = ['T05 · fix 1', 'T05 · fix 2'].map(l => rawStep(calls, l))
   assert.deepEqual(Object.keys(j1).sort(), ['_digest', 'model', 'rejection', 'step', 'task'])
   assert.deepEqual(Object.keys(j2).sort(), ['_digest', 'change', 'model', 'rejection', 'step', 'task'])
-  for (const j of [j1, j2]) assert.deepEqual(Object.keys(j.rejection).sort(), ['attempt', 'by', 'gaps'])
+  // 1.1.0 (D3 of plan v1-1): the number and the natures of the gaps instead of their text; the mutation for a challenge only
+  for (const j of [j1, j2]) assert.deepEqual(Object.keys(j.rejection).sort(), ['attempt', 'by', 'count', 'natures'])
   assert.deepEqual(Object.keys(j2.change).sort(), ['from', 'reason', 'to'])
-  assert.deepEqual(steps(calls, 'T05 · fix 1')[0], { task: 'T05', step: 'fix', rejection: { attempt: 1, by: 'evaluation', gaps: [G1, one(G2)] }, model: 'sonnet' })
-  assert.deepEqual(steps(calls, 'T05 · fix 2')[0], { task: 'T05', step: 'fix', rejection: { attempt: 2, by: 'evaluation', gaps: [G3] }, model: 'opus', change: { from: 'sonnet', to: 'opus', reason: 'no model in the plan: escalation ladder, fix 2' } })
+  assert.deepEqual(steps(calls, 'T05 · fix 1')[0], { task: 'T05', step: 'fix', rejection: { attempt: 1, by: 'evaluation', count: 2, natures: ['test', 'text'] }, model: 'sonnet' })
+  assert.deepEqual(steps(calls, 'T05 · fix 2')[0], { task: 'T05', step: 'fix', rejection: { attempt: 2, by: 'evaluation', count: 1, natures: ['code'] }, model: 'opus', change: { from: 'sonnet', to: 'opus', reason: 'no model in the plan: escalation ladder, fix 2' } })
   assert.ok(logs.includes('T05: attempt 1 rejected by the evaluation, gaps per nature: code 0, test 1, text 1, report 0, other 0'), logs.join('\n'))
   assert.ok(logs.includes('T05: attempt 2 rejected by the evaluation, gaps per nature: code 1, test 0, text 0, report 0, other 0'), logs.join('\n'))
   drained('FL1', q)
+})
+await test('FS1: short fix step (1.1.0, D3 and R2 of plan v1-1) — gaps of 2,000 characters stay out of the step command, which stays under 800 characters; the fix gets them whole, the close records them; the fix\'s schema requires progress_ok, without progress.mjs it does not', async () => {
+  const BIG = ['[code] ' + 'a '.repeat(995) + 'end', '[test] ' + 'b'.repeat(1993), 'c'.repeat(2000)]
+  const WHOLE = [BIG[0], BIG[1], '[other] ' + BIG[2]]
+  const { res, calls, q } = await scenario('FS1', {
+    'plan-reader': [planOpened(TM(null))], 'T05 · worker': [report5(0)], 'T05 · verification': [ok5(1), ok5(2)],
+    'T05 · evaluation': [withProgress({ verdict: 'fail', gaps: BIG }), withProgress({ verdict: 'pass' })], 'T05 · fix 1': [report5(1)], ...end5() }, AP)
+  assert.deepEqual([res.status, res.tasks[0].status, res.progress_failures], ['finished', 'merged', []])
+  const fix = byLabel(calls, 'T05 · fix 1')[0], [cmd] = progressCommands(fix.prompt)
+  assert.ok(BIG.every(g => g.length === 2000) && cmd.length < 800, `the step command: ${cmd.length} characters`)
+  assert.deepEqual(parse(cmd).E, { task: 'T05', step: 'fix', rejection: { attempt: 1, by: 'evaluation', count: 3, natures: ['code', 'test', 'other'] }, model: 'sonnet' })
+  assert.ok(WHOLE.every(g => fix.prompt.includes(`\n- ${g}`)), 'the fix gets each gap whole')
+  assert.deepEqual(closeE(calls, 'T05').rejections, [{ attempt: 1, by: 'evaluation', gaps: WHOLE }], 'the close records the gaps whole')
+  assert.deepEqual(fix.opts.schema.required, ['status', 'summary', 'branch', 'path', 'progress_ok'], 'a fix always says whether its step passed')
+  assert.deepEqual(Object.keys(fix.opts.schema.properties), Object.keys(byLabel(calls, 'T05 · worker')[0].opts.schema.properties), 'the same report as the worker')
+  drained('FS1', q)
+  // Without progress.mjs, no step: progress_ok is not required
+  const r2 = await scenario('FS1 without progress', {
+    'plan-reader': [plan(TM(null))], 'T05 · worker': [report(0, { branch: 'task/T05' })], 'T05 · verification': [ok(1), ok(2)],
+    'T05 · evaluation': [{ verdict: 'fail', gaps: ['[code] x'] }, { verdict: 'pass' }], 'T05 · fix 1': [report(1, { branch: 'task/T05' })], 'T05 · merge': [MOK], 'T05 · progress': [SOK] })
+  assert.deepEqual(byLabel(r2.calls, 'T05 · fix 1')[0].opts.schema.required, ['status', 'summary', 'branch', 'path'])
+  drained('FS1 without progress', r2.q)
 })
 await test('FL2: a fix report without summary nor changed_files removes nothing — evaluation 2 still gets the worker\'s summary, with its attempt number, and its changed files', async () => {
   const S0 = 'worker: parser added'
@@ -3386,7 +3624,7 @@ await test('FL3: nature of the gaps — [text] and [code] kept as they are, a ga
     'T05 · evaluation': [withProgress({ verdict: 'fail', gaps: G }), withProgress({ verdict: 'pass' })],
     'T05 · model choice 1': [{ model: 'sonnet', reason: 'r' }], 'T05 · fix 1': [report5(1)], ...end5() }, AP)
   assert.deepEqual([res.status, res.tasks[0].rejections], ['finished', [{ attempt: 1, by: 'evaluation', gaps: N }]])
-  assert.deepEqual(steps(calls, 'T05 · fix 1')[0].rejection, { attempt: 1, by: 'evaluation', gaps: N })
+  assert.deepEqual(steps(calls, 'T05 · fix 1')[0].rejection, { attempt: 1, by: 'evaluation', count: 3, natures: ['text', 'code', 'other'] }, 'the step: the natures, not the gaps (1.1.0)')
   assert.ok(logs.includes('T05: attempt 1 rejected by the evaluation, gaps per nature: code 1, test 0, text 1, report 0, other 1'), logs.join('\n'))
   assert.ok(byLabel(calls, 'T05 · fix 1')[0].prompt.includes(`Gaps to fix:\n${N.map(g => '- ' + g).join('\n')}\n`), 'fix: the gaps with their nature')
   assert.ok(byLabel(calls, 'T05 · model choice 1')[0].prompt.includes(`Gaps: ${JSON.stringify(N)}.`), 'model choice: the gaps with their nature')
@@ -3409,11 +3647,25 @@ await test('FL4: the gaps of a rejection by the verification and by the challeng
     'T00 · fix 1': [withProgress(report(1))], 'T00 · fix 2': [withProgress(report(2))] }), { ...AP, parallelism: 1 })
   assert.deepEqual([res.status, res.tasks[0].status, res.tasks[0].attempts], ['finished', 'merged', 3])
   assert.deepEqual(res.tasks[0].rejections, [{ attempt: 1, by: 'verification', gaps: ['sh scripts/e2e-local.sh: 1 failed'] }, { attempt: 2, by: 'challenge', gaps: [SURVIVOR] }])
-  assert.deepEqual([1, 2].map(i => steps(calls, `T00 · fix ${i}`)[0].rejection.gaps), [['sh scripts/e2e-local.sh: 1 failed'], [SURVIVOR]])
+  // 1.1.0: in the step, no nature for either, the mutation for the challenge
+  assert.deepEqual([1, 2].map(i => steps(calls, `T00 · fix ${i}`)[0].rejection), [{ attempt: 1, by: 'verification', count: 1, natures: [] }, { attempt: 2, by: 'challenge', count: 1, natures: [], mutation: 'src/a.ts:12, if (ok) → if (!ok)' }])
   assert.ok(!logs.some(l => l.includes('gaps per nature')), logs.join('\n'))
   assert.ok(byLabel(calls, 'T00 · fix 2')[0].prompt.includes('\n- attempt 1, the verification: sh scripts/e2e-local.sh: 1 failed\n'), 'fix 2: the rejection by the verification, as an earlier gap')
   assert.ok(byLabel(calls, 'T00 · evaluation').every(c => !c.prompt.includes('Gaps of your earlier rejections')), 'no rejection by the evaluation: no earlier gap for the evaluator')
   drained('FL4', q)
+  // The mutation field holds at most 200 characters, never cut: 'file:line, change' up to 200, the place alone from 201 on,
+  // no field when even the place is longer
+  const at = n => 'x'.repeat(n - 'src/a.ts:12, '.length)
+  for (const [name, m, mutation] of [['200', MUT('src/a.ts', 12, false, at(200)), `src/a.ts:12, ${at(200)}`], ['201', MUT('src/a.ts', 12, false, at(201)), 'src/a.ts:12'],
+    ['long place', MUT('s'.repeat(198) + '.ts', 12, false), undefined]]) {
+    const r = await scenario('FL4 mutation ' + name, challenged([{ ok: true, path: '/wt/c1', mutations: [m] }, pass2], {
+      'T00 · verification': [withProgress(ok(1)), withProgress(ok(2))], 'T00 · evaluation': [withProgress({ verdict: 'pass' }), withProgress({ verdict: 'pass' })],
+      'T00 · fix 1': [withProgress(report(1))] }), { ...AP, parallelism: 1 })
+    const rejection = steps(r.calls, 'T00 · fix 1')[0].rejection
+    assert.deepEqual([rejection.mutation, Object.hasOwn(rejection, 'mutation')], [mutation, mutation !== undefined], name)
+    assert.ok(!mutation || mutation.length <= 200, name)
+    drained('FL4 mutation ' + name, r.q)
+  }
   // A rejection by the challenger, then one by the evaluation: fix 2 gets the survivor as an earlier gap of the challenge; the
   // third evaluation only gets the gaps of the evaluation
   const G = '[code] the empty input still throws'
@@ -3638,10 +3890,12 @@ await test('MS7: real progress.mjs and usage.mjs — the return carries the run 
     const usageFile = join(D.root, 'plans', 'p', 'usage.json')
     const runsOf = () => (fs.existsSync(usageFile) ? JSON.parse(fs.readFileSync(usageFile, 'utf8')).runs : [])
     // Step 4 of skills/run/SKILL.md: only a report with both run and measures is poured, under its run, never under a number
-    // read again from progress.json
+    // read again from progress.json; since 1.1.0 the lines of its "pour", as they are, in a quoted heredoc, without a curly brace
     const pour = rep => {
       if (!Number.isInteger(rep.run) || !Array.isArray(rep.measures)) return null
-      const r = spawnSync(process.execPath, [USAGE_SCRIPT, 'add', 'plans/p'], { cwd: D.root, encoding: 'utf8', input: JSON.stringify({ run: rep.run, records: rep.measures }) })
+      const c = `"${process.execPath}" "${USAGE_SCRIPT}" add plans/p <<'ORCHESTRE_DATA'\n${rep.pour.join('\n')}\nORCHESTRE_DATA`
+      assert.ok(!c.includes('{'), c)
+      const r = spawnSync('sh', ['-c', c], { cwd: D.root, encoding: 'utf8' })
       assert.equal(r.status, 0, `usage.mjs add: ${r.stderr}`)
       return rep.run
     }
@@ -3685,19 +3939,19 @@ await test('MS8: the return carries "run" only when the run opened and its numbe
   for (const x of [a, n7, none, refused, without]) drained('MS8', x.q)
 })
 // V18 of plan v1: the field "harness" of the reports (worker, verifier, evaluator, challenger, integrator)
-const noNotes = x => { const { harness, ...rest } = x; return rest }
-await test('HN1: harness notes of a worker, a verifier, an evaluator, a challenger and an integrator, and of a fix — the return carries them per task, the log writes them, the run does not stop, and nothing else changes: every prompt, so every JSON of progress.mjs, is the same as without them', async () => {
+const noNotes = x => { const { harness, pour, ...rest } = x; return rest }
+await test('HN1: harness notes of a worker, a verifier, an evaluator, a challenger, an integrator, a clerk, the plan reader and the scribe, and of a fix — the return carries them per task, the log writes them, the run does not stop, and nothing else changes: every prompt, so every JSON of progress.mjs, is the same as without them', async () => {
   const T5 = TM('sonnet', { effort: 'medium', challenge: true })
   const play = notes => {
     const h = (...xs) => (notes ? { harness: xs } : {})
-    return scenario(notes ? 'HN1 notes' : 'HN1 none', { 'plan-reader': [planOpened(T5)],
+    return scenario(notes ? 'HN1 notes' : 'HN1 none', { 'plan-reader': [{ ...planOpened(T5), ...h('`plan-lint` printed a warning on its error output') }],
       'T05 · worker': [withProgress(report(0, { branch: 'task/T05', path: '/repo', ...h('`git fetch` refused by the tooling') }))],
       'T05 · verification': [{ ...ok5(1), ...h('the file `.env.test` the command reads is missing') }, ok5(2)],
       'T05 · evaluation': [{ ...fail5('[code] the empty input throws'), ...h('Read of `src/secret.ts` refused', '  ') }, withProgress({ verdict: 'pass', ...h('the tool Grep does not answer') })],
       'T05 · model choice 1': [{ model: 'sonnet', effort: 'xhigh', reason: 'a case skipped' }],
       'T05 · fix 1': [withProgress(report(1, { branch: 'task/T05', path: '/repo', ...h('`pnpm test` lost its output') }))],
-      'T05 · challenge · start': [COK], 'T05 · challenge': [{ ok: true, path: '/wt/c', mutations: [MUT('src/a.ts', 12, true)], ...h('the worktree has no `node_modules`') }],
-      'T05 · merge': [withProgress({ ...MOK, ...h('`git switch` took 3 tries') })], 'T05 · progress': [withProgress(SOK)], 'run end · progress': [COK] }, AP)
+      'T05 · challenge · start': [{ ...COK, ...h('`progress.mjs step` waited for the lock') }], 'T05 · challenge': [{ ok: true, path: '/wt/c', mutations: [MUT('src/a.ts', 12, true)], ...h('the worktree has no `node_modules`') }],
+      'T05 · merge': [withProgress({ ...MOK, ...h('`git switch` took 3 tries') })], 'T05 · progress': [{ ...withProgress(SOK), ...h('`DISCOVERY.md` was refused by the tooling') }], 'run end · progress': [{ ...COK, ...h('the commit of `PROGRESS.md` took 20 s') }] }, AP)
   }
   const a = await play(true), b = await play(false)
   for (const x of [a, b]) { assert.equal(x.res.status, 'finished'); assert.equal(x.res.tasks.find(t => t.id === 'T05').status, 'merged'); drained('HN1', x.q) }
@@ -3705,20 +3959,36 @@ await test('HN1: harness notes of a worker, a verifier, an evaluator, a challeng
   assert.deepEqual(a.res.harness, { T05: [
     { step: 'worker', note: '`git fetch` refused by the tooling' }, { step: 'verification', note: 'the file `.env.test` the command reads is missing' },
     { step: 'evaluation', note: 'Read of `src/secret.ts` refused' }, { step: 'fix 1', note: '`pnpm test` lost its output' },
-    { step: 'evaluation', note: 'the tool Grep does not answer' }, { step: 'challenge', note: 'the worktree has no `node_modules`' }, { step: 'merge', note: '`git switch` took 3 tries' }] })
+    { step: 'evaluation', note: 'the tool Grep does not answer' }, { step: 'clerk:challenge', note: '`progress.mjs step` waited for the lock' }, { step: 'challenge', note: 'the worktree has no `node_modules`' }, { step: 'merge', note: '`git switch` took 3 tries' },
+    { step: 'progress', note: '`DISCOVERY.md` was refused by the tooling' }],
+    run: [{ step: 'reader', note: '`plan-lint` printed a warning on its error output' }, { step: 'clerk:run-end', note: 'the commit of `PROGRESS.md` took 20 s' }] })
   assert.ok(!('harness' in b.res), 'without a note, no key')
-  assert.deepEqual(noNotes(a.res), b.res, 'the rest of the return is the same')
+  assert.deepEqual(noNotes(a.res), noNotes(b.res), 'the rest of the return is the same')
+  // The pour (1.1.0) carries the notes with the measures; without a note, the same batch without them
+  assert.deepEqual(readPayload(a.res.pour.join('\n')), { run: a.res.run, records: a.res.measures, harness: a.res.harness })
+  assert.deepEqual(readPayload(b.res.pour.join('\n')), { run: b.res.run, records: b.res.measures })
   // The log writes each note; without them, the logs are the same
   const noted = a.logs.filter(l => l.startsWith('harness: '))
-  assert.equal(noted.length, 7); assert.equal(noted[0], 'harness: T05 worker: `git fetch` refused by the tooling')
+  assert.equal(noted.length, 11); assert.equal(noted[0], 'harness: run reader: `plan-lint` printed a warning on its error output'); assert.equal(noted[1], 'harness: T05 worker: `git fetch` refused by the tooling')
   assert.deepEqual(a.logs.filter(l => !l.startsWith('harness: ')), b.logs)
   // Nothing downstream sees a note: every prompt (the scribe's and the clerk's, which carry the JSON of progress.mjs, included) is the same
   assert.deepEqual(a.calls.map(c => [c.opts.label, c.prompt]), b.calls.map(c => [c.opts.label, c.prompt]))
   assert.ok(!a.calls.some(c => /harness|\.env\.test|git fetch/.test(c.prompt)), 'no prompt cites a note')
-  // The five schemas accept the field, as a list of texts; the others do not
+  // The schemas of these agents accept the field (1.1.0: the clerk, the plan reader and the scribe too), as a list of texts
   const has = l => byLabel(a.calls, l)[0].opts.schema.properties.harness
-  for (const l of ['T05 · worker', 'T05 · verification', 'T05 · evaluation', 'T05 · challenge', 'T05 · merge', 'T05 · fix 1']) assert.deepEqual(has(l), { type: 'array', items: { type: 'string' } }, l)
-  for (const l of ['plan-reader', 'T05 · progress', 'run end · progress', 'T05 · challenge · start']) assert.ok(!('harness' in byLabel(a.calls, l)[0].opts.schema.properties), l)
+  for (const l of ['T05 · worker', 'T05 · verification', 'T05 · evaluation', 'T05 · challenge', 'T05 · merge', 'T05 · fix 1', 'plan-reader', 'T05 · progress', 'run end · progress', 'T05 · challenge · start']) assert.deepEqual(has(l), { type: 'array', items: { type: 'string' } }, l)
+})
+await test('HN3: harness notes of the replanner reach the return under their task and no prompt: the prompts are the same as without them', async () => {
+  const play = notes => {
+    const h = (...xs) => (notes ? { harness: xs } : {})
+    return scenario(notes ? 'HN3 notes' : 'HN3 none', { 'plan-reader': [planOpened(T00)], ...s00({ 'T00 · worker': [withProgress(report(0, { deviations: DEVIATION }))], 'T00 · replanning': [{ ...RP_E, ...h('Grep did not answer', ' ') }] }), 'run end · progress': [COK] }, AP)
+  }
+  const a = await play(true), b = await play(false)
+  assert.deepEqual(a.res.harness, { T00: [{ step: 'replanning', note: 'Grep did not answer' }] })
+  assert.ok(!('harness' in b.res))
+  assert.deepEqual(a.calls.map(c => [c.opts.label, c.prompt]), b.calls.map(c => [c.opts.label, c.prompt]))
+  assert.ok(!a.calls.some(c => /Grep did not answer/.test(c.prompt)), 'no prompt cites a note')
+  assert.ok('harness' in byLabel(a.calls, 'T00 · replanning')[0].opts.schema.properties, 'the replanner schema accepts it')
 })
 await test('HN2: the isolated worker may carry notes too, next to a task of the main checkout without any: the return lists only the task that has them', async () => {
   const T02 = { ...T00, id: 'T02', title: 'First', file: 'plans/p/tasks/T02.md', resources: [] }
@@ -3738,7 +4008,8 @@ const ALL = [...HELD, { criterion: CRIT[2], by: 'diff', ref: 'src/parser.ts:1' }
 const PASS = withProgress({ verdict: 'pass', proofs: ALL })
 const TXT = '[text] the header of src/parser.ts says it buffers, while the parser streams', CODE = '[code] the empty input throws'
 const RULE = 'Rule of a text-only rejection: when the diff of the fix touches only comments, docs or texts, re-check the gaps and confirm the proofs; otherwise judge everything again.'
-const ASK_HELD = 'On a fail whose gaps are all `[text]`, also return "proofs" for the criteria you hold, in the same form: the next evaluation is given them, with the rule it then applies, when the report of this attempt names its last commit.'
+// Since 1.1.0 (M6 of the prompts audit) the evaluator's rules ask for the proofs held on a text-only fail, and its prompt cites them
+const ASK_HELD = 'Return the verdict, the gaps and the proofs by your rules.'
 const HELD_PART = /Your rejection of attempt \d+ was text-only [^\n]*a pass returns one proof per criterion\.\n/
 const evals = calls => byLabel(calls, 'T05 · evaluation').map(c => c.prompt)
 await test('TX1: a text-only rejection (V23) — no model choice, the fix on the task\'s model and effort; the proofs the evaluator held on that fail, the gaps, the diff of the fix and the rule go to the next evaluation; the pass carries one proof per criterion', async () => {
@@ -3752,7 +4023,7 @@ await test('TX1: a text-only rejection (V23) — no model choice, the fix on the
   assert.ok(!calls.some(c => /model choice/.test(c.opts.label)), 'no model choice')
   const fix = byLabel(calls, 'T05 · fix 1')[0]
   assert.deepEqual([fix.opts.model, fix.opts.effort], ['sonnet', 'medium'])
-  assert.deepEqual(steps(calls, 'T05 · fix 1')[0], { task: 'T05', step: 'fix', rejection: { attempt: 1, by: 'evaluation', gaps: [TXT] }, model: 'sonnet' })
+  assert.deepEqual(steps(calls, 'T05 · fix 1')[0], { task: 'T05', step: 'fix', rejection: { attempt: 1, by: 'evaluation', count: 1, natures: ['text'] }, model: 'sonnet' })
   assert.ok(logs.includes("T05: fix 1 on sonnet, effort medium: text-only rejection: the fix keeps the task's model and effort, without a model choice"), logs.join('\n'))
   // The measures record the call as skipped, not as a choice
   assert.deepEqual(mine(res, 'model-choice-call'), [['T05', 'fix 1', null, 'skipped: text-only rejection']])
@@ -3761,7 +4032,7 @@ await test('TX1: a text-only rejection (V23) — no model choice, the fix on the
   // Evaluation 1 asks for the proofs held on a text-only fail; evaluation 2 gets them, the gaps, the diff of the fix from the last
   // commit of attempt 1, and the rule
   const [e1, e2] = evals(calls)
-  assert.ok(e1.includes(ASK_HELD) && e2.includes(ASK_HELD), 'every evaluation asks for the proofs held on a text-only fail')
+  assert.ok(e1.includes(ASK_HELD) && e2.includes(ASK_HELD) && !e1.includes('On a fail whose gaps are all'), 'every evaluation asks for the proofs by the rules of the evaluator')
   assert.ok(!HELD_PART.test(e1) && !e1.includes(RULE), 'evaluation 1: nothing held')
   for (const x of [`you held the other criteria with these proofs: ${JSON.stringify(HELD)}.`, `Gaps of your earlier rejections of this task, per attempt (see your rules): ${JSON.stringify([{ attempt: 1, gaps: [TXT] }])}.`,
     'The diff of the fix is `git diff a1b2c3d..task/T05`, from the last commit an attempt up to 1 reported: read it yourself', '`git merge-base --is-ancestor a1b2c3d task/T05` exits with a code other than 0, judge everything again', RULE,
@@ -3891,13 +4162,13 @@ await test('TX4: a text-only rejection whose rejected attempt reports a commit t
     drained(`TX4 ${i}`, x.q)
   }
 })
-await test('RD1: targeted reads (V24) — the worker of the main checkout and the isolated worker are told what to find in DISCOVERY.md and HANDOFF.md, not to read them whole, and keep the verification before handing back; the replanner is told what to find; the challenger stops at the first command that detects', async () => {
+await test('RD1: targeted reads (V24) — the worker of the main checkout and the isolated worker are sent to their rules for what to find in DISCOVERY.md and HANDOFF.md, which they no longer get twice, nor the verification before handing back (M1 and M4 of the prompts audit, 1.1.0); the replanner is told what to find; the challenger stops at the first command that detects', async () => {
   const OLD_READ = 'First read plans/p/DISCOVERY.md and the decisions of plans/p/HANDOFF.md'
-  const READ = 'First read plans/p/tasks/T00.md. Then look in plans/p/DISCOVERY.md for the commands, pitfalls and conventions that touch the task\'s files, and in plans/p/HANDOFF.md for the decisions that cite the task or its files: search them (grep the task id and the paths of its owned_files) rather than reading them whole. A launch prompt that says to read DISCOVERY.md first means this reading, and the decisions given below are not to be read again. Then follow the task\'s "Launch prompt".'
+  const READ = 'First read plans/p/tasks/T00.md. Then search plans/p/DISCOVERY.md and plans/p/HANDOFF.md as your rules say, and follow the task\'s "Launch prompt".'
   const { calls, q } = await scenario('RD1', { 'plan-reader': [plan(T00)], ...t00(DEVIATION), 'T00 · replanning': [NOTHING], 'T00 · progress': [SOK] })
   const w = byLabel(calls, 'T00 · worker')[0].prompt
   assert.ok(w.includes(`Task T00 of the plan plans/p. ${READ}`) && !w.includes(OLD_READ), 'the worker of the main checkout')
-  assert.ok(w.includes('Run the task\'s verification commands before handing back.'), 'D7: the worker runs the verification before handing back')
+  assert.ok(!w.includes('Run the task\'s verification commands') && !w.includes('for the commands, pitfalls and conventions'), 'D7 and the reading: the rules of the worker, not repeated')
   drained('RD1', q)
   // The isolated worker gets the same reading (as in A2b: two tasks that run in parallel)
   const T02 = { ...T00, id: 'T02', title: 'Other', file: 'plans/p/tasks/T02.md', resources: [] }, T03 = { ...T02, id: 'T03', file: 'plans/p/tasks/T03.md' }
@@ -3905,7 +4176,7 @@ await test('RD1: targeted reads (V24) — the worker of the main checkout and th
   const iso = await scenario('RD1 isolated', { 'plan-reader': [plan(T02, T03)], ...tt('T02'), ...tt('T03') })
   const wi = byLabel(iso.calls, 'T02 · worker')[0].prompt
   assert.ok(wi.includes('You are in an isolated worktree') && wi.includes(READ.replace(/T00/g, 'T02')) && !wi.includes(OLD_READ), 'the isolated worker')
-  assert.ok(wi.includes('Run the task\'s verification commands before handing back.'), 'D7: the isolated worker')
+  assert.ok(!wi.includes('Run the task\'s verification commands'), 'D7: the rules of the isolated worker, not repeated')
   drained('RD1 isolated', iso.q)
   // The replanner: what to find, not the files to read
   const rp = byLabel(calls, 'T00 · replanning')[0].prompt
@@ -3930,5 +4201,66 @@ await test('RD2: targeted reads in a fix (V30, F3 of V29R) — the fix prompt, i
   const fi = byLabel(iso.calls, 'T02 · fix 1')[0].prompt
   assert.ok(fi.includes('Work in /wt/T02') && !fi.includes('DISCOVERY.md again') && fi.includes('In plans/p/DISCOVERY.md and plans/p/HANDOFF.md, search as your rules say'), 'the fix in a worktree: ' + fi)
   drained('RD2 isolated', iso.q)
+})
+// ——— 1.1.0 (D2 of plan v1-1): progress commands without a curly brace ———
+// parse(), which scenario() and play() run on every progress command of every prompt (cutPayloads), refuses a command that
+// holds a curly brace and checks that the reader of progress.mjs (scripts/payload.mjs) rebuilds the payload with its digest.
+// BF1 sends the texts that could break that through each builder that carries free text: the step of a fix (pStep), the
+// close (pClose) and the run end (pClerk); pStart, pChallengeStep, pRunStart and pWait carry ids, a model, a mode and numbers
+const NASTY = ['{', '}', '{"run": 3}', '{ deny }', "it's \"quoted\" `whoami` $HOME $(id) ; | && > <", 'back\\slash \\u0027 \\\\u0041 \\x7b', 'line\nbreak\ttab', '"starts with a quote', 'null', '42']
+await test('BF1: texts holding {, }, {"run": 3}, quotes, apostrophes, backquotes, $, backslashes, line breaks, tabs and \\u sequences reach the close and the run end whole — no command holds a { or a \\u, the decoding of the Bash tool changes none, and the reader of progress.mjs rebuilds each with its digest', async () => {
+  const gaps = NASTY.map(x => `[code] ${x}`)
+  const content = '---\nid: T00C\nphase: 0\nmodel: sonnet\n---\n\n## Launch prompt\nKeep {"a": 1} and `x` as they are.\n'
+  const issue = { title: 'Choice {"a": 1}', context: NASTY.join(' | '), options: [
+    { id: 'A', description: '{ deny } it\'s', impact: '}', recommended: true, entries: [{ type: 'debt', severity: 'minor', description: '{"x": "y"} \\u0041' }], added_tasks: [{ id: 'T00C', title: 'Rule {d}', phase: 0, content }] },
+    { id: 'B', description: '"quoted"', recommended: false }] }
+  const { res, calls, q } = await scenario('BF1', {
+    'plan-reader': [planOpened(T00)], 'T00 · worker': [withProgress(report(0, { deviations: [{ type: 'deviation', description: `contract {widened} ${NASTY[4]}` }] }))],
+    'T00 · verification': [withProgress(ok(1)), withProgress(ok(2))], 'T00 · evaluation': [withProgress({ verdict: 'fail', gaps }), withProgress({ verdict: 'pass' })], 'T00 · fix 1': [withProgress(report(1))],
+    'T00 · merge': [withProgress(MOK)], 'T00 · replanning': [{ major: true, entries: [{ type: 'deviation', severity: 'major', description: 'contract {widened}' }], issues: [issue] }], 'T00 · progress': [withProgress(SOK)], 'run end · progress': [COK] }, AP)
+  assert.deepEqual(res.progress_failures, [])
+  const commands = calls.flatMap(c => progressCommands(c.prompt))
+  assert.ok(commands.length >= 8, 'every step, the close and the run end')
+  for (const c of commands) {
+    assert.ok(!c.includes('{') && !c.includes('}'), c)
+    assert.ok(!/\\u/.test(c) && c.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16))) === c, 'the decoding of the Bash tool changes nothing: ' + c)
+  }
+  // The step of a fix carries no gap text (1.1.0), the close carries them
+  const [fix] = progressOf(calls, 'T00 · fix 1')
+  assert.deepEqual(fix.E.rejection, { attempt: 1, by: 'evaluation', count: gaps.length, natures: gaps.map(() => 'code') })
+  const close = joinedClose(progressOf(calls, 'T00 · progress'))
+  assert.deepEqual([close.issues[0].title, close.issues[0].context, close.issues[0].options[0].description, close.issues[0].options[0].entries[0].description, close.issues[0].options[1].description], [issue.title, issue.context, issue.options[0].description, '{"x": "y"} \\u0041', '"quoted"'])
+  assert.equal(close.issues[0].options[0].added_tasks[0].content, content.replace('phase: 0', 'phase: 1'), 'a multi-line content with braces, whole')
+  assert.deepEqual(close.rejections, [{ attempt: 1, by: 'evaluation', gaps: gaps.map(g => g.replace(/\s+/g, ' ').trim()) }], 'the gaps whole, on one line each (oneLine)')
+  const [end] = progressOf(calls, 'run end · progress')
+  assert.deepEqual([end.E.open_issues[0].title, end.E.open_issues[0].options.map(o => o.description)], [issue.title, ['{ deny } it\'s', '"quoted"']])
+  drained('BF1', q)
+})
+await test('BF2: every builder of a progress command was played by the scenarios above and passed parse — run-start, the steps (the worker in the main checkout and in a worktree, verification, evaluation, challenge, fix, merge, progress), close, close in parts, wait, run-end', async () => {
+  // Only meaningful over the whole suite: with a filter of prefixes, the builders met depend on the cases chosen
+  if (ONLY) return
+  for (const k of ['run-start', 'step worker', 'step worker isolated', 'step verification', 'step evaluation', 'step challenge', 'step fix', 'step merge', 'step progress', 'close', 'close part', 'wait', 'run-end']) assert.ok(seenCommands.has(k), `${k}: no scenario played it (${[...seenCommands].join(', ')})`)
+})
+await test('BF3: the pour of the return (1.1.0) — the batch { run, records, harness } written by the writer of the progress commands, one line per item, without a curly brace; no pour without a run', async () => {
+  const notes = { 'T00 · worker': [withProgress(report(0, { harness: ['a {"run": 3} note', "it's `x`"] }))] }
+  const { res, q } = await scenario('BF3', { 'plan-reader': [planOpened(T00)], ...s00(notes), 'run end · progress': [COK] }, AP)
+  assert.ok(Array.isArray(res.pour) && res.pour.every(l => typeof l === 'string' && !l.includes('\n') && !l.includes('{')), JSON.stringify(res.pour))
+  assert.deepEqual(readPayload(res.pour.join('\n')), { run: 1, records: res.measures, harness: { T00: [{ step: 'worker', note: 'a {"run": 3} note' }, { step: 'worker', note: "it's `x`" }] } })
+  assert.equal(res.pour.join('\n'), writePayload({ run: res.run, records: res.measures, harness: res.harness }))
+  drained('BF3', q)
+  const none = await scenario('BF3 without a run', { 'plan-reader': [{ ...planOpened(T00), run_start_output: '' }], ...s00(), 'run end · progress': [COK] }, AP)
+  assert.ok(!('run' in none.res) && !('pour' in none.res), 'no run read, no pour')
+  drained('BF3 without a run', none.q)
+})
+await test('VS1: no prompt the workflow built in the scenarios above holds a version story, a version of 0.x in parentheses or "since 0." and a version (H2 and M18 of the prompts audit, 1.1.0)', async () => {
+  // Only meaningful over the whole suite, as BF2
+  if (ONLY) return
+  assert.ok(seenPrompts.length > 500 && new Set(seenPrompts.map(p => String(p.label).split(' · ').slice(1).join(' · '))).size > 15, `prompts seen: ${seenPrompts.length}`)
+  for (const re of [/\(0\.\d+(\.\d+)?\)/, /\bsince 0\.\d+/]) {
+    const found = seenPrompts.filter(p => re.test(p.prompt))
+    assert.deepEqual(found.map(p => `${p.label}: ${p.prompt.match(re)[0]}`), [], `a version story in a prompt: ${re}`)
+  }
+  // The check catches one: a prompt with such a story fails it
+  for (const bad of ['Close of a task (since 0.20.0)', 'the scribe (0.6.3) writes']) assert.ok([/\(0\.\d+(\.\d+)?\)/, /\bsince 0\.\d+/].some(re => re.test(bad)), bad)
 })
 console.log(`scenarios: ALL GREEN (${n} cases)`)

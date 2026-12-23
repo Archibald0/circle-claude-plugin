@@ -1,4 +1,5 @@
-// The mod of the orchestre plugin: follows a run in the pilot session, read-only.
+// The mod of the orchestre plugin: follows a run in the pilot session. It is not read-only: it launches /orchestre:run from
+// the launch card through $.command.run, and during a run it refuses Bash calls of the agents through the real-time guard.
 // It reads plans/<name>/progress.json (orchestre-progress/4, or /3 of 0.19 and earlier), which only scripts/progress.mjs of orchestre writes, and draws:
 //   - a banner above the prompt during a run (phase, progress, in progress, to review, duration);
 //   - a suffix to the spinner (task and step in progress);
@@ -34,24 +35,26 @@
 //   - the VS Code extension (0.28.0): it draws the pane without keyboard shortcuts, so there the lines of "Your turn" are one
 //     button each, the buttons carry no key and the pane drops its reminders (1:, l:, x:); a toast and the status line are cut to
 //     500 and 200 characters; where the surface is not read or has keys, as in 0.27.0 (view-model.mjs hasKeys, fitted).
-//   - the real-time guard (V28): during a run, the Bash calls of the agents that the deny rules of the settings template
-//     refuse (git push in its forms, gh pr merge) are refused with what to do instead (hooks/guard-model.mjs); a guard in
-//     error lets the call through, the deny rules staying the guard.
+//   - the real-time guard (V28; 1.1.0): during a run, the Bash calls of the agents that write to the remote (git push in its
+//     forms, git send-pack, git subtree push, git http-push, gh pr merge, gh repo sync, a gh api request that is not a GET,
+//     or any gh api call with an expansion, such as a variable, in a word) are refused with what to do instead
+//     (hooks/guard-model.mjs); a guard in error lets the call through, the deny rules of the settings staying the guard where
+//     they match.
 // In the repository, it writes only through scripts/progress.mjs, the sole writer of progress.json: the buttons Done,
 // Ticket, Edit text, the options of an issue (rule), Other… (rule with a text), Decide later (release), Accept the N
 // recommended (rule of a list), I did it (did) and Undo (reopen, relabel, unrule, undid) run it ($.process.run), with the
-// lock it takes. Its other writes are in $.state (display), $.store (the sound) and the prompt (the other actions prepare a
-// text there, never sent), and the measures through scripts/usage.mjs. It reads ISSUES.json next to progress.json, never
-// writes it.
+// lock it takes. Its other writes are in $.state (display), $.store (the sound, and detailHelp once a button of the detail
+// card was used) and the prompt (the other actions prepare a text there, never sent), and the measures through
+// scripts/usage.mjs. It reads ISSUES.json next to progress.json, never writes it.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Action, Card, ItemRef, LastAction, LaunchInput, Life, Snapshot, Line, Section } from '../types'
 import { FRAME_COUNT, DEMO_FRAME_MS, DEMO_PLAN, demoEnd, demoSnapshot, frameAt } from './demo.mjs'
-import { WRITE_MS, newCounter, noteTie, count, batches, usageCommand } from './usage-model.mjs'
+import { batches, count, newCounter, noteTie, noteWho, usageCommand, WRITE_MS } from './usage-model.mjs'
 import { newActivity, touch, begin, finish, taskActivity, limitOf, reconcile } from './silence-model.mjs'
 import { settingsOf } from './settings-model.mjs'
-import { refusal } from './guard-model.mjs'
+import { dataRefusal, refusal } from './guard-model.mjs'
 import type { Limit, OpenSilence } from './silence-model.mjs'
 import { IMPORTANT_TOAST_MS, DETAILS_GAP, DETAILS_LABEL, DETAILS_RESERVE, HIDE_GAP, HIDE_LABEL, HIDE_RESERVE, CLOSE_LABEL, FORMAT, FORMATS, LEGACY_FORMATS, IMAGE_MS, banner, plainText, changes, cut, since, formatOf, isImportant, statusLine, normalize, news, pane, activeRun, runInProgress, runStartedSince, suffix, stateText, yourTurnItems, mergedTexts, launchConfig, receiptId, receiptRun, receiptEnds, receiptLines, hasKeys, fitted } from './view-model.mjs'
 
@@ -596,10 +599,18 @@ export const register: Register = (on, options) => {
     on('turn.step', async function* ($, e, next) {
       const r = yield* next(e)
       await noteActivity($, e.agentId)
-      if (r?.usage) void tally($, e.agentId ?? null, e.model, r.usage).catch(() => undefined)
+      if (r?.usage) void tally($, e.agentId ?? null, e.model, r.usage, e.effort).catch(() => undefined)
       return r
     })
   } catch { /* no turn.step on this engine: nothing is counted */ }
+  // The type and the parent of each agent (1.1.0), a workflow's included, which $.agent.list() does not name
+  try {
+    on('agent.spawn', async ($, e, next) => {
+      const r = await next(e)
+      noteWho(counter, r?.agentId, { role: e.subagentType, parent: e.parentAgentId })
+      return r
+    })
+  } catch { /* no agent.spawn on this engine: no role, no parent */ }
   turnStarts = turnEnds = false
   try {
     on('turn.start', async ($, e, next) => {
@@ -617,8 +628,12 @@ export const register: Register = (on, options) => {
   // Registered before the other tool.call hooks of the mod, which run beneath it: its .catch answers for its own failure
   try {
     on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-      const said = e.agentId ? refusal((e as { command?: unknown }).command) : null
+      const command = (e as { command?: unknown }).command, said = e.agentId ? refusal(command) : null
       if (said && (await duringRun($))) return { deny: said }
+      // The real data the plan declares (1.1.0): its configuration is only read during a run
+      const inst = e.agentId ? await runningPlan($) : null
+      const data = inst ? dataRefusal(command, await realDataOf($, inst)) : null
+      if (data) return { deny: data }
       return next(e)
     }).catch(($, e, next) => next(e))
   } catch { /* no tool.call on this engine: the deny rules of the settings alone */ }
@@ -664,7 +679,8 @@ const counter = newCounter()
 let pourTimer: ReturnType<EngineInterface['clock']['after']> | null = null
 let pouring: Promise<void> = Promise.resolve()
 
-async function tally($: EngineInterface, agentId: string | null, model: string, usage: object): Promise<void> {
+async function tally($: EngineInterface, agentId: string | null, model: string, usage: object, effort?: string | number): Promise<void> {
+  noteWho(counter, agentId, { effort })
   if (!count(counter, { t: await $.clock.now(), agentId, model, usage })) return
   // One write at most every 30 s: the first request after a write arms the next one
   pourTimer ??= $.clock.after(WRITE_MS, () => { pourTimer = null; void pour($) })
@@ -709,11 +725,26 @@ async function planOnDisk($: EngineInterface): Promise<Snapshot | null> {
 // A run of the plan is in progress, for the real-time guard (V28): the plan shown when its run is in progress, else the
 // progress.json of the plan read now (a session that draws nothing, a pilot in the background, the demo shown, a plan just
 // started); the demo is never a run
-async function duringRun($: EngineInterface): Promise<boolean> {
+async function runningPlan($: EngineInterface): Promise<Snapshot | null> {
   const shown = await read($, snapshot)
-  if (shown && !shown.demo && runInProgress(shown)) return true
+  if (shown && !shown.demo && runInProgress(shown)) return shown
   const inst = await planOnDisk($)
-  return !!inst && !!runInProgress(inst)
+  return inst && runInProgress(inst) ? inst : null
+}
+async function duringRun($: EngineInterface): Promise<boolean> {
+  return !!(await runningPlan($))
+}
+
+// `real_data` of the plan's orchestre.config.json (1.1.0): the names the guard refuses in a command, read again only when the
+// file changes; absent or unreadable: none
+let dataSeen: { file: string; mtime: number; names: unknown } | null = null
+async function realDataOf($: EngineInterface, inst: Snapshot): Promise<unknown> {
+  const base = await repoRoot($)
+  const file = base ? `${base}/${inst.dir || `plans/${inst.plan}`}/orchestre.config.json` : null
+  const st = file ? await $.fs.stat(file).catch(() => null) : null
+  if (!file || !st) return null
+  if (!dataSeen || dataSeen.file !== file || dataSeen.mtime !== st.mtimeMs) dataSeen = { file, mtime: st.mtimeMs, names: ((await readJson($, file)) as { real_data?: unknown } | null)?.real_data }
+  return dataSeen.names
 }
 
 // ─── Sign of life (0.27.0) ──────────────────────────────────────────────────────────────────────────────────────────

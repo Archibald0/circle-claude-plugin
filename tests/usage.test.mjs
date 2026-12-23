@@ -4,9 +4,11 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
+import { pathToFileURL } from 'node:url'
 import { execFileSync, spawnSync, spawn } from 'node:child_process'
 
 const USAGE_MJS = resolve(process.argv[2] || 'plugins/orchestre/scripts/usage.mjs')
+const { writePayload } = await import(pathToFileURL(join(dirname(USAGE_MJS), 'payload.mjs')).href)
 const VERSION = JSON.parse(readFileSync(join(dirname(USAGE_MJS), '..', '.claude-plugin', 'plugin.json'), 'utf8')).version
 const temporaries = []
 let n = 0
@@ -45,7 +47,7 @@ try {
   await test('the three kinds of records: tokens summed by run, pilot, model, agent, task and step; silences; workflow measures; plugin version and pilot model on the run', () => {
     const R = repo()
     const r = R.add({ records: [
-      { kind: 'tokens', run: 1, pilot_model: 'claude-opus-5-5', sums: [sums(null, 'claude-opus-5-5', 2), sums('a1', 'claude-sonnet-4-6', 3, { task: 'T01', step: 'worker' }), sums('a2', 'claude-haiku-4-5', 1)] },
+      { kind: 'tokens', run: 1, pilot_model: 'claude-opus-5-5', sums: [sums(null, 'claude-opus-5-5', 2), sums('a1', 'claude-sonnet-4-6', 3, { task: 'T01', step: 'worker', role: 'orchestre:worker', effort: 'high' }), sums('a2', 'claude-haiku-4-5', 1)] },
       { kind: 'silence', run: 1, task: 'T01', step: 'worker', from: '2026-12-15T10:00:00+01:00', cause: 'no activity' },
       { kind: 'workflow', run: 1, measure: 'agents', value: 9 },
     ] })
@@ -61,7 +63,7 @@ try {
     assert.deepEqual(run.tokens.pilot, { requests: 2, input_tokens: 20, output_tokens: 4, cache_read_input_tokens: 200, cache_creation_input_tokens: 10 })
     assert.deepEqual(Object.keys(run.tokens.models).sort(), ['claude-haiku-4-5', 'claude-opus-5-5', 'claude-sonnet-4-6'])
     assert.equal(run.tokens.models['claude-sonnet-4-6'].requests, 3)
-    assert.deepEqual(run.tokens.agents.a1, { task: 'T01', step: 'worker', model: 'claude-sonnet-4-6', requests: 3, input_tokens: 30, output_tokens: 6, cache_read_input_tokens: 300, cache_creation_input_tokens: 15 })
+    assert.deepEqual(run.tokens.agents.a1, { task: 'T01', step: 'worker', role: 'orchestre:worker', parent: null, effort: 'high', model: 'claude-sonnet-4-6', requests: 3, input_tokens: 30, output_tokens: 6, cache_read_input_tokens: 300, cache_creation_input_tokens: 15 })
     assert.deepEqual([run.tokens.agents.a2.task, run.tokens.agents.a2.step], [null, null])
     assert.deepEqual(run.tokens.tasks, { T01: { worker: { requests: 3, input_tokens: 30, output_tokens: 6, cache_read_input_tokens: 300, cache_creation_input_tokens: 15 } } })
     assert.deepEqual(run.silences, [{ task: 'T01', step: 'worker', agent: null, from: '2026-12-15T10:00:00+01:00', to: null, cause: 'no activity' }])
@@ -71,7 +73,7 @@ try {
     // the same task, step, agent and start is replaced (it ended); another run comes in order; an agent tied to a task
     // without a step, or to a step without a task, counts per agent but not per task
     assert.equal(R.add({ records: [
-      { kind: 'tokens', run: 1, sums: [sums('a2', 'claude-haiku-4-5', 1, { task: 'T01', step: 'verification' }), sums(null, 'claude-opus-5-5', 1)] },
+      { kind: 'tokens', run: 1, sums: [sums('a2', 'claude-haiku-4-5', 1, { task: 'T01', step: 'verification', role: 'orchestre:verifier', parent: 'a1' }), sums(null, 'claude-opus-5-5', 1)] },
       { kind: 'silence', run: 1, task: 'T01', step: 'worker', from: '2026-12-15T10:00:00+01:00', to: '2026-12-15T10:12:00+01:00', cause: 'no activity' },
       { kind: 'tokens', run: 3, sums: [] },
       { kind: 'tokens', run: 2, sums: [sums(null, 'claude-opus-5-5', 1), sums('a3', 'claude-sonnet-4-6', 1, { task: 'T02' }), sums('a4', 'claude-sonnet-4-6', 1, { step: 'worker' })] },
@@ -80,6 +82,8 @@ try {
     assert.deepEqual(again.runs.map(x => x.run), [1, 2, 3])
     const one = again.runs[0]
     assert.equal(one.tokens.total.requests, 8)
+    assert.deepEqual([one.tokens.agents.a2.role, one.tokens.agents.a2.parent, one.tokens.agents.a2.effort], ['orchestre:verifier', 'a1', null], 'the role and the parent a later batch gives')
+    assert.deepEqual([one.tokens.agents.a1.role, one.tokens.agents.a1.effort], ['orchestre:worker', 'high'], 'kept when a batch gives none')
     assert.equal(one.pilot_model, 'claude-opus-5-5', 'kept when a batch gives none')
     // Summed again from the agents at each batch: a1, absent from this batch, still counts its 3 requests once, not twice
     assert.deepEqual(one.tokens.tasks, { T01: {
@@ -187,6 +191,7 @@ try {
       [{ kind: 'cost', run: 1 }, /record\.kind: "cost" is not one of tokens, silence, workflow/],
       [{ kind: 'tokens', run: 0, sums: [] }, /record\.run: an integer from 1 is expected/],
       [{ kind: 'tokens', run: 1, sums: [{ ...sums(null, 'm', 1), output_tokens: -1 }] }, /record\.sums\[0\]\.output_tokens: an integer from 0 is expected/],
+      [{ kind: 'tokens', run: 1, sums: [sums('a1', 'm', 1, { role: 3 })] }, /record\.sums\[0\]\.role: a text or null is expected/],
       [{ kind: 'tokens', run: 1, sums: [{ ...sums(null, '', 1) }] }, /record\.sums\[0\]\.model: a text is expected/],
       [{ kind: 'silence', run: 1, task: 'T01', step: 'worker', from: 'yesterday', cause: 'x' }, /record\.from: a date is expected/],
       [{ kind: 'silence', run: 1, task: 'T01', step: 'worker', from: '2026-12-15T10:00:00+01:00', cause: '' }, /record\.cause: a text is expected/],
@@ -198,8 +203,12 @@ try {
       assert.match(r.err, re)
       assert.match(r.err, /^usage: record refused, usage\.json unchanged:/)
     }
-    assert.equal(R.add('not json').code, 2)
+    assert.equal(R.add('{not json').code, 2)
     assert.equal(R.add('[1]').code, 2)
+    // The brace-free form (1.1.0), malformed: code 2 with the line
+    const malformed = R.add('run 2\nrecords.1.kind workflow')
+    assert.equal(malformed.code, 2)
+    assert.match(malformed.err, /^usage: standard input: invalid data, line 2: records\.1: index 1 comes before index 0/)
     assert.equal(R.add({ kind: 'workflow', run: 1, measure: 'x', value: 1 }, { arg: 'plans/nothing' }).code, 2)
     const nope = spawnSync(process.execPath, [USAGE_MJS, 'write', 'plans/demo'], { cwd: R.root, input: '{}', encoding: 'utf8' })
     assert.equal(nope.status, 2)
@@ -330,6 +339,30 @@ try {
     const bad = R.add({ kind: 'receipt', run: 4, placed: 'yes' })
     assert.equal(bad.code, 1)
     assert.match(bad.err, /record\.placed: true or false is expected/)
+  })
+
+  await test('the pour in the brace-free form (1.1.0, D2 of plan v1-1): the batch { run, records, harness } as key/value lines writes what the same batch as JSON writes; no curly brace in it', () => {
+    const measures = [
+      { kind: 'workflow', measure: 'tasks-in-progress', value: 1, task: 'T01', unit: 'tasks' },
+      { kind: 'workflow', measure: 'not-ready', value: 'T03 (dependency), T04 {wait for a ruling}', task: 'T01' },
+      { kind: 'workflow', measure: 'model-choice-call', value: null, task: 'T01', step: 'fix 1', note: 'skipped: text-only rejection' },
+      { kind: 'workflow', measure: 'worktree', value: '42', task: 'T02' },
+    ]
+    const harness = { T01: [{ step: 'worker', note: 'git log refused: "a {\\"run\\": 3} hook" it\'s `x` $y \\u0027' }], 'T-2': [{ step: 'fix 1', note: 'line\nbreak\ttab' }] }
+    const batch = { run: 2, records: measures, harness }
+    const text = writePayload(batch)
+    assert.ok(!text.includes('{') && !text.includes('}') && !/\\u/.test(text), text)
+    const J = repo(), B = repo()
+    const a = J.add(batch), b = B.add(text)
+    assert.equal(b.code, 0, b.err)
+    assert.deepEqual([b.code, b.out.replace(B.root, ''), b.err], [a.code, a.out.replace(J.root, ''), a.err])
+    const shape = d => d.runs.map(r => ({ ...r, updated: null, workflow: r.workflow.map(w => ({ ...w, at: null })) }))
+    assert.deepEqual(shape(B.doc()), shape(J.doc()))
+    assert.deepEqual(B.doc().runs[0].harness.map(h => h.note), [harness.T01[0].note, harness['T-2'][0].note])
+    assert.deepEqual(B.doc().runs[0].workflow.find(w => w.measure === 'worktree').value, '42', 'a text of digits stays a text')
+    // A single record, as the mod could write it, in the brace-free form too
+    assert.equal(B.add(writePayload({ kind: 'receipt', run: 2, placed: false, reason: 'no surface {x}' })).code, 0)
+    assert.equal(B.doc().runs[0].receipt.reason, 'no surface {x}')
   })
 
   console.log(`ALL GREEN (${n} usage tests)`)

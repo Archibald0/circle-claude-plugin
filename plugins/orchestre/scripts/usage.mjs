@@ -5,17 +5,20 @@
 //
 // Usage: node <plugin root>/scripts/usage.mjs add <plan-dir> [--json '<object>']
 // Reads one record, or { "records": [ … ] } for several, on standard input (or in --json), and adds them under one lock.
+// Standard input takes the brace-free form of scripts/payload.mjs (1.1.0: the pilot pours the text the workflow returns in
+// "pour") or a JSON object (the mod); --json a JSON object. The records are written below as JSON objects.
 // Exit codes: 0 written; 1 refused (usage.json in an unknown format, an invalid record, the lock held for more than 20 s),
 // usage.json unchanged; 2 invalid call.
 //
 // The records, each with its kind:
-//   tokens    { kind: "tokens", run, pilot_model?, sums: [ { agent, task?, step?, model, requests, input_tokens,
+//   tokens    { kind: "tokens", run, pilot_model?, sums: [ { agent, task?, step?, role?, parent?, effort?, model, requests, input_tokens,
 //               output_tokens, cache_read_input_tokens, cache_creation_input_tokens } ] }
 //             written by the mod (hooks/register.tsx, from the turn.step events), in batches: each line is what one agent
 //             (agent: its agentId) or the pilot (agent: null) spent on one model since the previous batch, added to the run's
 //             sums. task and step: the task and the step of the agent, when the mod could tie it (hooks/usage-model.mjs
 //             noteTie: tieOf, from a progress.mjs step command, else tieOfPrompt, from the opening words of a prompt);
-//             a later batch can give them for an agent already counted. pilot_model: the model of the pilot session.
+//             a later batch can give them for an agent already counted. role (the type it was launched as), parent (the agent
+//             that launched it, null for the pilot session) and effort (its last request's): 1.1.0, from the engine. pilot_model: the model of the pilot session.
 //   silence   { kind: "silence", run, task, step, agent?, from, to?, cause }   (V10)
 //             a task or an agent without activity, from <date> to <date> (null or absent: still silent), and its cause; a
 //             record with the same task, step, agent and from replaces the earlier one (the silence goes on, then ends).
@@ -23,8 +26,9 @@
 //             a measure of the workflow that the pilot pours at the end of a run, dated by this script (at). A record with the
 //             same run, measure, task and step replaces the earlier one, so that pouring a run twice counts it once. The
 //             workflow (run-phase.js, key "measures") returns its records ready, without the run, and the number of the run
-//             it opened in "run": the pilot pours { "run": <run>, "records": <measures> }, the run of the batch standing for
-//             the records that carry none.
+//             it opened in "run": the batch { "run": <run>, "records": <measures> } is poured, the run of the batch standing
+//             for the records that carry none. Since 1.1.0 the workflow also returns that batch already written in the
+//             brace-free form ("pour", its lines), which the pilot copies as it is.
 //   harness   { kind: "harness", run, task, step, note }   (V19)
 //             a note an agent gave on what the tooling did to it (the `harness` of the workflow's return, V18). The pilot pours
 //             them with the measures: { "run": <run>, "records": <measures>, "harness": <harness> }, the `harness` of the return
@@ -44,7 +48,7 @@
 //   runs by number. harness: [ { task, step, note } ]; receipt: { at, placed, reason } or null. A run written before V19 has
 //   neither key: read as [] and null.
 //   plugin: the version of the plugin that wrote last (its .claude-plugin/plugin.json); pilot_model: the last given.
-//   tokens: { total, pilot, models: { <model>: Sums }, agents: { <agentId>: Sums & { task, step, model } },
+//   tokens: { total, pilot, models: { <model>: Sums }, agents: { <agentId>: Sums & { task, step, role, parent, effort, model } },
 //             tasks: { <task>: { <step>: Sums } } }, Sums = { requests, input_tokens, output_tokens,
 //             cache_read_input_tokens, cache_creation_input_tokens }. pilot: the requests without an agent; tasks: the agents
 //             tied to a task and a step, summed again at each write from agents.
@@ -57,6 +61,7 @@ import { readFileSync, writeFileSync, existsSync, openSync, closeSync, writeSync
 import { join, resolve, relative, dirname, isAbsolute, sep } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { readData } from './payload.mjs'
 
 export const FORMAT = 'orchestre-usage/1'
 export const FILE = 'usage.json'
@@ -156,7 +161,7 @@ export function check(r, at = 'record') {
       const w = `${at}.sums[${i}]`
       if (!s || typeof s !== 'object') { err.push(`${w}: an object is expected`); return }
       if (!isTextOrNull(s.agent)) err.push(`${w}.agent: a text or null is expected`)
-      for (const k of ['task', 'step']) if (!isTextOrNull(s[k])) err.push(`${w}.${k}: a text or null is expected`)
+      for (const k of ['task', 'step', 'role', 'parent', 'effort']) if (!isTextOrNull(s[k])) err.push(`${w}.${k}: a text or null is expected`)
       if (!isText(s.model)) err.push(`${w}.model: a text is expected`)
       for (const k of COUNTS) if (!isCount(s[k])) err.push(`${w}.${k}: an integer from 0 is expected`)
     })
@@ -194,11 +199,12 @@ export function apply(doc, r, { plugin = null, at = now() } = {}) {
       add(t.total, s)
       add((t.models[s.model] ??= zero()), s)
       if (s.agent == null) { add(t.pilot, s); continue }
-      const a = (t.agents[s.agent] ??= { task: null, step: null, model: null, ...zero() })
+      const a = (t.agents[s.agent] ??= { task: null, step: null, role: null, parent: null, effort: null, model: null, ...zero() })
       add(a, s)
       a.model = s.model
       if (s.task) a.task = s.task
       if (s.step) a.step = s.step
+      for (const k of ['role', 'parent', 'effort']) if (s[k]) a[k] = s[k]
     }
     // By task and step: summed again from the agents, so that a tie given after the first batch counts its earlier requests
     t.tasks = {}
@@ -265,18 +271,17 @@ function load(ctx) {
   return { doc }
 }
 
+// The brace-free form of payload.mjs (1.1.0) or a JSON object on standard input, a JSON object in --json
+const EXPECTED = 'data expected on standard input (key/value lines or a JSON object), or a JSON object in --json'
 function input(json) {
   const source = json != null ? '--json' : 'standard input'
-  if (json == null && process.stdin.isTTY) throw new UsageError('JSON object expected on standard input or in --json')
+  if (json == null && process.stdin.isTTY) throw new UsageError(EXPECTED)
   const raw = json != null ? json : attempt(() => readFileSync(0, 'utf8')) || ''
-  if (!raw.trim()) throw new UsageError('JSON object expected on standard input or in --json')
-  let E
-  try { E = JSON.parse(raw) } catch (e) { throw new UsageError(`${source}: invalid JSON (${e.message})`) }
-  if (!E || typeof E !== 'object' || Array.isArray(E)) throw new UsageError(`${source}: a JSON object is expected`)
-  return E
+  if (!raw.trim()) throw new UsageError(EXPECTED)
+  try { return readData(raw, source) } catch (e) { throw new UsageError(e.message) }
 }
 
-const USAGE = "usage: usage.mjs add <plan-dir> [--json '<object>']; a record, or { records: [ … ] }, in --json or on standard input"
+const USAGE = "usage: usage.mjs add <plan-dir> [--json '<object>']; a record, or { records: [ … ] }, as key/value lines or a JSON object on standard input, or a JSON object in --json"
 function main() {
   const argv = process.argv.slice(2)
   if (argv[0] !== 'add') throw new UsageError(USAGE)
